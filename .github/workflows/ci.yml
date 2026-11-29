@@ -41,3 +41,50 @@ jobs:
 
       - name: Build and verify backend
         run: mvn -B -ntp -f backend/pom.xml clean verify
+
+  identity-functional:
+    name: Identity Service Functional Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'maven'
+          cache-dependency-path: '**/pom.xml'
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: tests/functional/identity/package-lock.json
+
+      - name: Install Newman dependencies
+        working-directory: tests/functional/identity
+        run: npm ci --ignore-scripts
+
+      - name: Package Identity Service
+        run: mvn -B -ntp -f backend/pom.xml -pl services/identity-service -am -DskipTests package
+
+      - name: Run Local Newman suite against disposable PostgreSQL
+        shell: pwsh
+        timeout-minutes: 7
+        run: ./scripts/testing/run-identity-functional-ci.ps1
+
+      - name: Upload sanitized functional test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: identity-functional-reports
+          path: test-results/identity-ci/*/identity-local-*.json
+          if-no-files-found: ignore
+          retention-days: 14

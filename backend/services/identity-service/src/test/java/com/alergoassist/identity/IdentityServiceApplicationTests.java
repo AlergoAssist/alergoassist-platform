@@ -34,7 +34,7 @@ class IdentityServiceApplicationTests {
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = true",
                 Integer.class);
 
-        assertThat(migrations).isEqualTo(2);
+        assertThat(migrations).isEqualTo(3);
     }
 
     @Test
@@ -59,6 +59,6 @@ class IdentityServiceApplicationTests {
                 "SELECT COUNT(*) FROM role_permissions",
                 Integer.class);
 
-        assertThat(assignments).isEqualTo(21);
+        assertThat(assignments).isEqualTo(17);
     }
 }

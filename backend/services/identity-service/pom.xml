@@ -74,6 +74,12 @@
             <version>${bouncycastle.version}</version>
         </dependency>
 
+        <!-- Active Directory LDAP client, version managed by Spring Boot -->
+        <dependency>
+            <groupId>com.unboundid</groupId>
+            <artifactId>unboundid-ldapsdk</artifactId>
+        </dependency>
+
         <!-- Request validation -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

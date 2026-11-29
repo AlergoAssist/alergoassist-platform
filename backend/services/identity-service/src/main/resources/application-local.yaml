@@ -1,7 +1,6 @@
-
 spring:
   config:
-    import: "file:./.env[.properties]"
+    import: "optional:file:./.env[.properties]"
 
   datasource:
     url: jdbc:postgresql://localhost:${IDENTITY_DB_PORT}/${IDENTITY_DB_NAME}
@@ -17,3 +16,17 @@ spring:
 
   jpa:
     show-sql: false
+
+server:
+  address: 127.0.0.1
+
+springdoc:
+  api-docs:
+    enabled: "${IDENTITY_SWAGGER_ENABLED:true}"
+  swagger-ui:
+    enabled: "${IDENTITY_SWAGGER_ENABLED:true}"
+
+identity:
+  security:
+    swagger-enabled: "${IDENTITY_SWAGGER_ENABLED:true}"
+    allow-insecure-local-http: "${IDENTITY_ALLOW_INSECURE_LOCAL_HTTP:false}"
