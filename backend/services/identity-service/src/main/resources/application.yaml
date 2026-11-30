@@ -36,6 +36,8 @@ management:
       show-details: never
 
 logging:
+  level:
+    org.springframework.web: INFO
   structured:
     format:
       console: ecs
