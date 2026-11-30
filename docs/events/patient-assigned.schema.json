@@ -1,0 +1,130 @@
+{
+  "type": "object",
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "PatientAssigned"
+    },
+    "eventVersion": {
+      "const": 1
+    },
+    "source": {
+      "const": "patient-service"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "correlationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "patientId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "assignmentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "doctorId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "previousDoctorId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "assignedBy": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "assignmentType": {
+          "type": "string",
+          "enum": [
+            "INITIAL",
+            "REASSIGNMENT"
+          ]
+        }
+      },
+      "required": [
+        "patientId",
+        "assignmentId",
+        "doctorId",
+        "previousDoctorId",
+        "assignedBy",
+        "assignmentType"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "eventId",
+    "eventType",
+    "eventVersion",
+    "source",
+    "occurredAt",
+    "correlationId",
+    "data"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "assignmentType": {
+                "const": "INITIAL"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "previousDoctorId": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "previousDoctorId": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

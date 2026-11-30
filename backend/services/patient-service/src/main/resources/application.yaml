@@ -1,0 +1,100 @@
+spring:
+  application:
+    name: patient-service
+
+  autoconfigure:
+    exclude: org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
+
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      accept-float-as-int: false
+      fail-on-trailing-tokens: true
+    datatype:
+      enum:
+        fail-on-numbers-for-enums: true
+    mapper:
+      allow-coercion-of-scalars: false
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: 8082
+  forward-headers-strategy: none
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+logging:
+  level:
+    org.springframework.web: INFO
+    org.springframework.security: INFO
+    org.springframework.jdbc: INFO
+    org.springframework.jdbc.core: INFO
+    org.springframework.orm.jpa: INFO
+    org.hibernate.SQL: "OFF"
+    org.hibernate.orm.jdbc.bind: "OFF"
+    org.hibernate.orm.jdbc.extract: "OFF"
+    org.hibernate.orm.jdbc.error: "OFF"
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"
+    org.apache.hc: INFO
+    org.apache.hc.client5.http.wire: "OFF"
+    org.apache.hc.client5.http.headers: "OFF"
+  structured:
+    format:
+      console: ecs
+
+springdoc:
+  paths-to-match: /api/v1/patients,/api/v1/patients/**
+  override-with-generic-response: false
+  api-docs:
+    enabled: ${PATIENT_SWAGGER_ENABLED:false}
+  swagger-ui:
+    enabled: ${PATIENT_SWAGGER_ENABLED:false}
+
+patient:
+  identity:
+    base-url: "${PATIENT_IDENTITY_BASE_URL:}"
+    allow-local-http: ${PATIENT_IDENTITY_ALLOW_LOCAL_HTTP:false}
+    connect-timeout-ms: ${PATIENT_IDENTITY_CONNECT_TIMEOUT_MS:1000}
+    read-timeout-ms: ${PATIENT_IDENTITY_READ_TIMEOUT_MS:2000}
+  outbox:
+    enabled: ${PATIENT_OUTBOX_ENABLED:false}
+    poll-interval-ms: ${PATIENT_OUTBOX_POLL_INTERVAL_MS:5000}
+    max-attempts: ${PATIENT_OUTBOX_MAX_ATTEMPTS:5}
+    webhook-url: "${PATIENT_N8N_WEBHOOK_URL:}"
+    webhook-secret: "${PATIENT_N8N_WEBHOOK_SECRET:}"
+    allow-local-http: ${PATIENT_N8N_ALLOW_LOCAL_HTTP:false}
+  security:
+    public-key-path: "${PATIENT_JWT_PUBLIC_KEY_PATH:}"
+    issuer: "${PATIENT_JWT_ISSUER:urn:alergoassist:identity}"
+    audience: "${PATIENT_JWT_AUDIENCE:alergoassist-api}"
+    allowed-origins: "${PATIENT_ALLOWED_ORIGINS:}"

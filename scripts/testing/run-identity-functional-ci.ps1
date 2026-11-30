@@ -1,6 +1,6 @@
 
 [CmdletBinding()]
-param([string]$JarPath)
+param([string]$JarPath, [string]$PatientJarPath)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -12,6 +12,7 @@ if (-not $JarPath) {
     $JarPath = $jars[0].FullName
 }
 $jar = (Resolve-Path -LiteralPath $JarPath).Path
+$patientJar = if ($PatientJarPath) { (Resolve-Path -LiteralPath $PatientJarPath).Path }
 $java = (Get-Command java -CommandType Application | Select-Object -First 1).Source
 
 $id = [guid]::NewGuid().ToString('N')
@@ -23,9 +24,8 @@ $scratch = (New-Item -ItemType Directory -Path $scratchPath).FullName
 $adminPassword = [guid]::NewGuid().ToString('N')
 $dbPassword = [guid]::NewGuid().ToString('N')
 $bootstrapFile = Join-Path $scratch 'bootstrap-password.txt'
-$log = Join-Path $scratch 'service.log'
-$service = $null
-$containerStarted = $false
+$services = @()
+$containers = @()
 $previous = @{}
 
 function Set-FixtureEnvironment([hashtable]$values) {
@@ -42,6 +42,94 @@ function Restore-FixtureEnvironment {
         [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process')
     }
     $previous.Clear()
+}
+
+function Start-FixtureDatabase([string]$name, [string]$database, [string]$password) {
+    Set-FixtureEnvironment @{ POSTGRES_PASSWORD = $password }
+    $pull = if ($patientJar) { 'never' } else { 'missing' }
+    try {
+        $containerId = docker create "--pull=$pull" --name $name --publish '127.0.0.1::5432' --tmpfs /var/lib/postgresql/data --env "POSTGRES_DB=$database" --env "POSTGRES_USER=$database" --env POSTGRES_PASSWORD postgres:16.16
+        if ($LASTEXITCODE -ne 0 -or $containerId -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'Could not create disposable PostgreSQL.'
+        }
+        $script:containers += $containerId
+    } finally {
+        Restore-FixtureEnvironment
+    }
+    docker start $containerId | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not start disposable PostgreSQL.' }
+    $mapping = docker port $containerId '5432/tcp'
+    if ($LASTEXITCODE -ne 0 -or $mapping -notmatch '^127\.0\.0\.1:(\d+)$') {
+        throw 'Disposable PostgreSQL did not publish a loopback port.'
+    }
+    $datasource = "jdbc:postgresql://127.0.0.1:$($Matches[1])/$database"
+
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        docker exec $containerId pg_isready -q -h 127.0.0.1 -U $database -d $database
+        if ($LASTEXITCODE -eq 0) { break }
+        Start-Sleep -Seconds 1
+    } while ($deadline.Elapsed.TotalSeconds -lt 45)
+    if ($LASTEXITCODE -ne 0) { throw 'Disposable PostgreSQL readiness timed out.' }
+    return $datasource
+}
+
+function Start-FixtureService(
+    [string]$name, [string]$jar, [string]$database, [string]$datasource, [string]$password, [hashtable]$settings
+) {
+    Set-FixtureEnvironment (@{
+        SPRING_APPLICATION_JSON = '{}'
+        SPRING_CONFIG_LOCATION = 'classpath:/'
+        SPRING_CONFIG_ADDITIONAL_LOCATION = $null
+        SPRING_PROFILES_ACTIVE = 'local'
+        SPRING_DATASOURCE_URL = $datasource
+        SPRING_DATASOURCE_USERNAME = $database
+        SPRING_DATASOURCE_PASSWORD = $password
+        SPRING_FLYWAY_URL = $datasource
+        SPRING_FLYWAY_USER = $database
+        SPRING_FLYWAY_PASSWORD = $password
+        SERVER_PORT = '0'
+        SERVER_ADDRESS = '127.0.0.1'
+        MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED = 'true'
+    } + $settings)
+    $log = Join-Path $scratch "$name.log"
+    $start = @{
+        FilePath = $java
+        ArgumentList = @('-jar', ('"' + $jar + '"'))
+        WorkingDirectory = $scratch
+        RedirectStandardOutput = $log
+        RedirectStandardError = (Join-Path $scratch "$name-error.log")
+        PassThru = $true
+    }
+    if ($env:OS -eq 'Windows_NT') { $start.WindowStyle = 'Hidden' }
+    try {
+        $service = Start-Process @start
+        $script:services += $service
+    } finally {
+        Restore-FixtureEnvironment
+    }
+
+    $origin = $null
+    $ready = $false
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($service.HasExited) { throw "$name exited before becoming ready." }
+        if (-not $origin) {
+            $line = Select-String -LiteralPath $log -Pattern 'Tomcat started on port (\d+) \(http\)' | Select-Object -First 1
+            if ($line) { $origin = 'http://127.0.0.1:' + $line.Matches[0].Groups[1].Value }
+        }
+        if ($origin) {
+            try {
+                $probe = Invoke-RestMethod -Uri "$origin/actuator/health/readiness" -TimeoutSec 2
+                if ($probe.status -eq 'UP') { $ready = $true; break }
+            } catch {
+                # Startup can return an unavailable status before readiness is established.
+            }
+        }
+        Start-Sleep -Seconds 1
+    } while ($deadline.Elapsed.TotalSeconds -lt 90)
+    if (-not $ready) { throw "$name readiness timed out." }
+    return $origin
 }
 
 try {
@@ -64,44 +152,12 @@ writeFileSync(join(process.argv[2], 'jwt-public.pem'), publicKey, { mode: 0o600 
 '@ | node --input-type=commonjs - $scratch
     if ($LASTEXITCODE -ne 0) { throw 'Could not generate fixture signing keys.' }
 
-    Set-FixtureEnvironment @{ POSTGRES_PASSWORD = $dbPassword }
-    try {
-        docker run -d --name $container --publish '127.0.0.1::5432' --tmpfs /var/lib/postgresql/data --env POSTGRES_DB=identity_ci --env POSTGRES_USER=identity_ci --env POSTGRES_PASSWORD postgres:16.16 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Could not start disposable PostgreSQL.' }
-        $containerStarted = $true
-    } finally {
-        [Environment]::SetEnvironmentVariable('POSTGRES_PASSWORD', $previous['POSTGRES_PASSWORD'], 'Process')
-    }
-    $mapping = docker port $container '5432/tcp'
-    if ($LASTEXITCODE -ne 0 -or $mapping -notmatch '^127\.0\.0\.1:(\d+)$') {
-        throw 'Disposable PostgreSQL did not publish a loopback port.'
-    }
-    $datasource = "jdbc:postgresql://127.0.0.1:$($Matches[1])/identity_ci"
-
-    $deadline = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        docker exec $container pg_isready -q -h 127.0.0.1 -U identity_ci -d identity_ci
-        if ($LASTEXITCODE -eq 0) { break }
-        Start-Sleep -Seconds 1
-    } while ($deadline.Elapsed.TotalSeconds -lt 45)
-    if ($LASTEXITCODE -ne 0) { throw 'Disposable PostgreSQL readiness timed out.' }
-
-    Set-FixtureEnvironment @{
-        SPRING_APPLICATION_JSON = '{}'
-        SPRING_CONFIG_LOCATION = 'classpath:/'
-        SPRING_CONFIG_ADDITIONAL_LOCATION = $null
-        SPRING_PROFILES_ACTIVE = 'local'
-        SPRING_DATASOURCE_URL = $datasource
-        SPRING_DATASOURCE_USERNAME = 'identity_ci'
-        SPRING_DATASOURCE_PASSWORD = $dbPassword
-        SPRING_FLYWAY_URL = $datasource
-        SPRING_FLYWAY_USER = 'identity_ci'
-        SPRING_FLYWAY_PASSWORD = $dbPassword
-        SERVER_PORT = '0'
-        SERVER_ADDRESS = '127.0.0.1'
-        MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED = 'true'
+    $datasource = Start-FixtureDatabase $container 'identity_ci' $dbPassword
+    $origin = Start-FixtureService 'Identity Service' $jar 'identity_ci' $datasource $dbPassword @{
         IDENTITY_AD_ENABLED = 'false'
         IDENTITY_ALLOW_INSECURE_LOCAL_HTTP = 'true'
+        IDENTITY_JWT_ISSUER = 'urn:alergoassist:identity'
+        IDENTITY_JWT_AUDIENCE = 'alergoassist-api'
         IDENTITY_BOOTSTRAP_ENABLED = 'true'
         IDENTITY_BOOTSTRAP_FIRST_NAME = 'CI'
         IDENTITY_BOOTSTRAP_LAST_NAME = 'Administrator'
@@ -111,40 +167,32 @@ writeFileSync(join(process.argv[2], 'jwt-public.pem'), publicKey, { mode: 0o600 
         IDENTITY_JWT_PRIVATE_KEY_PATH = (Join-Path $scratch 'jwt-private.pem')
         IDENTITY_JWT_PUBLIC_KEY_PATH = (Join-Path $scratch 'jwt-public.pem')
     }
-    $start = @{
-        FilePath = $java
-        ArgumentList = @('-jar', ('"' + $jar + '"'))
-        WorkingDirectory = $scratch
-        RedirectStandardOutput = $log
-        RedirectStandardError = (Join-Path $scratch 'service-error.log')
-        PassThru = $true
-    }
-    if ($env:OS -eq 'Windows_NT') { $start.WindowStyle = 'Hidden' }
-    $service = Start-Process @start
-    Restore-FixtureEnvironment
+    Remove-Item -LiteralPath $bootstrapFile
     $dbPassword = $null
 
-    $origin = $null
-    $ready = $false
-    $deadline.Restart()
-    do {
-        if ($service.HasExited) { throw 'Identity Service exited before becoming ready.' }
-        if (-not $origin) {
-            $line = Select-String -LiteralPath $log -Pattern 'Tomcat started on port (\d+) \(http\)' | Select-Object -First 1
-            if ($line) { $origin = 'http://127.0.0.1:' + $line.Matches[0].Groups[1].Value }
+    if ($patientJar) {
+        $patientDbPassword = [guid]::NewGuid().ToString('N')
+        $patientDb = Start-FixtureDatabase "alergoassist-patient-functional-$id" 'patient_functional' $patientDbPassword
+        $patientOrigin = Start-FixtureService 'Patient Service' $patientJar 'patient_functional' $patientDb $patientDbPassword @{
+            PATIENT_JWT_PUBLIC_KEY_PATH = (Join-Path $scratch 'jwt-public.pem')
+            PATIENT_JWT_ISSUER = 'urn:alergoassist:identity'
+            PATIENT_JWT_AUDIENCE = 'alergoassist-api'
+            PATIENT_IDENTITY_BASE_URL = $origin
+            PATIENT_IDENTITY_ALLOW_LOCAL_HTTP = 'true'
+            PATIENT_OUTBOX_ENABLED = 'false'
+            PATIENT_N8N_WEBHOOK_URL = $null
+            PATIENT_N8N_WEBHOOK_SECRET = $null
         }
-        if ($origin) {
-            try {
-                $probe = Invoke-RestMethod -Uri "$origin/actuator/health/readiness" -TimeoutSec 2
-                if ($probe.status -eq 'UP') { $ready = $true; break }
-            } catch {
-                # Startup can return an unavailable status before readiness is established.
-            }
-        }
-        Start-Sleep -Seconds 1
-    } while ($deadline.Elapsed.TotalSeconds -lt 90)
-    if (-not $ready) { throw 'Identity Service readiness timed out.' }
-    Remove-Item -LiteralPath $bootstrapFile
+        $patientDbPassword = $null
+        $entry = Join-Path $repository 'tests/functional/patient/run-newman.cjs'
+        @{
+            identityUrl = $origin
+            patientUrl = $patientOrigin
+            adminPassword = $adminPassword
+        } | ConvertTo-Json -Compress | node $entry
+        if ($LASTEXITCODE -ne 0) { throw "Patient Newman suite failed with exit code $LASTEXITCODE." }
+        return
+    }
 
     Set-FixtureEnvironment @{ IDENTITY_TEST_ADMIN_PASSWORD = $adminPassword }
     & (Join-Path $PSScriptRoot 'run-identity-functional-tests.ps1') -Mode Local -BaseUrl $origin -ConfirmDisposable -NonInteractive -ReportDirectory $reportDirectory
@@ -162,13 +210,13 @@ writeFileSync(join(process.argv[2], 'jwt-public.pem'), publicKey, { mode: 0o600 
     Restore-FixtureEnvironment
     $adminPassword = $null
     $dbPassword = $null
-    if ($service) {
+    foreach ($service in $services) {
         if (-not $service.HasExited) { Stop-Process -Id $service.Id -ErrorAction SilentlyContinue }
         if (-not $service.WaitForExit(5000)) { Write-Warning 'The fixture service did not exit within the cleanup timeout.' }
         $service.Dispose()
     }
-    if ($containerStarted) {
-        docker rm -f $container | Out-Null
+    foreach ($containerId in $containers) {
+        docker rm -f $containerId | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-Warning 'The disposable PostgreSQL container could not be removed.' }
     }
     $resolved = (Resolve-Path -LiteralPath $scratch).Path

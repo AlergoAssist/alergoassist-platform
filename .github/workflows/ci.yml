@@ -88,3 +88,69 @@ jobs:
           path: test-results/identity-ci/*/identity-local-*.json
           if-no-files-found: ignore
           retention-days: 14
+
+  patient-functional:
+    name: Patient Service Functional Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'maven'
+          cache-dependency-path: '**/pom.xml'
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: tests/functional/identity/package-lock.json
+
+      - name: Install Newman dependencies
+        working-directory: tests/functional/identity
+        run: npm ci --ignore-scripts
+
+      - name: Package Identity and Patient services
+        run: mvn -B -ntp -f backend/pom.xml -pl services/identity-service,services/patient-service -am -DskipTests package
+
+      - name: Pull the disposable PostgreSQL image
+        timeout-minutes: 3
+        run: docker pull postgres:16.16
+
+      - name: Run Patient Newman suite against disposable PostgreSQL
+        shell: pwsh
+        timeout-minutes: 9
+        run: |
+          $jars = @(Get-ChildItem -LiteralPath backend/services/patient-service/target -Filter 'patient-service-*.jar' -File)
+          if ($jars.Count -ne 1) { throw 'Expected one packaged Patient Service JAR.' }
+          ./scripts/testing/run-identity-functional-ci.ps1 -PatientJarPath $jars[0].FullName
+
+      - name: Verify Patient functional coverage
+        shell: pwsh
+        run: |
+          $reports = @(Get-ChildItem -LiteralPath test-results/patient -Filter 'patient-*.json' -File)
+          if ($reports.Count -ne 1) { throw 'Expected one sanitized Patient Newman report.' }
+          $report = Get-Content -Raw -LiteralPath $reports[0].FullName | ConvertFrom-Json
+          if ($report.passed -ne $true -or $report.runnerError -ne $false -or $report.failures -ne 0 -or
+              $report.executedRequests -lt 60 -or $report.executedAssertions -lt 244 -or
+              $report.passedAssertions -ne $report.executedAssertions) {
+              throw 'Patient Newman must complete at least 60 requests and 244 passing assertions with zero failures.'
+          }
+
+      - name: Upload sanitized functional test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: patient-functional-reports
+          path: test-results/patient/patient-*.json
+          if-no-files-found: ignore
+          retention-days: 14

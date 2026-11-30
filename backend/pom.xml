@@ -30,6 +30,7 @@
 
   <modules>
     <module>services/identity-service</module>
+    <module>services/patient-service</module>
   </modules>
 
 </project>

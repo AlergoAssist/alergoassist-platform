@@ -1,0 +1,16 @@
+spring:
+  config:
+    import: "optional:file:./.env[.properties]"
+
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:${PATIENT_DB_PORT:5434}/${PATIENT_DB_NAME:patient_db}
+    username: ${PATIENT_DB_USER:patient_user}
+    password: ${PATIENT_DB_PASSWORD}
+
+server:
+  address: 127.0.0.1
+
+patient:
+  identity:
+    base-url: "${PATIENT_IDENTITY_BASE_URL:http://localhost:8081}"
+    allow-local-http: ${PATIENT_IDENTITY_ALLOW_LOCAL_HTTP:true}
