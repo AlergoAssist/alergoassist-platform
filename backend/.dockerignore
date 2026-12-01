@@ -1,0 +1,12 @@
+**
+!pom.xml
+!services/identity-service/pom.xml
+!services/patient-service/pom.xml
+!services/identity-service/src/main/java/**/*.java
+!services/identity-service/src/main/resources/application.yaml
+!services/identity-service/src/main/resources/application-local.yaml
+!services/identity-service/src/main/resources/db/migration/*.sql
+!services/patient-service/src/main/java/**/*.java
+!services/patient-service/src/main/resources/application.yaml
+!services/patient-service/src/main/resources/application-local.yaml
+!services/patient-service/src/main/resources/db/migration/*.sql
