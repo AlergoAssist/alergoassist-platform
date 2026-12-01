@@ -248,6 +248,38 @@ The infrastructure will be designed to provide:
 - Centralized monitoring.
 - Data backup and recovery.
 
+### Local service containers
+
+The database-only workflow uses `compose.yaml`. Run `docker compose up -d identity-db`
+or `docker compose up -d patient-db` when running Spring on the host.
+
+To run both applications in Docker, use Compose 2.24.4 or later. Fill in the
+database credentials in your local `.env` using `.env.example` as a reference.
+Point `COMPOSE_JWT_PRIVATE_KEY_FILE` and `COMPOSE_JWT_PUBLIC_KEY_FILE` to the
+existing PKCS#8 and X.509 PEM files outside the checkout, or generate a local pair
+using the [Identity setup instructions](backend/services/identity-service/README.md#local-setup).
+The bind-mounted files must be readable by UID/GID `10001:10001`. On Linux, grant
+the private file access to that account through ownership or an ACL.
+
+```powershell
+docker compose -f compose.yaml -f compose.services.yaml up -d --build --wait
+docker compose -f compose.yaml -f compose.services.yaml ps
+```
+
+The service overlay publishes the APIs on loopback ports 8081 and 8082, uses
+private networks for each database, and removes the database port mappings.
+Switching between modes can recreate the database containers with their existing
+named volumes. Identity uses local HTTP to serve the host and Patient on the
+Compose bridge. Active Directory and outbox dispatch are disabled in this stack.
+
+For a fresh Identity database, use the administrator bootstrap settings from the
+Identity setup instructions via a temporary third Compose file. Under
+`services.identity-service.environment`, set the `IDENTITY_BOOTSTRAP_*` values
+and point `IDENTITY_BOOTSTRAP_PASSWORD_FILE` to a read-only file mounted into
+Identity. After bootstrap, recreate Identity with the two standard Compose files
+to drop that mount and disable bootstrap. To stop the stack and keep its data, run
+`docker compose -f compose.yaml -f compose.services.yaml down`.
+
 ## Security and Privacy
 
 The platform incorporates authentication mechanisms,
