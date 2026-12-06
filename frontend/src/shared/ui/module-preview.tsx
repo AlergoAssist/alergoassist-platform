@@ -1,6 +1,4 @@
 import { LockKeyhole } from 'lucide-react'
-import { Link } from 'react-router'
-import { paths } from '@/shared/navigation/paths'
 import { Alert } from './alert'
 import { Card } from './card'
 import { Table, TableCell, TableHead } from './table'
@@ -23,16 +21,10 @@ export function ModulePreview({ title, description, columns }: ModulePreviewProp
       <Alert className="max-w-3xl">
         <LockKeyhole aria-hidden="true" />
         <div>
-          <p className="font-semibold">Acceso pendiente</p>
+          <p className="font-semibold">Módulo en preparación</p>
           <p className="mt-1 leading-relaxed text-muted-foreground">
-            El módulo se habilitará después de integrar la autenticación y sus permisos.
+            Las operaciones de este módulo estarán disponibles cuando se complete su implementación.
           </p>
-          <Link
-            to={paths.signIn}
-            className="mt-2 inline-block rounded-sm font-semibold text-primary underline underline-offset-4"
-          >
-            Consultar acceso
-          </Link>
         </div>
       </Alert>
       {columns && (

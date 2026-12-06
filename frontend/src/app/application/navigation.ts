@@ -1,12 +1,17 @@
 import { CircleUserRound, ClipboardPlus, House, UsersRound } from 'lucide-react'
 import { matchPath } from 'react-router'
+import type { Capabilities } from '@/features/auth/application/permissions'
 import { paths } from '@/shared/navigation/paths'
 
 export const workspaceLinks = [
   { to: paths.home, label: 'Inicio', icon: House },
-  { to: paths.users, label: 'Usuarios', icon: UsersRound },
-  { to: paths.patients, label: 'Pacientes', icon: ClipboardPlus },
+  { to: paths.users, label: 'Usuarios', icon: UsersRound, capability: 'users' as const },
+  { to: paths.patients, label: 'Pacientes', icon: ClipboardPlus, capability: 'patients' as const },
 ]
+
+export function permittedLinks(capabilities: Capabilities) {
+  return workspaceLinks.filter(({ capability }) => !capability || capabilities[capability])
+}
 
 export const accountLink = { to: paths.account, label: 'Mi cuenta', icon: CircleUserRound }
 

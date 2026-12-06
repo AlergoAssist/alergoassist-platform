@@ -1,5 +1,6 @@
 import { ArrowRight, ClipboardPlus, Info, ShieldCheck, UsersRound } from 'lucide-react'
 import { Link } from 'react-router'
+import { useSession } from '@/features/auth/application/session-context'
 import { paths } from '@/shared/navigation/paths'
 import { Alert } from '@/shared/ui/alert'
 import { Button } from '@/shared/ui/button'
@@ -7,6 +8,7 @@ import { Card } from '@/shared/ui/card'
 
 const modules = [
   {
+    capability: 'users',
     title: 'Usuarios',
     copy: 'Consulta y administra las cuentas, los roles y el acceso del personal del centro.',
     to: paths.users,
@@ -15,6 +17,7 @@ const modules = [
     action: 'Ver módulo de usuarios',
   },
   {
+    capability: 'patients',
     title: 'Pacientes',
     copy: 'Consulta el directorio de pacientes y sus asignaciones a especialistas.',
     to: paths.patients,
@@ -22,9 +25,12 @@ const modules = [
     iconClass: 'bg-[#e7eff5] text-[#28576e]',
     action: 'Ver módulo de pacientes',
   },
-]
+] as const
 
 export function HomePage() {
+  const { state } = useSession()
+  if (state.status !== 'authenticated') return null
+  const available = modules.filter(({ capability }) => state.capabilities[capability])
   return (
     <div className="space-y-8 sm:space-y-9">
       <div>
@@ -45,18 +51,17 @@ export function HomePage() {
             id="access-title"
             className="text-[1.5rem] leading-tight font-semibold tracking-tight sm:text-[1.75rem]"
           >
-            Acceso al sistema
+            Hola, {state.profile.firstName}
           </h2>
           <p className="mt-2.5 max-w-[25rem] text-sm leading-relaxed text-[#d5e9e5] sm:text-base">
-            El inicio de sesión estará disponible cuando se conecte el servicio de identidad del
-            centro.
+            Consulta tu perfil y abre los módulos habilitados para tu cuenta.
           </p>
           <Button
             asChild
             className="mt-5 bg-[#c5eee1] text-petroleum hover:bg-white focus-visible:ring-white focus-visible:ring-offset-petroleum"
           >
-            <Link to={paths.signIn}>
-              Consultar acceso <ArrowRight aria-hidden="true" />
+            <Link to={paths.account}>
+              Ver mi cuenta <ArrowRight aria-hidden="true" />
             </Link>
           </Button>
         </div>
@@ -78,7 +83,7 @@ export function HomePage() {
           Módulos de trabajo
         </h2>
         <div className="grid gap-4 md:grid-cols-2 lg:gap-5">
-          {modules.map(({ title, copy, to, icon: Icon, iconClass, action }) => (
+          {available.map(({ title, copy, to, icon: Icon, iconClass, action }) => (
             <Card key={to} className="flex flex-col items-start p-5 sm:p-6">
               <span className={`grid size-11 place-items-center rounded-xl ${iconClass}`}>
                 <Icon className="size-[1.35rem]" aria-hidden="true" />
@@ -95,6 +100,11 @@ export function HomePage() {
             </Card>
           ))}
         </div>
+        {available.length === 0 && (
+          <p className="text-sm text-muted-foreground">
+            Tu cuenta todavía no tiene módulos habilitados.
+          </p>
+        )}
       </section>
 
       <Alert className="border-[#d3e5e0] bg-[#edf5f2]">
@@ -102,7 +112,7 @@ export function HomePage() {
         <div>
           <p className="font-semibold">Acceso según tu perfil</p>
           <p className="mt-1 leading-relaxed text-muted-foreground">
-            Las funciones disponibles dependerán de los permisos asignados por el centro.
+            Si necesitas acceso a otro módulo, consulta con la administración del centro.
           </p>
         </div>
       </Alert>

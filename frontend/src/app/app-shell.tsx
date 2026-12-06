@@ -1,6 +1,7 @@
-import { ChevronRight, House, LogIn, Menu } from 'lucide-react'
+import { ChevronRight, House, LogOut, Menu } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router'
+import { useSession } from '@/features/auth/application/session-context'
 import { paths } from '@/shared/navigation/paths'
 import { Button } from '@/shared/ui/button'
 import {
@@ -14,6 +15,7 @@ import { pageLabel } from './application/navigation'
 import { WorkspaceBrand, WorkspaceNavigation } from './workspace-navigation'
 
 export function AppShell() {
+  const { state, signOut } = useSession()
   const { pathname } = useLocation()
   const title = pageLabel(pathname)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -93,11 +95,16 @@ export function AppShell() {
                 </span>
               </nav>
             </div>
-            {pathname !== paths.signIn && (
-              <Button asChild variant="outline" className="min-h-10 border-border px-3 sm:px-4">
-                <Link to={paths.signIn}>
-                  <LogIn aria-hidden="true" /> Iniciar sesión
-                </Link>
+            {state.status === 'authenticated' && (
+              <Button
+                variant="outline"
+                className="min-h-10 border-border px-3 sm:px-4"
+                onClick={() => {
+                  void signOut()
+                }}
+                disabled={state.ending}
+              >
+                <LogOut aria-hidden="true" /> {state.ending ? 'Cerrando sesión…' : 'Cerrar sesión'}
               </Button>
             )}
           </div>

@@ -8,7 +8,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/shared/ui/dialog'
-import { accountLink, workspaceLinks } from './application/navigation'
+import { useSession } from '@/features/auth/application/session-context'
+import { accountLink, permittedLinks } from './application/navigation'
 
 export function WorkspaceBrand({ onNavigate }: { onNavigate?: () => void }) {
   return (
@@ -29,7 +30,9 @@ export function WorkspaceBrand({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 export function WorkspaceNavigation({ onNavigate }: { onNavigate?: () => void }) {
+  const { state } = useSession()
   const AccountIcon = accountLink.icon
+  const links = state.status === 'authenticated' ? permittedLinks(state.capabilities) : []
 
   return (
     <nav
@@ -41,7 +44,7 @@ export function WorkspaceNavigation({ onNavigate }: { onNavigate?: () => void })
           Espacio de trabajo
         </p>
         <ul className="grid gap-1.5">
-          {workspaceLinks.map(({ to, label, icon: Icon }) => (
+          {links.map(({ to, label, icon: Icon }) => (
             <li key={to}>
               <NavLink
                 to={to}
@@ -72,9 +75,7 @@ export function WorkspaceNavigation({ onNavigate }: { onNavigate?: () => void })
             <DialogContent>
               <DialogTitle>Ayuda de acceso</DialogTitle>
               <DialogDescription>
-                Cuando se habilite el inicio de sesión, utiliza la cuenta asignada por el centro de
-                alergología. Si necesitas acceso a un módulo, consulta con la administración del
-                centro.
+                Si necesitas acceso a un módulo, consulta con la administración del centro.
               </DialogDescription>
             </DialogContent>
           </Dialog>
