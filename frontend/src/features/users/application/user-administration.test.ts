@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
+import { passwordChangeSchema } from '../../auth/application/password-policy'
 import {
-  createInput,
-  createSchema,
-  passwordChangeSchema,
-  profileSchema,
-  roleSelection,
-} from './user-forms'
+  changeOwnPassword,
+  passwordError,
+  PasswordChangeError,
+} from '../../auth/data-access/password-api'
+import { createInput, createSchema, profileSchema, roleSelection } from './user-forms'
 import { userAdministrationAccess } from './user-administration'
 import { userError, UserRequestError, userSearch, usersApi } from '../data-access/users-api'
 
@@ -57,7 +57,7 @@ describe('user administration rules', () => {
     ).toBe(false)
   })
 
-  it('requires the password confirmation and maps ambiguous credential errors safely', () => {
+  it('uses the authenticated self-service password route and handles incorrect credentials', async () => {
     expect(
       passwordChangeSchema.safeParse({
         currentPassword: 'old-fixture',
@@ -65,7 +65,17 @@ describe('user administration rules', () => {
         confirmation: 'fixture-other-value',
       }).success,
     ).toBe(false)
-    expect(userError(new UserRequestError(401), 'password')).toContain('contraseña actual')
+    const send = vi.fn().mockResolvedValue(new Response(null, { status: 401 }))
+    const credentials = { currentPassword: 'old-fixture', newPassword: 'fixture-long-replacement' }
+    await expect(changeOwnPassword(send, credentials)).rejects.toBeInstanceOf(PasswordChangeError)
+    expect(send).toHaveBeenCalledWith('/api/v1/users/me/password', {
+      method: 'PUT',
+      json: credentials,
+    })
+    expect(passwordError(new PasswordChangeError(401))).toContain('contraseña actual')
+  })
+
+  it('maps administration validation and activation failures', () => {
     expect(userError(new UserRequestError(422))).toContain('Revisa los datos')
     expect(userError(new UserRequestError(409), 'activate')).toContain('al menos un rol')
   })
