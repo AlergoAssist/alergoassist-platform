@@ -1,0 +1,255 @@
+terraform {
+  required_version = ">= 1.10, < 2.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = ">= 6.0, < 7.0"
+    }
+  }
+}
+
+locals {
+  settings       = var.deployment
+  region         = "us-east-1"
+  name           = "alergoassist-${var.name}"
+  shared_account = "763348635102"
+  shared_vpc     = "vpc-08123a133190500c0"
+  shared_cidr    = "172.31.0.0/16"
+  services       = toset(["identity", "patient"])
+  active_runtime = local.settings.runtime != "none"
+  fargate        = local.settings.runtime == "fargate"
+  ec2            = local.settings.runtime == "ec2"
+  endpoints      = local.active_runtime && local.settings.private_endpoints
+  isolation      = coalesce(local.settings.database_isolation, var.name == "prod" ? "physical" : "logical")
+  namespace      = local.active_runtime ? "${var.name}.${coalesce(local.settings.dns_suffix, "invalid")}" : null
+
+  subnets = {
+    for index, az in local.settings.az_ids : tostring(index) => {
+      az   = az
+      app  = cidrsubnet(var.cidr, 8, index + 10)
+      data = cidrsubnet(var.cidr, 8, index + 20)
+    }
+  }
+  valid_domain = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+  published_images = {
+    identity = {
+      repository = "alergoassist/identity-service"
+      digest     = "sha256:5d31978be011bbb0439700d63c0d762d8544a4feccd30e60028f307db19a67c3"
+    }
+    patient = {
+      repository = "alergoassist/patient-service"
+      digest     = "sha256:2e378f3a8ff04a428ccd8c00370111ceac181994b004bdd2f16dc05b2b88702a"
+    }
+  }
+  images = length(local.settings.images) == 0 ? local.published_images : local.settings.images
+}
+
+resource "terraform_data" "guardrails" {
+  lifecycle {
+    precondition {
+      condition     = length(local.settings.az_ids) == 2 && length(distinct(local.settings.az_ids)) == 2 && alltrue([for az in local.settings.az_ids : can(regex("^use1-az[0-9]+$", az))])
+      error_message = "Choose two distinct us-east-1 Availability Zone IDs."
+    }
+    precondition {
+      condition     = contains(["none", "fargate", "ec2"], local.settings.runtime) && contains(["physical", "logical"], local.isolation)
+      error_message = "Select a supported runtime and database isolation mode."
+    }
+    precondition {
+      condition     = (!local.settings.route_peering || local.settings.request_peering) && (local.settings.ad == null || local.settings.route_peering) && (local.settings.bastion_ip == null || local.settings.route_peering)
+      error_message = "Enable peering routes only after acceptance. AD and Bastion require peering routes."
+    }
+    precondition {
+      condition = alltrue([
+        for ip in compact([local.settings.bastion_ip, try(local.settings.ad.ip, null)]) :
+        try(cidrhost("${ip}/32", 0) == ip && cidrhost("${ip}/16", 0) == cidrhost(local.shared_cidr, 0), false)
+      ]) && (local.settings.ad == null || can(regex(local.valid_domain, try(local.settings.ad.hostname, ""))))
+      error_message = "Shared hosts must use single private IPv4 addresses inside the Shared VPC, and AD requires a DNS hostname."
+    }
+    precondition {
+      condition = contains([1, 2], local.settings.endpoint_az_count) && (
+        !local.settings.private_endpoints || local.active_runtime
+      ) && (!local.settings.start_fargate || (local.fargate && local.endpoints))
+      error_message = "Select one or two endpoint AZs. Private endpoints require a runtime and starting Fargate requires its endpoints."
+    }
+    precondition {
+      condition     = !local.settings.start_fargate || var.name != "prod" || local.settings.endpoint_az_count == 2
+      error_message = "Active PROD Fargate requires workloads and AWS interface endpoints in both Availability Zones."
+    }
+    precondition {
+      condition = !local.settings.database_multi_az || (
+        local.settings.databases && (var.name != "prod" || local.isolation == "physical")
+      )
+      error_message = "Multi-AZ requires databases. Use dedicated Identity and Patient instances for Multi-AZ PROD."
+    }
+    precondition {
+      condition = local.scaling_min >= local.task_baseline && local.scaling_max >= local.scaling_min && (
+        floor(local.scaling_min) == local.scaling_min && floor(local.scaling_max) == local.scaling_max
+        ) && alltrue([
+          for target in values(local.scaling_metrics) : target > 0 && target <= 100
+      ])
+      error_message = "Use whole task limits at or above the environment baseline, with maximum at least minimum and utilization targets in (0, 100]."
+    }
+    precondition {
+      condition = (local.settings.http_api == null || local.load_balancer) && (!local.load_balancer || (
+        local.fargate && can(regex(local.valid_domain, local.settings.load_balancer.tls_server_name)) &&
+        can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", local.settings.load_balancer.certificate_arn))
+      ))
+      error_message = "The HTTP API requires the ALB. The ALB requires Fargate, a same-account ACM certificate in us-east-1 and its TLS hostname."
+    }
+    precondition {
+      condition = !local.gateway || try(
+        local.settings.http_api.throttling_rate_limit > 0 && local.settings.http_api.throttling_burst_limit > 0 &&
+        floor(local.settings.http_api.throttling_burst_limit) == local.settings.http_api.throttling_burst_limit,
+        false
+      )
+      error_message = "Set a positive HTTP API throttling rate and a positive whole-number burst limit."
+    }
+    precondition {
+      condition     = !local.gateway || length(setsubtract(local.settings.az_ids, local.gateway_supported_az_ids)) == 0
+      error_message = "Choose two us-east-1 Availability Zone IDs supported by API Gateway VPC Link V2."
+    }
+    precondition {
+      condition = alltrue([
+        for key in compact([local.settings.log_kms_key_arn, local.settings.secret_kms_key_arn]) :
+        can(regex("^arn:aws:kms:${local.region}:${var.account_id}:key/([a-f0-9-]{36}|mrk-[a-f0-9]{32})$", key))
+        ]) && (local.settings.flow_log_role_arn == null || can(regex(
+          "^arn:aws:iam::${var.account_id}:role/[A-Za-z0-9_+=,.@/-]+$", local.settings.flow_log_role_arn
+      )))
+      error_message = "Use existing same-account KMS key and Flow Logs role ARNs in the approved region."
+    }
+    precondition {
+      condition = !local.active_runtime || (
+        local.settings.databases && can(regex(local.valid_domain, local.settings.dns_suffix)) &&
+        toset(keys(local.images)) == local.services &&
+        alltrue([for image in values(local.images) :
+          can(regex("^[a-z0-9]+([._/-][a-z0-9]+)*$", image.repository)) && can(regex("^sha256:[a-f0-9]{64}$", image.digest))
+        ]) && length(distinct([for image in values(local.images) : image.repository])) == 2
+      )
+      error_message = "A runtime requires databases, a valid DNS suffix and two distinct Shared ECR repositories with pinned SHA-256 digests."
+    }
+    precondition {
+      condition     = !local.settings.patient_identity_private_ca || (var.name == "qa" && local.fargate)
+      error_message = "The Patient private CA truststore is available only for QA Fargate."
+    }
+    precondition {
+      condition     = !local.settings.private_nlb_discovery || (var.name == "qa" && local.fargate && local.settings.patient_identity_private_ca)
+      error_message = "Private NLB discovery requires QA Fargate with the Patient private CA truststore."
+    }
+    precondition {
+      condition = (
+        contains(["attached", "detached", "removed"], local.settings.private_nlb_state) &&
+        (local.settings.private_nlb_state == "attached" || (local.private_nlb_discovery && !local.settings.start_fargate))
+      )
+      error_message = "Detaching or removing the private NLB requires QA Fargate discovery selected and start_fargate disabled."
+    }
+    precondition {
+      condition = local.fargate ? (
+        toset(keys(local.settings.execution_role_arns)) == local.services &&
+        alltrue([for arn in values(local.settings.execution_role_arns) :
+          can(regex("^arn:aws:iam::${var.account_id}:role/[A-Za-z0-9_+=,.@/-]+$", arn))
+        ])
+      ) : length(local.settings.execution_role_arns) == 0
+      error_message = "Fargate requires a pre-existing, same-account execution role ARN for each service."
+    }
+    precondition {
+      condition = (!local.settings.allow_shared_execution_role || (var.name == "qa" && local.fargate)) && (
+        !local.fargate || length(distinct(values(local.settings.execution_role_arns))) == 2 || local.settings.allow_shared_execution_role
+      )
+      error_message = "Use separate execution roles. A shared execution role can only be explicitly accepted for QA Fargate."
+    }
+    precondition {
+      condition = local.ec2 ? try(
+        can(regex("^ami-[a-f0-9]{17}$", local.settings.ec2.ami_id)) &&
+        toset(keys(local.settings.ec2.instance_profiles)) == local.services &&
+        length(distinct(values(local.settings.ec2.instance_profiles))) == 2, false
+      ) : local.settings.ec2 == null
+      error_message = "EC2 requires an approved x86-64 AMI and two distinct existing instance profiles."
+    }
+  }
+}
+
+resource "aws_vpc" "this" {
+  cidr_block           = var.cidr
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+  tags                 = { Name = local.name }
+
+  depends_on = [terraform_data.guardrails]
+}
+
+resource "aws_subnet" "app" {
+  for_each                = local.subnets
+  vpc_id                  = aws_vpc.this.id
+  availability_zone_id    = each.value.az
+  cidr_block              = each.value.app
+  map_public_ip_on_launch = false
+  tags                    = { Name = "${local.name}-app-${each.key}" }
+}
+
+resource "aws_subnet" "data" {
+  for_each                = local.subnets
+  vpc_id                  = aws_vpc.this.id
+  availability_zone_id    = each.value.az
+  cidr_block              = each.value.data
+  map_public_ip_on_launch = false
+  tags                    = { Name = "${local.name}-data-${each.key}" }
+}
+
+resource "aws_route_table" "app" {
+  vpc_id = aws_vpc.this.id
+  tags   = { Name = "${local.name}-app" }
+}
+
+resource "aws_route_table" "data" {
+  vpc_id = aws_vpc.this.id
+  tags   = { Name = "${local.name}-data" }
+}
+
+resource "aws_route_table_association" "app" {
+  for_each       = aws_subnet.app
+  subnet_id      = each.value.id
+  route_table_id = aws_route_table.app.id
+}
+
+resource "aws_route_table_association" "data" {
+  for_each       = aws_subnet.data
+  subnet_id      = each.value.id
+  route_table_id = aws_route_table.data.id
+}
+
+resource "aws_default_security_group" "closed" {
+  vpc_id = aws_vpc.this.id
+}
+
+resource "aws_vpc_peering_connection" "shared" {
+  count         = local.settings.request_peering ? 1 : 0
+  vpc_id        = aws_vpc.this.id
+  peer_vpc_id   = local.shared_vpc
+  peer_owner_id = local.shared_account
+  auto_accept   = false
+  tags          = { Name = "${local.name}-shared" }
+}
+
+data "aws_vpc_peering_connection" "active" {
+  count         = local.settings.route_peering ? 1 : 0
+  id            = aws_vpc_peering_connection.shared[0].id
+  owner_id      = var.account_id
+  peer_owner_id = local.shared_account
+  peer_vpc_id   = local.shared_vpc
+  status        = "active"
+}
+
+resource "aws_route" "ad" {
+  count                     = local.settings.route_peering && local.settings.ad != null ? 1 : 0
+  route_table_id            = aws_route_table.app.id
+  destination_cidr_block    = "${local.settings.ad.ip}/32"
+  vpc_peering_connection_id = data.aws_vpc_peering_connection.active[0].id
+}
+
+resource "aws_route" "bastion" {
+  count                     = local.settings.route_peering && local.settings.bastion_ip != null ? 1 : 0
+  route_table_id            = aws_route_table.data.id
+  destination_cidr_block    = "${local.settings.bastion_ip}/32"
+  vpc_peering_connection_id = data.aws_vpc_peering_connection.active[0].id
+}
