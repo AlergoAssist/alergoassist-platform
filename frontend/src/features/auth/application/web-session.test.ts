@@ -45,6 +45,7 @@ describe('web session', () => {
     vi.useFakeTimers()
   })
   afterEach(() => {
+    vi.unstubAllGlobals()
     vi.clearAllTimers()
     vi.useRealTimers()
   })
@@ -60,7 +61,57 @@ describe('web session', () => {
       status: 'authenticated',
       profile,
       capabilities: { users: true, patients: false },
+      roles: ['ADMIN'],
+      permissions: ['USER_READ'],
       ending: false,
+    })
+  })
+
+  it('renews a rejected authenticated read once', async () => {
+    const { session, api } = setup()
+    await session.retry()
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', send)
+    const response = await session.request('/api/v1/users')
+    expect(response.status).toBe(200)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(api.refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('renews a rejected mutation without replaying the write', async () => {
+    const { session, api } = setup()
+    await session.retry()
+    const send = vi.fn().mockResolvedValue(new Response(null, { status: 401 }))
+    vi.stubGlobal('fetch', send)
+    expect((await session.request('/api/v1/users', { method: 'POST', json: {} })).status).toBe(401)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(api.refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the session on the own-password endpoint credential rejection', async () => {
+    const { session, api } = setup()
+    await session.retry()
+    const send = vi.fn().mockResolvedValue(new Response(null, { status: 401 }))
+    vi.stubGlobal('fetch', send)
+    expect(
+      (await session.request('/api/v1/users/me/password', { method: 'PUT', json: {} })).status,
+    ).toBe(401)
+    expect(api.refresh).toHaveBeenCalledTimes(1)
+    expect(session.getSnapshot().status).toBe('authenticated')
+  })
+
+  it('updates only the signed-in profile without altering its authorization', async () => {
+    const { session } = setup()
+    await session.retry()
+    session.updateOwnProfile({ ...profile, id: 'other-user', firstName: 'Ignored' })
+    expect(session.getSnapshot()).toMatchObject({ profile: { firstName: profile.firstName } })
+    session.updateOwnProfile({ ...profile, firstName: 'Updated' })
+    expect(session.getSnapshot()).toMatchObject({
+      profile: { firstName: 'Updated', roles: ['ADMIN'] },
+      permissions: ['USER_READ'],
     })
   })
 
