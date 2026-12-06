@@ -1,7 +1,7 @@
 import { useSession } from '../application/session-context'
 import { Card } from '@/shared/ui/card'
-import { OwnPasswordDialog } from '@/features/users/presentation/password-change'
-import { roleLabel } from '@/features/users/presentation/user-labels'
+import { roleLabel } from '../application/role-label'
+import { OwnPasswordDialog } from './password-change'
 
 export function AccountPage() {
   const { state } = useSession()

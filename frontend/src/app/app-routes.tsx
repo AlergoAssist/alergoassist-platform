@@ -1,22 +1,53 @@
 import { LockKeyhole } from 'lucide-react'
+import { lazy } from 'react'
 import { Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router'
 import type { Capabilities } from '@/features/auth/application/permissions'
 import { useSession } from '@/features/auth/application/session-context'
-import { AccountPage } from '@/features/auth/presentation/account-page'
 import { SignInPage } from '@/features/auth/presentation/sign-in-page'
-import { PatientDetailPage, PatientsPage } from '@/features/patients/presentation/patient-pages'
-import { UserDetailPage, UsersPage } from '@/features/users/presentation/user-pages'
 import { paths } from '@/shared/navigation/paths'
 import { Button } from '@/shared/ui/button'
-import { AppShell } from './app-shell'
-import { HomePage } from './home-page'
+import { DeferredRoute } from './deferred-route'
+
+const AppShell = lazy(() => import('./app-shell').then((route) => ({ default: route.AppShell })))
+const HomePage = lazy(() => import('./app-shell').then((route) => ({ default: route.HomePage })))
+const AccountPage = lazy(() =>
+  import('@/features/auth/presentation/account-page').then((route) => ({
+    default: route.AccountPage,
+  })),
+)
+const UsersPage = lazy(() =>
+  import('@/features/users/presentation/user-pages').then((route) => ({
+    default: route.UsersPage,
+  })),
+)
+const UserDetailPage = lazy(() =>
+  import('@/features/users/presentation/user-pages').then((route) => ({
+    default: route.UserDetailPage,
+  })),
+)
+const PatientsPage = lazy(() =>
+  import('@/features/patients/presentation/patient-pages').then((route) => ({
+    default: route.PatientsPage,
+  })),
+)
+const PatientDetailPage = lazy(() =>
+  import('@/features/patients/presentation/patient-pages').then((route) => ({
+    default: route.PatientDetailPage,
+  })),
+)
 
 export function AppRoutes() {
   return (
     <Routes>
       <Route path={paths.signIn} element={<SignInPage />} />
       <Route element={<RequireSession />}>
-        <Route element={<AppShell />}>
+        <Route
+          element={
+            <DeferredRoute>
+              <AppShell />
+            </DeferredRoute>
+          }
+        >
           <Route index element={<HomePage />} />
           <Route path={paths.account} element={<AccountPage />} />
           <Route element={<RequireCapability capability="users" />}>

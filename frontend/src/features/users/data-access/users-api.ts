@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import type { AuthenticatedRequest } from '../../auth/application/web-session'
 import { IdentityError } from '../../auth/data-access/identity-api'
-import { ownPasswordPath } from '../../auth/data-access/routes'
 import { uuidPattern } from '../../../shared/api/identifiers'
 
 const usersPath = '/api/v1/users'
@@ -58,7 +57,7 @@ export class UserRequestError extends Error {
 
 export function userError(
   error: unknown,
-  operation?: 'create' | 'directory' | 'profile' | 'roles' | 'activate' | 'deactivate' | 'password',
+  operation?: 'create' | 'directory' | 'profile' | 'roles' | 'activate' | 'deactivate',
 ) {
   const status =
     error instanceof UserRequestError
@@ -73,11 +72,8 @@ export function userError(
       return 'Revisa que la cuenta tenga al menos un rol antes de activarla.'
     return 'Revisa los datos ingresados. El servicio rechazó la solicitud.'
   }
-  if (status === 401) {
-    return operation === 'password'
-      ? 'Verifica la contraseña actual. Si tu sesión venció, vuelve a iniciar sesión.'
-      : 'La sesión cambió. Si sigues conectado, vuelve a intentar la operación.'
-  }
+  if (status === 401)
+    return 'La sesión cambió. Si sigues conectado, vuelve a intentar la operación.'
   if (status === 403) return 'Tu cuenta no tiene permiso para realizar esta operación.'
   if (status === 404) return 'No se encontró el usuario solicitado.'
   if (status === 409) {
@@ -150,11 +146,5 @@ export const usersApi = {
       await send(userPath(id) + '/status', { method: 'PATCH', json: { status } }),
       userSchema,
     )
-  },
-  async changeOwnPassword(
-    send: AuthenticatedRequest,
-    input: { currentPassword: string; newPassword: string },
-  ) {
-    requireStatus(await send(ownPasswordPath, { method: 'PUT', json: input }), 204)
   },
 }

@@ -3,20 +3,20 @@ import { KeyRound } from 'lucide-react'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Button } from '@/shared/ui/button'
-import { useSession } from '../../auth/application/session-context'
-import { passwordChangeSchema } from '../application/user-forms'
-import { userError, usersApi } from '../data-access/users-api'
 import {
   FormActions,
-  UserDialog,
-  UserFeedback,
-  UserField,
+  FormField,
+  OperationDialog,
+  OperationFeedback,
   type OperationControls,
-} from './user-controls'
+} from '@/shared/ui/form-controls'
+import { passwordChangeSchema } from '../application/password-policy'
+import { useSession } from '../application/session-context'
+import { changeOwnPassword, passwordError } from '../data-access/password-api'
 
 export function OwnPasswordDialog() {
   return (
-    <UserDialog
+    <OperationDialog
       trigger={
         <Button variant="outline">
           <KeyRound aria-hidden="true" /> Cambiar contraseña
@@ -26,7 +26,7 @@ export function OwnPasswordDialog() {
       description="Confirma el cambio con tu contraseña actual. Identity cerrará todas tus sesiones."
     >
       {(controls) => <PasswordForm {...controls} />}
-    </UserDialog>
+    </OperationDialog>
   )
 }
 
@@ -51,11 +51,11 @@ function PasswordForm({ close, setBusy }: OperationControls) {
         setBusy(true)
         setError('')
         try {
-          await usersApi.changeOwnPassword(request, { currentPassword, newPassword })
+          await changeOwnPassword(request, { currentPassword, newPassword })
           endChangedSession()
           close()
         } catch (failure) {
-          setError(userError(failure, 'password'))
+          setError(passwordError(failure))
         } finally {
           reset()
           setBusy(false)
@@ -63,21 +63,21 @@ function PasswordForm({ close, setBusy }: OperationControls) {
       })}
     >
       <fieldset disabled={isSubmitting} className="grid gap-4">
-        <UserField
+        <FormField
           label="Contraseña actual"
           type="password"
           autoComplete="current-password"
           registration={register('currentPassword')}
           error={errors.currentPassword?.message}
         />
-        <UserField
+        <FormField
           label="Nueva contraseña"
           type="password"
           autoComplete="new-password"
           registration={register('newPassword')}
           error={errors.newPassword?.message}
         />
-        <UserField
+        <FormField
           label="Confirmar nueva contraseña"
           type="password"
           autoComplete="new-password"
@@ -85,7 +85,7 @@ function PasswordForm({ close, setBusy }: OperationControls) {
           error={errors.confirmation?.message}
         />
       </fieldset>
-      {error && <UserFeedback>{error}</UserFeedback>}
+      {error && <OperationFeedback>{error}</OperationFeedback>}
       <FormActions close={close} pending={isSubmitting} label="Confirmar cambio" />
     </form>
   )

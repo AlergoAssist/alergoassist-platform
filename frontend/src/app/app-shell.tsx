@@ -12,7 +12,10 @@ import {
   DialogTrigger,
 } from '@/shared/ui/dialog'
 import { pageLabel } from './application/navigation'
+import { DeferredRoute } from './deferred-route'
 import { WorkspaceBrand, WorkspaceNavigation } from './workspace-navigation'
+
+export { HomePage } from './home-page'
 
 export function AppShell() {
   const { state, signOut } = useSession()
@@ -115,7 +118,9 @@ export function AppShell() {
           tabIndex={-1}
           className="mx-auto max-w-[83rem] px-4 py-8 outline-none sm:px-8 sm:py-10 xl:px-12"
         >
-          <Outlet />
+          <DeferredRoute key={pathname}>
+            <Outlet />
+          </DeferredRoute>
         </main>
       </div>
     </div>

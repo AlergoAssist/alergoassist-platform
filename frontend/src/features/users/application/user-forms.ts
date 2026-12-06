@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { newPasswordSchema } from '../../auth/application/password-policy'
 import type { CreateUserInput } from '../data-access/users-api'
 
 const personName = z
@@ -31,12 +32,6 @@ export const roleSelection = (minimum: number) =>
     .min(minimum, 'Selecciona al menos un rol.')
     .max(4, 'Selecciona hasta cuatro roles.')
 
-const password = z
-  .string()
-  .min(15, 'Usa al menos 15 caracteres.')
-  .max(128, 'Usa hasta 128 caracteres.')
-  .refine((value) => value.trim().length > 0, 'Escribe una contraseña.')
-
 export const createSchema = profileSchema
   .extend({
     provider: z.enum(['LOCAL', 'ACTIVE_DIRECTORY']),
@@ -48,7 +43,7 @@ export const createSchema = profileSchema
     const field = input.provider === 'LOCAL' ? 'password' : 'directoryAccount'
     const validator =
       field === 'password'
-        ? password
+        ? newPasswordSchema
         : z
             .string()
             .min(1, 'Escribe la cuenta de directorio.')
@@ -64,17 +59,3 @@ export function createInput(input: z.infer<typeof createSchema>): CreateUserInpu
     ? { ...profile, provider, password }
     : { ...profile, provider, directoryAccount }
 }
-
-export const passwordChangeSchema = z
-  .object({
-    currentPassword: z
-      .string()
-      .max(128, 'Usa hasta 128 caracteres.')
-      .refine((value) => value.trim().length > 0, 'Escribe tu contraseña actual.'),
-    newPassword: password,
-    confirmation: z.string(),
-  })
-  .refine((input) => input.newPassword === input.confirmation, {
-    path: ['confirmation'],
-    message: 'Las contraseñas no coinciden.',
-  })
