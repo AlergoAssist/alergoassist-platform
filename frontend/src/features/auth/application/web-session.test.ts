@@ -81,6 +81,21 @@ describe('web session', () => {
     expect(api.refresh).toHaveBeenCalledTimes(2)
   })
 
+  it('clears cached data when the effective permissions change in the same session', async () => {
+    const { api, clear, session } = setup()
+    await session.retry()
+    const narrowed = access()
+    narrowed.claims.permissions = []
+    api.refresh.mockResolvedValueOnce(narrowed)
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(clear).toHaveBeenCalledTimes(2)
+    expect(session.getSnapshot()).toMatchObject({
+      status: 'authenticated',
+      permissions: [],
+      capabilities: { users: false, patients: false },
+    })
+  })
+
   it('renews a rejected mutation without replaying the write', async () => {
     const { session, api } = setup()
     await session.retry()

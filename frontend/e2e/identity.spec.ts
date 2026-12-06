@@ -160,7 +160,7 @@ test.describe('real local Identity', () => {
         await expect(navigation.getByRole('link', { name: 'Usuarios' })).toBeHidden()
         await navigation.getByRole('link', { name: 'Pacientes' }).click()
         await expect(page.getByRole('heading', { name: 'Pacientes', exact: true })).toBeVisible()
-        await expect(page.getByText('Módulo en preparación')).toBeVisible()
+        await expect(page.getByRole('form', { name: 'Filtros de pacientes' })).toBeVisible()
         await navigation.getByRole('link', { name: 'Mi cuenta' }).click()
         await expect(page.getByText(translatedRole, { exact: true })).toBeVisible()
         await page.getByRole('button', { name: 'Cerrar sesión' }).click()
