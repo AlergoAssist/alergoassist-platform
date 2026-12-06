@@ -6,15 +6,29 @@ import {
   type IdentityIssue,
   type Profile,
 } from '../data-access/identity-api'
+import { ownPasswordPath } from '../data-access/routes'
+import { requestApi, type ApiRequest } from '../../../shared/api/client'
 import { workspaceAccess, type Capabilities } from './permissions'
 
-type SessionIssue = IdentityIssue | 'expired' | 'logout-unconfirmed'
+type SessionIssue = IdentityIssue | 'expired' | 'logout-unconfirmed' | 'account-changed'
+
+export type AuthenticatedRequest = (
+  path: string,
+  options?: Omit<ApiRequest, 'accessToken' | 'csrfToken'>,
+) => Promise<Response>
 
 export type SessionSnapshot =
   | { status: 'checking' }
   | { status: 'signed-out'; issue?: SessionIssue }
   | { status: 'blocked'; issue: IdentityIssue }
-  | { status: 'authenticated'; profile: Profile; capabilities: Capabilities; ending: boolean }
+  | {
+      status: 'authenticated'
+      profile: Profile
+      capabilities: Capabilities
+      roles: readonly string[]
+      permissions: readonly string[]
+      ending: boolean
+    }
 
 const sessionChannel = 'alergoassist-web-session'
 
@@ -120,6 +134,72 @@ export class WebSession {
     })
   }
 
+  endChangedSession = () => {
+    this.generation++
+    this.channel?.postMessage('session-changed')
+    this.reset({ status: 'signed-out', issue: 'account-changed' })
+  }
+
+  updateOwnProfile = ({
+    id,
+    firstName,
+    lastName,
+    username,
+    email,
+  }: Pick<Profile, 'id' | 'firstName' | 'lastName' | 'username' | 'email'>) => {
+    const state = this.snapshot
+    if (state.status === 'authenticated' && !state.ending && state.profile.id === id) {
+      this.publish({
+        ...state,
+        profile: { ...state.profile, firstName, lastName, username, email },
+      })
+    }
+  }
+
+  request: AuthenticatedRequest = async (path, options) => {
+    const original = this.activeForRequest()
+    if (this.pending) await this.pending
+    let active = this.activeForRequest(original.claims.sid)
+    if (active.expiresAt <= Date.now()) {
+      await this.renew()
+      active = this.activeForRequest(original.claims.sid)
+    }
+    requireCurrent(active)
+    options?.signal?.throwIfAborted()
+    const response = await requestApi(path, { ...options, accessToken: active.token })
+    this.activeForRequest(original.claims.sid)
+
+    // Password change also returns 401 for an incorrect current password.
+    if (response.status !== 401 || path === ownPasswordPath) return response
+    if (this.active?.token === active.token) await this.renew()
+
+    // A rejected write needs an explicit resubmission after renewal.
+    if (options?.method && options.method !== 'GET') return response
+    const renewed = this.activeForRequest(original.claims.sid)
+    requireCurrent(renewed)
+    options?.signal?.throwIfAborted()
+    const retried = await requestApi(path, { ...options, accessToken: renewed.token })
+    this.activeForRequest(original.claims.sid)
+    if (retried.status === 401 && this.active?.token === renewed.token) {
+      this.generation++
+      this.reset({ status: 'signed-out', issue: 'expired' })
+    }
+    return retried
+  }
+
+  private activeForRequest(sessionId?: string) {
+    const active = this.active
+    if (
+      this.snapshot.status !== 'authenticated' ||
+      this.snapshot.ending ||
+      !active ||
+      (sessionId !== undefined && active.claims.sid !== sessionId)
+    ) {
+      throw new IdentityError('unauthorized')
+    }
+    return active
+  }
+
   private renew() {
     if (this.snapshot.status === 'authenticated' && this.snapshot.ending) return
     const prior = this.active
@@ -170,14 +250,15 @@ export class WebSession {
     if (this.active?.claims.sid !== access.claims.sid) this.clearQueries()
     const ending = this.snapshot.status === 'authenticated' && this.snapshot.ending
     this.active = access
+    const roles = profile.roles.filter((role) => access.claims.roles.includes(role))
+    const permissions = access.claims.permissions
     this.publish({
       status: 'authenticated',
       profile,
       ending,
-      capabilities: workspaceAccess(
-        profile.roles.filter((role) => access.claims.roles.includes(role)),
-        access.claims.permissions,
-      ),
+      roles,
+      permissions,
+      capabilities: workspaceAccess(roles, permissions),
     })
     this.stopTimer()
     if (ending) return

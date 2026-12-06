@@ -1,3 +1,5 @@
+export const ownPasswordPath = '/api/v1/users/me/password'
+
 export const authRoutes = [
   { path: /^\/api\/v1\/auth\/me$/, methods: ['GET'], cookies: true },
   {
@@ -6,5 +8,5 @@ export const authRoutes = [
     cookies: true,
     csrf: true,
   },
-  { path: /^\/api\/v1\/users\/me\/password$/, methods: ['PUT'], cookies: true },
+  { path: new RegExp(`^${ownPasswordPath}$`), methods: ['PUT'], cookies: true },
 ]

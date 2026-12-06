@@ -1,12 +1,7 @@
 import { useSession } from '../application/session-context'
 import { Card } from '@/shared/ui/card'
-
-const roleLabels: Record<string, string> = {
-  ADMIN: 'Administración',
-  ASSISTANT: 'Asistencia clínica',
-  DOCTOR: 'Especialista',
-  NURSE: 'Enfermería',
-}
+import { OwnPasswordDialog } from '@/features/users/presentation/password-change'
+import { roleLabel } from '@/features/users/presentation/user-labels'
 
 export function AccountPage() {
   const { state } = useSession()
@@ -16,7 +11,7 @@ export function AccountPage() {
     ['Nombre', `${profile.firstName} ${profile.lastName}`],
     ['Nombre de usuario', profile.username],
     ['Correo electrónico', profile.email],
-    ['Roles', profile.roles.map((role) => roleLabels[role] ?? role).join(', ')],
+    ['Roles', profile.roles.map(roleLabel).join(', ')],
     [
       'Proveedor de identidad',
       profile.authProvider === 'LOCAL' ? 'Cuenta local' : 'Directorio del centro',
@@ -38,6 +33,7 @@ export function AccountPage() {
           ))}
         </dl>
       </Card>
+      {profile.authProvider === 'LOCAL' && !state.ending && <OwnPasswordDialog />}
     </div>
   )
 }

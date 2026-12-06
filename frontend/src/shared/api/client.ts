@@ -1,6 +1,6 @@
 import { resolveApiRoute } from './routes'
 
-type ApiRequest = {
+export type ApiRequest = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH'
   json?: unknown
   accessToken?: string
