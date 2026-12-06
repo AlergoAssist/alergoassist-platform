@@ -1,0 +1,77 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Segoe UI', system-ui, sans-serif;
+  --color-background: #f4f7f7;
+  --color-foreground: #16323b;
+  --color-card: #fff;
+  --color-card-foreground: #16323b;
+  --color-muted: #eaf1f1;
+  --color-muted-foreground: #4c626a;
+  --color-border: #dce6e6;
+  --color-input: #82999d;
+  --color-primary: #11675e;
+  --color-primary-hover: #0b524a;
+  --color-primary-foreground: #fff;
+  --color-ring: #137a70;
+  --color-destructive: #a3313c;
+  --color-petroleum: #12343e;
+  --color-sidebar-foreground: #eff7f6;
+  --color-sidebar-muted: #b9cfd0;
+  --color-clinical-tint: #e2f1ed;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  .sidebar-link {
+    @apply flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium text-sidebar-foreground;
+  }
+
+  .sidebar-link:hover {
+    background: #214750;
+  }
+
+  .sidebar-link[aria-current='page'] {
+    @apply font-semibold;
+    background: #22565c;
+    box-shadow: inset 3px 0 #75d5bc;
+  }
+
+  .sidebar-link:focus-visible,
+  .workspace-brand:focus-visible,
+  .workspace-drawer [data-slot='dialog-close']:focus-visible {
+    outline-color: #8ce1ce;
+  }
+
+  .workspace-drawer [data-slot='dialog-close'] {
+    color: var(--color-sidebar-foreground);
+    --color-ring: #8ce1ce;
+  }
+
+  .workspace-drawer [data-slot='dialog-close']:hover {
+    background: #214750;
+  }
+
+  .access-panel {
+    background: linear-gradient(110deg, #173d47 25%, #145753 100%);
+    border-color: #225350;
+  }
+
+  .access-illustration {
+    background: radial-gradient(ellipse at center, #418b79 0%, #26665f 44%, transparent 72%);
+  }
+}

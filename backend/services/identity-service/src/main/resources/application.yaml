@@ -1,0 +1,84 @@
+spring:
+  application:
+    name: identity-service
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: 8081
+  forward-headers-strategy: none
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    org.springframework.web: INFO
+  structured:
+    format:
+      console: ecs
+
+springdoc:
+  override-with-generic-response: false
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+identity:
+  security:
+    issuer: "${IDENTITY_JWT_ISSUER:urn:alergoassist:identity}"
+    audience: "${IDENTITY_JWT_AUDIENCE:alergoassist-api}"
+    private-key-path: "${IDENTITY_JWT_PRIVATE_KEY_PATH:}"
+    public-key-path: "${IDENTITY_JWT_PUBLIC_KEY_PATH:}"
+    allowed-origins: "${IDENTITY_ALLOWED_ORIGINS:}"
+    allow-insecure-local-http: false
+    rate-limit-requests: "${IDENTITY_RATE_LIMIT_REQUESTS:30}"
+    rate-limit-clients: "${IDENTITY_RATE_LIMIT_CLIENTS:2048}"
+    rate-limit-window: "${IDENTITY_RATE_LIMIT_WINDOW:1m}"
+    swagger-enabled: false
+  bootstrap:
+    enabled: "${IDENTITY_BOOTSTRAP_ENABLED:false}"
+    first-name: "${IDENTITY_BOOTSTRAP_FIRST_NAME:}"
+    last-name: "${IDENTITY_BOOTSTRAP_LAST_NAME:}"
+    email: "${IDENTITY_BOOTSTRAP_EMAIL:}"
+    username: "${IDENTITY_BOOTSTRAP_USERNAME:}"
+    password-file: "${IDENTITY_BOOTSTRAP_PASSWORD_FILE:}"
+  active-directory:
+    enabled: "${IDENTITY_AD_ENABLED:false}"
+    url: "${IDENTITY_AD_URL:}"
+    base-dn: "${IDENTITY_AD_BASE_DN:}"
+    user-search-base: "${IDENTITY_AD_USER_SEARCH_BASE:}"
+    service-principal: "${IDENTITY_AD_SERVICE_PRINCIPAL:}"
+    service-password: "${IDENTITY_AD_SERVICE_PASSWORD:}"
+    service-password-file: "${IDENTITY_AD_SERVICE_PASSWORD_FILE:}"
+    trust-store-path: "${IDENTITY_AD_TRUST_STORE_PATH:}"
+    trust-store-password: "${IDENTITY_AD_TRUST_STORE_PASSWORD:}"
+    trust-store-password-file: "${IDENTITY_AD_TRUST_STORE_PASSWORD_FILE:}"
+    trust-store-type: "${IDENTITY_AD_TRUST_STORE_TYPE:PKCS12}"
+    connect-timeout-ms: "${IDENTITY_AD_CONNECT_TIMEOUT_MS:2000}"
+    read-timeout-ms: "${IDENTITY_AD_READ_TIMEOUT_MS:3000}"

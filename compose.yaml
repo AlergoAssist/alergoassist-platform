@@ -1,0 +1,62 @@
+
+name: alergoassist
+
+services:
+  identity-db:
+    image: postgres:16.16
+    container_name: alergoassist-identity-db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: ${IDENTITY_DB_NAME}
+      POSTGRES_USER: ${IDENTITY_DB_USER}
+      POSTGRES_PASSWORD: ${IDENTITY_DB_PASSWORD}
+
+    ports:
+      - "127.0.0.1:${IDENTITY_DB_PORT}:5432"
+
+    volumes:
+      - identity-db-data:/var/lib/postgresql/data
+
+    networks:
+      - alergoassist-network
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  patient-db:
+    image: postgres:16.16
+    container_name: alergoassist-patient-db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: ${PATIENT_DB_NAME:-patient_db}
+      POSTGRES_USER: ${PATIENT_DB_USER:-patient_user}
+      POSTGRES_PASSWORD: ${PATIENT_DB_PASSWORD:-}
+
+    ports:
+      - "127.0.0.1:${PATIENT_DB_PORT:-5434}:5432"
+    volumes:
+      - patient-db-data:/var/lib/postgresql/data
+
+    networks:
+      - alergoassist-network
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  identity-db-data:
+  patient-db-data:
+
+networks:
+  alergoassist-network:
+    driver: bridge
