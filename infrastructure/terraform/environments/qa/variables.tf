@@ -1,0 +1,57 @@
+variable "deployment" {
+  description = "Optional database, peering, workload, scaling and ingress settings."
+  type = object({
+    az_ids          = optional(list(string), ["use1-az1", "use1-az2"])
+    request_peering = optional(bool, false)
+    route_peering   = optional(bool, false)
+    bastion_ip      = optional(string)
+    ad = optional(object({
+      hostname         = string
+      ip               = string
+      base_dn          = string
+      user_search_base = optional(string, "")
+    }))
+    databases          = optional(bool, false)
+    database_isolation = optional(string)
+    database_class     = optional(string, "db.t4g.micro")
+    database_multi_az  = optional(bool, false)
+    runtime            = optional(string, "none")
+    start_fargate      = optional(bool, false)
+    fargate_scaling = optional(object({
+      min_capacity  = optional(number)
+      max_capacity  = optional(number)
+      cpu_target    = optional(number, 60)
+      memory_target = optional(number, 70)
+    }), {})
+    load_balancer = optional(object({
+      certificate_arn = string
+      tls_server_name = string
+    }))
+    http_api = optional(object({
+      throttling_rate_limit  = optional(number, 25)
+      throttling_burst_limit = optional(number, 50)
+    }))
+    prepare_http_api_endpoint   = optional(bool, false)
+    private_endpoints           = optional(bool, false)
+    flow_log_role_arn           = optional(string)
+    log_kms_key_arn             = optional(string)
+    secret_kms_key_arn          = optional(string)
+    dns_suffix                  = optional(string)
+    patient_identity_private_ca = optional(bool, false)
+    private_nlb_discovery       = optional(bool, false)
+    private_nlb_state           = optional(string, "attached")
+    endpoint_az_count           = optional(number, 1)
+    images = optional(map(object({
+      repository = string
+      digest     = string
+    })), {})
+    execution_role_arns         = optional(map(string), {})
+    allow_shared_execution_role = optional(bool, false)
+    ec2 = optional(object({
+      ami_id            = string
+      instance_type     = optional(string, "t3.small")
+      instance_profiles = map(string)
+    }))
+  })
+  default = {}
+}
