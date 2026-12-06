@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import tailwind from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, loadEnv, type Plugin } from 'vite'
+import { createLogger, defineConfig, loadEnv, type Plugin } from 'vite'
 import { proxyContexts, resolveApiRoute } from './src/shared/api/routes.ts'
 
 const frontendRoot = fileURLToPath(new URL('.', import.meta.url))
@@ -40,8 +40,21 @@ function publicApiOnly(): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, frontendRoot, ['IDENTITY_DEV_PORT', 'PATIENT_DEV_PORT'])
   const proxyOptions = { proxyTimeout: upstreamTimeoutMs, timeout: upstreamTimeoutMs }
+  const logger = createLogger()
+  const logError = logger.error
+  logger.error = (message, options) => {
+    // Vite normally logs the failed request URL, which can contain patient search terms.
+    if (message.includes('http proxy error:')) {
+      logError('Local API proxy could not reach the upstream service.', {
+        timestamp: options?.timestamp,
+      })
+      return
+    }
+    logError(message, options)
+  }
 
   return {
+    customLogger: logger,
     plugins: [react(), tailwind(), publicApiOnly()],
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
     server: {

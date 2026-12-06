@@ -40,6 +40,10 @@ function issueOf(error: unknown) {
   return error instanceof IdentityError ? error.issue : 'unavailable'
 }
 
+function sameScope(previous: readonly string[], next: readonly string[]) {
+  return previous.length === next.length && previous.every((value) => next.includes(value))
+}
+
 export class WebSession {
   private snapshot: SessionSnapshot = { status: 'checking' }
   private active?: Access
@@ -247,11 +251,20 @@ export class WebSession {
     if (!current()) return
     requireCurrent(access)
     if (profile.id !== access.claims.sub) throw new IdentityError('invalid')
-    if (this.active?.claims.sid !== access.claims.sid) this.clearQueries()
-    const ending = this.snapshot.status === 'authenticated' && this.snapshot.ending
-    this.active = access
     const roles = profile.roles.filter((role) => access.claims.roles.includes(role))
     const permissions = access.claims.permissions
+    const previous = this.snapshot
+    if (
+      previous.status !== 'authenticated' ||
+      previous.profile.id !== profile.id ||
+      this.active?.claims.sid !== access.claims.sid ||
+      !sameScope(previous.roles, roles) ||
+      !sameScope(previous.permissions, permissions)
+    ) {
+      this.clearQueries()
+    }
+    const ending = previous.status === 'authenticated' && previous.ending
+    this.active = access
     this.publish({
       status: 'authenticated',
       profile,
