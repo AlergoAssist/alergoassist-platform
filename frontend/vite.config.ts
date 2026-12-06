@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import tailwind from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { createLogger, defineConfig, loadEnv, type Plugin } from 'vite'
+import { createLogger, defineConfig, loadEnv, type Plugin, type PreviewServer } from 'vite'
 import { proxyContexts, resolveApiRoute } from './src/shared/api/routes.ts'
 
 const frontendRoot = fileURLToPath(new URL('.', import.meta.url))
@@ -16,30 +16,43 @@ function loopbackTarget(name: string, value: string | undefined, defaultPort: nu
   return `http://${host}:${Number(port)}`
 }
 
+function protectApiRoutes(server: Pick<PreviewServer, 'middlewares'>) {
+  server.middlewares.use((request, response, next) => {
+    const target = request.url ?? ''
+    if (!/^\/(api|internal|actuator|swagger-ui(?:\.html)?|v3)(?=[/?]|$)/.test(target)) {
+      return next()
+    }
+    if (resolveApiRoute(request.method ?? '', target)) return next()
+
+    response.writeHead(404, {
+      'Content-Type': 'application/problem+json',
+      'Cache-Control': 'no-store',
+    })
+    response.end(JSON.stringify({ status: 404, title: 'Not Found' }))
+  })
+}
+
 function publicApiOnly(): Plugin {
   return {
     name: 'alergoassist-public-api-only',
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        const target = request.url ?? ''
-        if (!/^\/(api|internal|actuator|swagger-ui(?:\.html)?|v3)(?=[/?]|$)/.test(target)) {
-          return next()
-        }
-        if (resolveApiRoute(request.method ?? '', target)) return next()
-
-        response.writeHead(404, {
-          'Content-Type': 'application/problem+json',
-          'Cache-Control': 'no-store',
-        })
-        response.end(JSON.stringify({ status: 404, title: 'Not Found' }))
-      })
-    },
+    configureServer: protectApiRoutes,
+    configurePreviewServer: protectApiRoutes,
   }
 }
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, frontendRoot, ['IDENTITY_DEV_PORT', 'PATIENT_DEV_PORT'])
   const proxyOptions = { proxyTimeout: upstreamTimeoutMs, timeout: upstreamTimeoutMs }
+  const proxy = {
+    [proxyContexts.identity]: {
+      ...proxyOptions,
+      target: loopbackTarget('IDENTITY_DEV_PORT', env.IDENTITY_DEV_PORT, 8081),
+    },
+    [proxyContexts.patient]: {
+      ...proxyOptions,
+      target: loopbackTarget('PATIENT_DEV_PORT', env.PATIENT_DEV_PORT, 8082),
+    },
+  }
   const logger = createLogger()
   const logError = logger.error
   logger.error = (message, options) => {
@@ -57,22 +70,7 @@ export default defineConfig(({ mode }) => {
     customLogger: logger,
     plugins: [react(), tailwind(), publicApiOnly()],
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
-    server: {
-      host,
-      port: 5173,
-      strictPort: true,
-      cors: false,
-      proxy: {
-        [proxyContexts.identity]: {
-          ...proxyOptions,
-          target: loopbackTarget('IDENTITY_DEV_PORT', env.IDENTITY_DEV_PORT, 8081),
-        },
-        [proxyContexts.patient]: {
-          ...proxyOptions,
-          target: loopbackTarget('PATIENT_DEV_PORT', env.PATIENT_DEV_PORT, 8082),
-        },
-      },
-    },
-    preview: { host, strictPort: true, cors: false, proxy: {} },
+    server: { host, port: 5173, strictPort: true, cors: false, proxy },
+    preview: { host, strictPort: true, cors: false, proxy },
   }
 })
