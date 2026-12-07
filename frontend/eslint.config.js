@@ -5,7 +5,16 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 
 export default defineConfig([
-  globalIgnores(['dist/', 'coverage/', 'playwright-report/', 'test-results/']),
+  globalIgnores([
+    'dist/',
+    'coverage/',
+    'playwright-report/',
+    'test-results/',
+    'android/**/build/',
+    'android/.gradle/',
+    'android/app/src/main/assets/public/',
+    'android/capacitor-cordova-android-plugins/',
+  ]),
   js.configs.recommended,
   {
     files: ['**/*.{ts,tsx}'],
