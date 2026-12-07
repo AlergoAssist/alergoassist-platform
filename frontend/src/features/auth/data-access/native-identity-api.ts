@@ -1,4 +1,5 @@
 import { requestNativeApi } from '../../../shared/api/native-client'
+import type { ApiTransport } from '../../../shared/api/client'
 import {
   identityPaths as paths,
   identityTransport,
@@ -8,22 +9,25 @@ import {
   type Credentials,
 } from './identity-api'
 
-const send = identityTransport(requestNativeApi)
+export function createNativeIdentityApi(request: ApiTransport) {
+  const send = identityTransport(request)
+  return {
+    async login(credentials: Credentials) {
+      return readNativeTokens(await send(paths.login, { method: 'POST', json: credentials }))
+    },
 
-export const nativeIdentityApi = {
-  async login(credentials: Credentials) {
-    return readNativeTokens(await send(paths.login, { method: 'POST', json: credentials }))
-  },
+    async refresh(refreshToken: string) {
+      return readNativeTokens(await send(paths.refresh, { method: 'POST', json: { refreshToken } }))
+    },
 
-  async refresh(refreshToken: string) {
-    return readNativeTokens(await send(paths.refresh, { method: 'POST', json: { refreshToken } }))
-  },
+    async profile(accessToken: string) {
+      return readProfile(await send(paths.me, { accessToken }))
+    },
 
-  async profile(accessToken: string) {
-    return readProfile(await send(paths.me, { accessToken }))
-  },
-
-  async logout(accessToken: string) {
-    requireStatus(await send(paths.logout, { method: 'POST', accessToken }), 204)
-  },
+    async logout(accessToken: string) {
+      requireStatus(await send(paths.logout, { method: 'POST', accessToken }), 204)
+    },
+  }
 }
+
+export const nativeIdentityApi = createNativeIdentityApi(requestNativeApi)
