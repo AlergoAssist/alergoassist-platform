@@ -1,0 +1,132 @@
+name: AlergoAssist QA promotion
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        required: true
+        type: string
+      services:
+        required: true
+        type: string
+      release_sha:
+        required: true
+        type: string
+      reviewed_plan:
+        required: true
+        type: string
+      reviewed_plan_run:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alergoassist-qa-terraform
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      QA_RELEASE_ENABLED: ${{ vars.QA_RELEASE_ENABLED }}
+      QA_DEPLOY_APPROVER: ${{ vars.QA_DEPLOY_APPROVER }}
+      QA_AUTH_MODE: ${{ vars.AWS_AUTH_MODE }}
+      PLAN_ROLE: ${{ vars.QA_TERRAFORM_PLAN_ROLE_ARN }}
+      APPLY_ROLE: ${{ vars.QA_TERRAFORM_APPLY_ROLE_ARN }}
+      OPERATION: ${{ inputs.operation }}
+      REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
+      REVIEWED_PLAN_RUN: ${{ inputs.reviewed_plan_run }}
+      RELEASE_SHA: ${{ inputs.release_sha }}
+      SERVICES: ${{ inputs.services }}
+      TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+    steps:
+      - name: Require a QA dispatch and an approved plan for apply
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/qa ]]
+          [[ "$QA_RELEASE_ENABLED" == true && "$QA_AUTH_MODE" == oidc ]]
+          [[ "$PLAN_ROLE" == arn:aws:iam::533267218013:role/* ]]
+          case "$OPERATION" in
+            plan|infrastructure-plan) [[ -z "$REVIEWED_PLAN" && -z "$REVIEWED_PLAN_RUN" ]] ;;
+            apply)
+              [[ "$APPLY_ROLE" == arn:aws:iam::533267218013:role/* && "$APPLY_ROLE" != "$PLAN_ROLE" ]]
+              [[ "$REVIEWED_PLAN" =~ ^[a-f0-9]{64}$ && "$REVIEWED_PLAN_RUN" =~ ^[1-9][0-9]*$ ]]
+              ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@v6
+        if: inputs.operation == 'apply'
+        with:
+          persist-credentials: false
+      - name: Verify the independent QA plan run
+        if: inputs.operation == 'apply'
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci/qa-approval.mjs run
+      - name: Download the reviewed plan receipt
+        if: inputs.operation == 'apply'
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reviewed_plan_run }}
+          name: qa-plan-receipt-${{ steps.plan.outputs.attempt }}
+          path: ${{ runner.temp }}/reviewed-qa-plan
+      - name: Verify the reviewed fingerprint and service selection
+        if: inputs.operation == 'apply'
+        env:
+          PLAN_ATTEMPT: ${{ steps.plan.outputs.attempt }}
+        run: node .github/ci/qa-approval.mjs receipt
+
+  terraform:
+    name: QA ${{ inputs.operation }}
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      AWS_RETRY_MODE: standard
+      AWS_MAX_ATTEMPTS: '3'
+      AWS_PAGER: ''
+      TF_IN_AUTOMATION: 'true'
+      CHECKPOINT_DISABLE: '1'
+      OPERATION: ${{ inputs.operation }}
+      RELEASE_SHA: ${{ inputs.release_sha }}
+      SERVICES: ${{ inputs.services }}
+      REVIEWED_PLAN: ${{ inputs.reviewed_plan }}
+      QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+      QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+      QA_ARTIFACT_BUCKET: ${{ vars.QA_ARTIFACT_BUCKET }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - uses: ./.github/actions/aws-session
+        with:
+          mode: ${{ vars.AWS_AUTH_MODE }}
+          account: '533267218013'
+          role: ${{ inputs.operation == 'apply' && vars.QA_TERRAFORM_APPLY_ROLE_ARN || vars.QA_TERRAFORM_PLAN_ROLE_ARN }}
+      - name: Plan or apply the approved QA change
+        env:
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
+        run: node .github/ci/qa-release.mjs
+      - name: Save the reviewable QA plan receipt
+        if: inputs.operation == 'plan'
+        uses: actions/upload-artifact@v7
+        with:
+          name: qa-plan-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-plan-receipt.json
+          if-no-files-found: error
+          retention-days: 3
