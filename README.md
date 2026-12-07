@@ -280,6 +280,34 @@ Identity. After bootstrap, recreate Identity with the two standard Compose files
 to drop that mount and disable bootstrap. To stop the stack and keep its data, run
 `docker compose -f compose.yaml -f compose.services.yaml down`.
 
+### Windows desktop application
+
+AlergoAssist Desktop packages the shared React application with Tauri. Install
+Node.js 24, Rust stable with the Windows MSVC target, Microsoft C++ Build Tools
+with a Windows SDK, and WebView2. Run these commands from `frontend/` in PowerShell
+with disposable local Identity and Patient services listening on ports 8081 and 8082.
+
+```powershell
+npm ci
+$env:ALERGOASSIST_DESKTOP_ENV = 'local'
+npm run desktop:dev
+```
+
+Set `ALERGOASSIST_DESKTOP_IDENTITY_URL` and `ALERGOASSIST_DESKTOP_PATIENT_URL` to override
+the local default endpoints. For QA and production, set `ALERGOASSIST_DESKTOP_ENV` to `qa`
+or `production` and supply both approved HTTPS base URLs. A named gateway stage may be
+included in the base URL. The selected endpoints are embedded at build time. HTTP is
+accepted only in the `local` profile with a loopback IP address.
+
+```powershell
+npm run desktop:build -- --target x86_64-pc-windows-msvc -- --locked
+```
+
+The versioned NSIS installer is written under
+`src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`. Use a build configured
+for the intended environment when distributing it. Windows Credential Manager stores
+the refresh credential for the current Windows user, Identity endpoint, and environment.
+
 ## Security and Privacy
 
 The platform incorporates authentication mechanisms,
