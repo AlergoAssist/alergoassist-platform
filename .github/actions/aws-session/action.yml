@@ -1,0 +1,63 @@
+name: Configure an approved AWS session
+description: Use the configured OIDC role or a time-limited AWS Academy session and verify the account.
+inputs:
+  mode:
+    description: oidc or temporary
+    required: true
+  account:
+    description: Expected AWS account
+    required: true
+  role:
+    description: Approved OIDC role ARN
+  access-key:
+    description: Temporary access key ID
+  secret-key:
+    description: Temporary secret access key
+  session-token:
+    description: Required session token for temporary access keys
+runs:
+  using: composite
+  steps:
+    - name: Verify authentication configuration
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        ROLE: ${{ inputs.role }}
+        ACCOUNT: ${{ inputs.account }}
+        KEY: ${{ inputs.access-key }}
+        SECRET: ${{ inputs.secret-key }}
+        TOKEN: ${{ inputs.session-token }}
+      run: |
+        case "$MODE" in
+          oidc) [[ "$ROLE" == "arn:aws:iam::$ACCOUNT:role/"* ]] ;;
+          temporary) [[ "$KEY" == ASIA* && -n "$SECRET" && -n "$TOKEN" ]] ;;
+          *) echo 'Set AWS_AUTH_MODE to oidc or temporary.' >&2; exit 1 ;;
+        esac
+    - uses: aws-actions/configure-aws-credentials@v5
+      if: inputs.mode == 'oidc'
+      with:
+        aws-region: us-east-1
+        role-to-assume: ${{ inputs.role }}
+        role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+        role-duration-seconds: 3600
+        allowed-account-ids: ${{ inputs.account }}
+        unset-current-credentials: true
+        retry-max-attempts: 3
+    - uses: aws-actions/configure-aws-credentials@v5
+      if: inputs.mode == 'temporary'
+      with:
+        aws-region: us-east-1
+        aws-access-key-id: ${{ inputs.access-key }}
+        aws-secret-access-key: ${{ inputs.secret-key }}
+        aws-session-token: ${{ inputs.session-token }}
+        allowed-account-ids: ${{ inputs.account }}
+        unset-current-credentials: true
+        force-skip-oidc: true
+        retry-max-attempts: 3
+    - name: Verify the active AWS account
+      shell: bash
+      env:
+        ACCOUNT: ${{ inputs.account }}
+      run: |
+        actual="$(aws sts get-caller-identity --region us-east-1 --query Account --output text --no-cli-pager)"
+        [[ "$actual" == "$ACCOUNT" ]]
