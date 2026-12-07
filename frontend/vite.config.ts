@@ -43,16 +43,19 @@ function publicApiOnly(): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, frontendRoot, ['IDENTITY_DEV_PORT', 'PATIENT_DEV_PORT'])
   const proxyOptions = { proxyTimeout: upstreamTimeoutMs, timeout: upstreamTimeoutMs }
-  const proxy = {
-    [proxyContexts.identity]: {
-      ...proxyOptions,
-      target: loopbackTarget('IDENTITY_DEV_PORT', env.IDENTITY_DEV_PORT, 8081),
-    },
-    [proxyContexts.patient]: {
-      ...proxyOptions,
-      target: loopbackTarget('PATIENT_DEV_PORT', env.PATIENT_DEV_PORT, 8082),
-    },
-  }
+  const proxy =
+    mode === 'desktop'
+      ? undefined
+      : {
+          [proxyContexts.identity]: {
+            ...proxyOptions,
+            target: loopbackTarget('IDENTITY_DEV_PORT', env.IDENTITY_DEV_PORT, 8081),
+          },
+          [proxyContexts.patient]: {
+            ...proxyOptions,
+            target: loopbackTarget('PATIENT_DEV_PORT', env.PATIENT_DEV_PORT, 8082),
+          },
+        }
   const logger = createLogger()
   const logError = logger.error
   logger.error = (message, options) => {
@@ -69,8 +72,18 @@ export default defineConfig(({ mode }) => {
   return {
     customLogger: logger,
     plugins: [react(), tailwind(), publicApiOnly()],
+    optimizeDeps: { entries: ['index.html'] },
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
-    server: { host, port: 5173, strictPort: true, cors: false, proxy },
+    server: {
+      host,
+      port: 5173,
+      strictPort: true,
+      cors: false,
+      proxy,
+      watch: {
+        ignored: ['**/android/**', '**/src-tauri/**', '**/desktop-dist/**', '**/test-results/**'],
+      },
+    },
     preview: { host, strictPort: true, cors: false, proxy },
   }
 })
