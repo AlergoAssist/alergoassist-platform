@@ -7,9 +7,12 @@ import tseslint from 'typescript-eslint'
 export default defineConfig([
   globalIgnores([
     'dist/',
+    'desktop-dist/',
     'coverage/',
     'playwright-report/',
     'test-results/',
+    'src-tauri/gen/',
+    'src-tauri/target/',
     'android/**/build/',
     'android/.gradle/',
     'android/app/src/main/assets/public/',

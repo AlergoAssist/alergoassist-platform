@@ -1,7 +1,7 @@
 import { registerPlugin } from '@capacitor/core'
 import { IdentityError } from './identity-api'
 
-type RefreshCredential = { refreshToken: string; sessionExpiresAt: number }
+export type RefreshCredential = { refreshToken: string; sessionExpiresAt: number }
 
 interface RefreshTokenStorePlugin {
   read(): Promise<{ credential?: RefreshCredential }>

@@ -5,7 +5,12 @@ import { nativeRefreshStore } from '../data-access/native-refresh-store'
 import { SessionController } from './session-controller'
 
 export class NativeSession extends SessionController {
-  constructor(clearQueries: () => void, api = nativeIdentityApi, store = nativeRefreshStore) {
+  constructor(
+    clearQueries: () => void,
+    api = nativeIdentityApi,
+    store = nativeRefreshStore,
+    send = requestNativeApi,
+  ) {
     const persist = async ({ access, refreshToken }: Awaited<ReturnType<typeof api.login>>) => {
       if (access.expiresAt <= Date.now()) throw new IdentityError('unauthorized')
       try {
@@ -34,7 +39,7 @@ export class NativeSession extends SessionController {
     }
 
     super(clearQueries, {
-      send: requestNativeApi,
+      send,
       login: async (credentials) => {
         await store.clear()
         return persist(await api.login(credentials))

@@ -1,0 +1,49 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { NativeSession } from '../features/auth/application/native-session'
+import { IdentityError } from '../features/auth/data-access/identity-api'
+import { createNativeIdentityApi } from '../features/auth/data-access/native-identity-api'
+import type { RefreshCredential } from '../features/auth/data-access/native-refresh-store'
+import type { ApiTransport } from '../shared/api/client'
+import { resolveApiRoute } from '../shared/api/routes'
+
+const requestDesktopApi: ApiTransport = async (path, options = {}) => {
+  const { method = 'GET', json, accessToken, signal } = options
+  if (!resolveApiRoute(method, path)) throw new TypeError('Invalid API route')
+  signal?.throwIfAborted()
+
+  const { status, contentType, body } = await invoke<{
+    status: number
+    contentType: string | null
+    body: string | null
+  }>('request_api', { request: { method, path, json, accessToken } })
+
+  signal?.throwIfAborted()
+  return new Response(body, {
+    status,
+    headers: contentType ? { 'Content-Type': contentType } : undefined,
+  })
+}
+
+async function storageOperation<T>(command: string, args?: Record<string, unknown>) {
+  try {
+    return await invoke<T>(command, args)
+  } catch {
+    throw new IdentityError('storage')
+  }
+}
+
+const refreshStore = {
+  read: () => storageOperation<RefreshCredential | null>('read_refresh'),
+  write: (credential: RefreshCredential) => storageOperation<void>('write_refresh', { credential }),
+  clear: () => storageOperation<void>('clear_refresh'),
+}
+
+export function createDesktopSession(clearQueries: () => void) {
+  if (!isTauri()) throw new Error('AlergoAssist Desktop requires the Tauri application')
+  return new NativeSession(
+    clearQueries,
+    createNativeIdentityApi(requestDesktopApi),
+    refreshStore,
+    requestDesktopApi,
+  )
+}
