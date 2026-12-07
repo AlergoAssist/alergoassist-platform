@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { AuthenticatedRequest } from '../../auth/application/web-session'
+import type { AuthenticatedRequest } from '../../auth/application/session'
 import { IdentityError } from '../../auth/data-access/identity-api'
 import { uuidPattern } from '../../../shared/api/identifiers'
 

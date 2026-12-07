@@ -1,0 +1,96 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { resolveApiRoute } from './routes'
+import type { ApiRequest } from './client'
+
+const requestTimeoutMs = 10_000
+
+function resolveBaseUrl(service: 'identity' | 'patient') {
+  const value =
+    service === 'identity'
+      ? import.meta.env.VITE_NATIVE_IDENTITY_URL
+      : import.meta.env.VITE_NATIVE_PATIENT_URL
+
+  if (!value) {
+    throw new Error('Native API endpoint is not configured')
+  }
+
+  const url = new URL(value)
+
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error('Invalid native API protocol')
+  }
+
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Invalid native API endpoint')
+  }
+
+  if (
+    url.protocol === 'http:' &&
+    (import.meta.env.MODE !== 'mobile-local' || url.hostname !== '10.0.2.2')
+  ) {
+    throw new Error('HTTPS is required')
+  }
+
+  return url.origin
+}
+
+export async function requestNativeApi(path: string, options: ApiRequest = {}): Promise<Response> {
+  if (Capacitor.getPlatform() !== 'android') {
+    throw new Error('Android platform required')
+  }
+
+  const { method = 'GET', json, accessToken, signal } = options
+
+  const route = resolveApiRoute(method, path)
+
+  if (!route) throw new TypeError('Invalid API route')
+
+  signal?.throwIfAborted()
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json, application/problem+json',
+    'Cache-Control': 'no-store',
+  }
+
+  if (route.service === 'identity') {
+    headers['X-Identity-Client'] = 'native'
+  }
+
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`
+  }
+
+  if (json !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+
+  const result = await CapacitorHttp.request({
+    url: `${resolveBaseUrl(route.service)}${path}`,
+    method,
+    headers,
+    data: json,
+    connectTimeout: requestTimeoutMs,
+    readTimeout: requestTimeoutMs,
+    disableRedirects: true,
+    responseType: 'text',
+  })
+
+  signal?.throwIfAborted()
+
+  if (result.status >= 300 && result.status < 400) {
+    throw new Error('Unexpected API redirect')
+  }
+
+  const noBody = result.status === 204 || result.status === 205
+
+  const body = noBody
+    ? null
+    : typeof result.data === 'string'
+      ? result.data
+      : (JSON.stringify(result.data) ?? null)
+
+  const responseHeaders = new Headers(result.headers)
+  responseHeaders.delete('Set-Cookie')
+  responseHeaders.delete('X-CSRF-Token')
+  return new Response(body, { status: result.status, headers: responseHeaders })
+}

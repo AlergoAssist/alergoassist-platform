@@ -31,6 +31,7 @@ captures/
 *.aab
 *.jks
 *.keystore
+!frontend/android/gradle/wrapper/gradle-wrapper.jar
 
 # Rust and Tauri
 **/src-tauri/target/

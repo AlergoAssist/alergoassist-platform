@@ -36,10 +36,11 @@ const messages = {
   unavailable: 'El servicio de identidad no está disponible. Inténtalo de nuevo en unos minutos.',
   'rate-limited': 'Hay demasiados intentos. Espera un momento antes de volver a intentarlo.',
   invalid: 'El servicio de identidad devolvió una respuesta inesperada. Vuelve a intentarlo.',
+  storage: 'No se pudo acceder al almacenamiento seguro de la sesión en este dispositivo.',
   expired: 'Tu sesión ha caducado. Inicia sesión de nuevo.',
   'account-changed': 'Los cambios en tu cuenta cerraron la sesión. Inicia sesión de nuevo.',
   'logout-unconfirmed':
-    'La sesión se cerró en esta pantalla. No se pudo confirmar el cierre en el servidor.',
+    'La sesión se cerró en este dispositivo. No se pudo confirmar el cierre en el servidor.',
 }
 
 export function SignInPage() {
