@@ -1,156 +1,288 @@
-
 name: AlergoAssist CI
 
 on:
   push:
-    branches:
-      - '**'
-
+    branches: ['**']
   pull_request:
-    branches:
-      - qa
-      - main
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  workflow_dispatch:
+    inputs:
+      services:
+        description: "Services to validate (all, none, or comma-separated names)"
+        default: all
+        type: string
+      publish:
+        description: Publish validated services from the QA branch
+        default: false
+        type: boolean
+      qa_operation:
+        description: QA Terraform operation
+        default: none
+        type: choice
+        options: [none, plan, apply, infrastructure-plan]
+      release_sha:
+        description: Full commit SHA of an already published release
+        type: string
+      reviewed_plan:
+        description: Plan fingerprint from an approved QA rollout plan
+        type: string
+      reviewed_plan_run:
+        description: Run ID of the independently generated QA plan
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  backend-ci:
-    name: Backend Build and Validation
+  governance:
+    name: Branch policy and production approval
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check branch provenance and authorized production review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCTION_APPROVER: ${{ vars.PRODUCTION_APPROVER }}
+        run: node .github/ci/governance.mjs
+
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      has_services: ${{ steps.select.outputs.has_services }}
+      terraform: ${{ steps.select.outputs.terraform }}
+      publish: ${{ github.ref == 'refs/heads/qa' && vars.QA_PUBLISH_ENABLED == 'true' && ((github.event_name == 'push' && steps.select.outputs.verified_push == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the change selector and QA plan guard
+        run: node --test .github/ci/*.test.mjs
+      - id: select
+        run: node .github/ci/changes.mjs
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v5
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-          cache: 'maven'
-          cache-dependency-path: '**/pom.xml'
-
-      - name: Verify environment
+      - name: Scan the checked-out source for secrets
         run: |
-          java -version
-          mvn -version
+          scan_root="$(mktemp -d)"
+          trap 'rm -rf "$scan_root"' EXIT
+          git archive HEAD | tar -x -C "$scan_root"
+          docker run --rm --network none -v "$scan_root:/scan:ro" -w /scan ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            dir . --config .gitleaks.toml --redact=100 --no-banner
 
-      - name: Build and verify backend
-        run: mvn -B -ntp -f backend/pom.xml clean verify
-
-  identity-functional:
-    name: Identity Service Functional Tests
+  service:
+    name: Validate ${{ matrix.name }}
+    needs: [changes, secret-scan, governance]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.secret-scan.result == 'success' && needs.changes.outputs.has_services == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    env:
+      SERVICE: ${{ matrix.name }}
+      MODULE: ${{ matrix.module }}
+      NEWMAN: ${{ matrix.newman }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5
         with:
           java-version: '21'
-          distribution: 'temurin'
-          cache: 'maven'
-          cache-dependency-path: '**/pom.xml'
-
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v7
+          distribution: temurin
+          cache: maven
+          cache-dependency-path: backend/**/pom.xml
+      - name: Compile, run unit and integration tests, and package
+        run: mvn -B -ntp -f backend/pom.xml -pl "services/$MODULE" -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z clean verify
+      - uses: actions/setup-node@v7
+        if: matrix.newman != ''
         with:
           node-version: '24'
-          cache: 'npm'
+          cache: npm
           cache-dependency-path: tests/functional/identity/package-lock.json
-
       - name: Install Newman dependencies
+        if: matrix.newman != ''
         working-directory: tests/functional/identity
         run: npm ci --ignore-scripts
-
-      - name: Package Identity Service
-        run: mvn -B -ntp -f backend/pom.xml -pl services/identity-service -am -DskipTests package
-
-      - name: Run Local Newman suite against disposable PostgreSQL
-        shell: pwsh
-        timeout-minutes: 7
-        run: ./scripts/testing/run-identity-functional-ci.ps1
-
-      - name: Upload sanitized functional test reports
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: identity-functional-reports
-          path: test-results/identity-ci/*/identity-local-*.json
-          if-no-files-found: ignore
-          retention-days: 14
-
-  patient-functional:
-    name: Patient Service Functional Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v5
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-          cache: 'maven'
-          cache-dependency-path: '**/pom.xml'
-
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: tests/functional/identity/package-lock.json
-
-      - name: Install Newman dependencies
-        working-directory: tests/functional/identity
-        run: npm ci --ignore-scripts
-
-      - name: Package Identity and Patient services
-        run: mvn -B -ntp -f backend/pom.xml -pl services/identity-service,services/patient-service -am -DskipTests package
-
-      - name: Pull the disposable PostgreSQL image
-        timeout-minutes: 3
-        run: docker pull postgres:16.16
-
-      - name: Run Patient Newman suite against disposable PostgreSQL
+      - name: Prepare the Identity fixture for Patient
+        if: matrix.newman == 'patient'
+        run: |
+          mvn -B -ntp -f backend/pom.xml -pl services/identity-service -am -DskipTests package
+          docker pull postgres:16.16
+      - name: Run Newman with disposable PostgreSQL
+        if: matrix.newman != ''
         shell: pwsh
         timeout-minutes: 9
         run: |
-          $jars = @(Get-ChildItem -LiteralPath backend/services/patient-service/target -Filter 'patient-service-*.jar' -File)
-          if ($jars.Count -ne 1) { throw 'Expected one packaged Patient Service JAR.' }
-          ./scripts/testing/run-identity-functional-ci.ps1 -PatientJarPath $jars[0].FullName
-
-      - name: Verify Patient functional coverage
-        shell: pwsh
-        run: |
-          $reports = @(Get-ChildItem -LiteralPath test-results/patient -Filter 'patient-*.json' -File)
-          if ($reports.Count -ne 1) { throw 'Expected one sanitized Patient Newman report.' }
-          $report = Get-Content -Raw -LiteralPath $reports[0].FullName | ConvertFrom-Json
-          if ($report.passed -ne $true -or $report.runnerError -ne $false -or $report.failures -ne 0 -or
-              $report.executedRequests -lt 60 -or $report.executedAssertions -lt 244 -or
-              $report.passedAssertions -ne $report.executedAssertions) {
-              throw 'Patient Newman must complete at least 60 requests and 244 passing assertions with zero failures.'
+          if ($env:NEWMAN -eq 'identity') {
+              ./scripts/testing/run-identity-functional-ci.ps1
+          } elseif ($env:NEWMAN -eq 'patient') {
+              $jars = @(Get-ChildItem -LiteralPath "backend/services/$env:MODULE/target" -Filter "$env:MODULE-*.jar" -File)
+              if ($jars.Count -ne 1) { throw 'Expected one packaged Patient Service JAR.' }
+              ./scripts/testing/run-identity-functional-ci.ps1 -PatientJarPath $jars[0].FullName
+              $reports = @(Get-ChildItem -LiteralPath test-results/patient -Filter 'patient-*.json' -File)
+              if ($reports.Count -ne 1) { throw 'Expected one sanitized Patient Newman report.' }
+              $report = Get-Content -Raw -LiteralPath $reports[0].FullName | ConvertFrom-Json
+              if ($report.passed -ne $true -or $report.runnerError -ne $false -or $report.failures -ne 0 -or
+                  $report.executedRequests -lt 60 -or $report.executedAssertions -lt 244 -or
+                  $report.passedAssertions -ne $report.executedAssertions) {
+                  throw 'Patient Newman must complete at least 60 requests and 244 passing assertions with zero failures.'
+              }
+          } else {
+              throw 'Unknown Newman suite.'
           }
-
-      - name: Upload sanitized functional test reports
-        if: ${{ always() }}
+      - name: Build the Linux x86-64 runtime image from the verified JAR
+        run: |
+          shopt -s nullglob
+          jars=(backend/services/"$MODULE"/target/"$MODULE"-*.jar)
+          [[ ${#jars[@]} == 1 ]]
+          install -D -m 0644 "${jars[0]}" backend/ci-artifact/service.jar
+          mkdir -p "$RUNNER_TEMP/release"
+          cp backend/ci-artifact/service.jar "$RUNNER_TEMP/release/service.jar"
+          docker buildx build --platform linux/amd64 --load --target ci --provenance=false --sbom=false \
+            --build-arg "SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "alergoassist/$MODULE:$GITHUB_SHA" --file "backend/services/$MODULE/Dockerfile" backend
+          docker save -o "$RUNNER_TEMP/release/image.tar" "alergoassist/$MODULE:$GITHUB_SHA"
+      - name: Scan all fixed and unfixed high and critical vulnerabilities
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/release:/release:ro" aquasec/trivy:0.76.2 image \
+            --input /release/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 8m
+      - name: Stage validated release files for the QA publication job
+        if: needs.changes.outputs.publish == 'true' && needs.governance.result == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: patient-functional-reports
-          path: test-results/patient/patient-*.json
-          if-no-files-found: ignore
-          retention-days: 14
+          name: release-${{ matrix.name }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  terraform:
+    name: Terraform static validation
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      TF_IN_AUTOMATION: 'true'
+      CHECKPOINT_DISABLE: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - name: Check Terraform formatting and validate each root without AWS
+        run: |
+          terraform fmt -check -recursive infrastructure/terraform
+          for root in shared qa prod; do
+            terraform -chdir="infrastructure/terraform/environments/$root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="infrastructure/terraform/environments/$root" validate -no-color
+          done
+
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [governance, changes, secret-scan, service, terraform]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GOVERNANCE_RESULT: ${{ needs.governance.result }}
+      CHANGE_RESULT: ${{ needs.changes.result }}
+      SCAN_RESULT: ${{ needs.secret-scan.result }}
+      SERVICE_RESULT: ${{ needs.service.result }}
+      TERRAFORM_RESULT: ${{ needs.terraform.result }}
+      HAS_SERVICES: ${{ needs.changes.outputs.has_services }}
+      RUN_TERRAFORM: ${{ needs.changes.outputs.terraform }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require all selected validations to pass
+        run: node .github/ci/ci-result.mjs
+
+  publish:
+    name: Publish ${{ matrix.name }} to QA release storage
+    needs: [changes, ci-result]
+    if: needs.ci-result.result == 'success' && needs.changes.outputs.has_services == 'true' && needs.changes.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    env:
+      AWS_REGION: us-east-1
+      AWS_RETRY_MODE: standard
+      AWS_MAX_ATTEMPTS: '3'
+      AWS_PAGER: ''
+      SERVICE: ${{ matrix.name }}
+      QA_ARTIFACT_BUCKET: ${{ vars.QA_ARTIFACT_BUCKET }}
+    steps:
+      - name: Require branch-scoped OIDC for both accounts
+        env:
+          SHARED_AUTH_MODE: ${{ vars.SHARED_AWS_AUTH_MODE }}
+          QA_AUTH_MODE: ${{ vars.AWS_AUTH_MODE }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/qa ]]
+          [[ "$SHARED_AUTH_MODE" == oidc && "$QA_AUTH_MODE" == oidc ]]
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-${{ matrix.name }}
+          path: ${{ runner.temp }}/release
+      - uses: ./.github/actions/aws-session
+        with:
+          mode: ${{ vars.SHARED_AWS_AUTH_MODE }}
+          account: '763348635102'
+          role: ${{ vars.SHARED_PUBLISH_ROLE_ARN }}
+      - name: Publish the scanned image to Shared ECR
+        run: node .github/ci/publish.mjs image
+      - uses: ./.github/actions/aws-session
+        with:
+          mode: ${{ vars.AWS_AUTH_MODE }}
+          account: '533267218013'
+          role: ${{ vars.QA_PUBLISH_ROLE_ARN }}
+      - name: Publish the verified JAR and release record to private QA S3
+        run: node .github/ci/publish.mjs jar
+
+  qa-release:
+    needs: ci-result
+    if: needs.ci-result.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.qa_operation != 'none'
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/qa-release.yml
+    with:
+      operation: ${{ inputs.qa_operation }}
+      services: ${{ inputs.services }}
+      release_sha: ${{ inputs.release_sha }}
+      reviewed_plan: ${{ inputs.reviewed_plan }}
+      reviewed_plan_run: ${{ inputs.reviewed_plan_run }}

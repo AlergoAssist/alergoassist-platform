@@ -1,0 +1,10 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Secrets Manager JSON field names used by the ECS task definition"
+targetRules = ["hashicorp-tf-password"]
+condition = "AND"
+paths = ['''^infrastructure/terraform/modules/environment/runtime\.tf$''']
+regexTarget = "line"
+regexes = ['''^\s*(SPRING_DATASOURCE_PASSWORD\s*=\s*"db_password"|AD_BIND_PASSWORD\s*=\s*"ad_bind_password")\s*$''']

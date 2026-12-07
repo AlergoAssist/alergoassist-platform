@@ -1,5 +1,6 @@
 **
 !pom.xml
+!ci-artifact/service.jar
 !services/identity-service/pom.xml
 !services/patient-service/pom.xml
 !services/identity-service/src/main/java/**/*.java
