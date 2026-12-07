@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { AuthenticatedRequest } from '../../auth/application/web-session'
+import type { AuthenticatedRequest } from '../../auth/application/session'
 import { uuidPattern } from '../../../shared/api/identifiers'
 
 const patientsPath = '/api/v1/patients'

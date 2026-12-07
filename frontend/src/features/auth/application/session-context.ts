@@ -1,7 +1,7 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
-import type { WebSession } from './web-session'
+import type { Session } from './session'
 
-export const SessionContext = createContext<WebSession | null>(null)
+export const SessionContext = createContext<Session | null>(null)
 
 export function useSession() {
   const session = useContext(SessionContext)

@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { Button } from '@/shared/ui/button'
 import { Card } from '@/shared/ui/card'
 import { paths } from '@/shared/navigation/paths'
-import type { AuthenticatedRequest } from '../../auth/application/web-session'
+import type { AuthenticatedRequest } from '../../auth/application/session'
 import { useUserAdministration, userKeys } from '../application/user-administration'
 import { profileSchema, roleSelection } from '../application/user-forms'
 import {

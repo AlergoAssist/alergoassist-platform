@@ -1,4 +1,4 @@
-import type { AuthenticatedRequest } from '../application/web-session'
+import type { AuthenticatedRequest } from '../application/session'
 import { IdentityError } from './identity-api'
 import { ownPasswordPath } from './routes'
 

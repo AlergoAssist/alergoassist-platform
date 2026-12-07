@@ -8,6 +8,8 @@ export type ApiRequest = {
   signal?: AbortSignal
 }
 
+export type ApiTransport = (path: string, options?: ApiRequest) => Promise<Response>
+
 const requestTimeoutMs = 10_000
 
 export async function requestApi(path: string, options: ApiRequest = {}): Promise<Response> {

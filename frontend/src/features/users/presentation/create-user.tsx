@@ -3,7 +3,7 @@ import { UserPlus } from 'lucide-react'
 import { useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { Button } from '@/shared/ui/button'
-import type { AuthenticatedRequest } from '../../auth/application/web-session'
+import type { AuthenticatedRequest } from '../../auth/application/session'
 import { createInput, createSchema } from '../application/user-forms'
 import { userError, usersApi, type Role, type User } from '../data-access/users-api'
 import {

@@ -1,8 +1,8 @@
 import { z } from 'zod'
-import { requestApi } from '../../../shared/api/client'
+import { requestApi, type ApiTransport } from '../../../shared/api/client'
 
 export type IdentityIssue =
-  'unauthorized' | 'forbidden' | 'unavailable' | 'rate-limited' | 'invalid'
+  'unauthorized' | 'forbidden' | 'unavailable' | 'rate-limited' | 'invalid' | 'storage'
 
 export class IdentityError extends Error {
   constructor(readonly issue: IdentityIssue) {
@@ -10,7 +10,7 @@ export class IdentityError extends Error {
   }
 }
 
-const paths = {
+export const identityPaths = {
   me: '/api/v1/auth/me',
   login: '/api/v1/auth/login',
   refresh: '/api/v1/auth/refresh',
@@ -35,6 +35,10 @@ const tokenSchema = z.object({
   sessionExpiresAt: z.string(),
 })
 
+const nativeTokenSchema = tokenSchema.extend({
+  refreshToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+})
+
 const claimsSchema = z.object({
   sub: z.string(),
   sid: z.string(),
@@ -52,15 +56,17 @@ export type Access = {
   claims: z.infer<typeof claimsSchema>
 }
 
-async function send(...args: Parameters<typeof requestApi>) {
-  try {
-    return await requestApi(...args)
-  } catch {
-    throw new IdentityError('unavailable')
+export function identityTransport(request: ApiTransport) {
+  return async (...args: Parameters<ApiTransport>) => {
+    try {
+      return await request(...args)
+    } catch {
+      throw new IdentityError('unavailable')
+    }
   }
 }
 
-function requireStatus(response: Response, expected: number) {
+export function requireStatus(response: Response, expected: number) {
   if (response.status === expected) return
   if (response.status === 401) throw new IdentityError('unauthorized')
   if (response.status === 403) throw new IdentityError('forbidden')
@@ -78,9 +84,7 @@ async function readJson<T>(response: Response, schema: z.ZodType<T>) {
   throw new IdentityError('invalid')
 }
 
-async function readAccess(response: Response): Promise<Access> {
-  requireStatus(response, 200)
-  const body = await readJson(response, tokenSchema)
+function parseAccess(body: z.infer<typeof tokenSchema>): Access {
   const expiresAt = Date.parse(body.accessExpiresAt)
   const sessionExpiresAt = Date.parse(body.sessionExpiresAt)
   if (
@@ -103,6 +107,25 @@ async function readAccess(response: Response): Promise<Access> {
   }
 }
 
+async function readAccess(response: Response) {
+  requireStatus(response, 200)
+  return parseAccess(await readJson(response, tokenSchema))
+}
+
+export async function readNativeTokens(response: Response) {
+  requireStatus(response, 200)
+  const body = await readJson(response, nativeTokenSchema)
+  return { access: parseAccess(body), refreshToken: body.refreshToken }
+}
+
+export async function readProfile(response: Response) {
+  requireStatus(response, 200)
+  return readJson(response, profileSchema)
+}
+
+const send = identityTransport(requestApi)
+const paths = identityPaths
+
 export const identityApi = {
   async csrf() {
     const response = await send(paths.me)
@@ -121,9 +144,7 @@ export const identityApi = {
   },
 
   async profile(accessToken: string) {
-    const response = await send(paths.me, { accessToken })
-    requireStatus(response, 200)
-    return readJson(response, profileSchema)
+    return readProfile(await send(paths.me, { accessToken }))
   },
 
   async logout(accessToken: string, csrfToken: string) {

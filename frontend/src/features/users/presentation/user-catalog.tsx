@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Shield } from 'lucide-react'
 import { Button } from '@/shared/ui/button'
-import type { AuthenticatedRequest } from '../../auth/application/web-session'
+import type { AuthenticatedRequest } from '../../auth/application/session'
 import { userKeys } from '../application/user-administration'
 import { userError, usersApi, type Role } from '../data-access/users-api'
 import { UserDialog, UserFeedback } from './user-controls'
