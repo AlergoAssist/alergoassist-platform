@@ -7,10 +7,12 @@ describe('API client transport', () => {
   beforeEach(() => {
     send.mockReset()
     vi.stubGlobal('fetch', send)
+    vi.stubEnv('VITE_WEB_API_ORIGIN', '')
   })
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
   })
 
   it('preserves the CSRF header on the pre-login response', async () => {
@@ -74,5 +76,48 @@ describe('API client transport', () => {
   it('does not send a request for an unknown route', async () => {
     await expect(requestApi('/actuator/health')).rejects.toThrow(TypeError)
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('uses CORS and sends cookies only to session routes on the configured HTTPS origin', async () => {
+    vi.stubEnv('VITE_WEB_API_ORIGIN', 'https://api.example.test')
+    send.mockResolvedValue(new Response(null, { status: 200 }))
+
+    await requestApi('/api/v1/auth/refresh', { method: 'POST', json: {} })
+    await requestApi('/api/v1/patients')
+
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      'https://api.example.test/api/v1/auth/refresh',
+      expect.objectContaining({ mode: 'cors', credentials: 'include', redirect: 'error' }),
+    )
+    expect(send).toHaveBeenNthCalledWith(
+      2,
+      'https://api.example.test/api/v1/patients',
+      expect.objectContaining({ mode: 'cors', credentials: 'omit' }),
+    )
+  })
+
+  it.each([
+    'http://api.example.test',
+    'https://api.example.test/stage',
+    'https://user@api.example.test',
+  ])('rejects an invalid public API origin before sending a request', async (origin) => {
+    vi.stubEnv('VITE_WEB_API_ORIGIN', origin)
+
+    await expect(requestApi('/api/v1/auth/me')).rejects.toThrow(TypeError)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('uses the local same-origin proxy in QA tunnel mode', async () => {
+    vi.stubEnv('MODE', 'qa-tunnel')
+    vi.stubEnv('VITE_WEB_API_ORIGIN', 'https://api.example.test')
+    send.mockResolvedValue(new Response(null, { status: 401 }))
+
+    await requestApi('/api/v1/auth/me')
+
+    expect(send).toHaveBeenCalledWith(
+      '/api/v1/auth/me',
+      expect.objectContaining({ mode: 'same-origin', credentials: 'same-origin' }),
+    )
   })
 })

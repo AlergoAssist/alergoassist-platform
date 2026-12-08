@@ -42,7 +42,15 @@ variable "deployment" {
     http_api = optional(object({
       throttling_rate_limit  = optional(number, 25)
       throttling_burst_limit = optional(number, 50)
+      nlb_tls_server_names   = optional(map(string), {})
     }))
+    custom_domain = optional(object({
+      domain_name        = string
+      certificate_arn    = string
+      truststore_uri     = string
+      truststore_version = string
+    }))
+    cors_allowed_origins        = optional(list(string), [])
     prepare_http_api_endpoint   = optional(bool, false)
     private_endpoints           = optional(bool, false)
     flow_log_role_arn           = optional(string)

@@ -37,18 +37,45 @@ test('manual calls select explicit modules and keep deployment separate', () => 
   assert.throws(() => selectServices('patient,patient'), /unique/);
   assert.throws(() => selectServices('unknown'), /service names/);
   assert.deepEqual(detect('workflow_dispatch', { inputs: { services: 'all', qa_operation: 'plan' } }, ''),
-    { include: [], terraform: true, verifiedPush: false });
+    { include: [], affected: [], frontend: false, webAffected: false, terraform: true, verifiedPush: false });
   assert.throws(() => detect('workflow_dispatch', { inputs: { publish: 'true', qa_operation: 'plan' } }, ''), /separately/);
+  assert.throws(() => detect('workflow_dispatch', { inputs: { publish_web: true, qa_operation: 'apply' } }, ''), /separately/);
+  assert.deepEqual(detect('workflow_dispatch', { inputs: { services: 'none', publish_web: 'true' } }, ''),
+    { include: [], affected: [], frontend: true, webAffected: true, terraform: false, verifiedPush: false });
+  assert.equal(detect('workflow_dispatch', { inputs: { services: 'identity', publish: 'true' } }, '').terraform, true);
 });
 
 test('pull requests and pushes compare exact commits and a missing QA base cannot publish', () => {
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   assert.deepEqual(detect('pull_request', { pull_request: { base: { sha: head } } }, head),
-    { include: [], terraform: false, verifiedPush: false });
-  assert.deepEqual(detect('push', { before: head }, head), { include: [], terraform: false, verifiedPush: true });
+    { include: [], affected: [], frontend: false, webAffected: false, terraform: false, verifiedPush: false });
+  assert.deepEqual(detect('push', { before: head }, head),
+    { include: [], affected: [], frontend: false, webAffected: false, terraform: false, verifiedPush: true });
   const fallback = detect('push', { before: '0'.repeat(40), created: true, ref: 'refs/heads/qa' }, head);
   assert.deepEqual(fallback.include.map(service => service.name), both);
   assert.equal(fallback.verifiedPush, false);
+  assert.equal(fallback.frontend, true);
+  assert.deepEqual(fallback.affected, []);
+});
+
+test('selects Pages, application releases and test-only changes independently', () => {
+  const mixed = classify([identity, 'frontend/src/App.tsx']);
+  assert.deepEqual(mixed.affected.map(service => service.name), ['identity']);
+  assert.equal(mixed.frontend, true);
+  assert.equal(mixed.webAffected, true);
+  const tests = classify(['frontend/src/App.test.tsx', 'backend/services/patient-service/src/test/java/PatientTest.java']);
+  assert.deepEqual(tests.include.map(service => service.name), ['patient']);
+  assert.deepEqual(tests.affected, []);
+  assert.equal(tests.frontend, true);
+  assert.equal(tests.webAffected, false);
+  const pages = classify(['.github/ci/pages.mjs']);
+  assert.deepEqual(pages.include, []);
+  assert.equal(pages.webAffected, true);
+  assert.equal(pages.terraform, false);
+  const workflow = classify(['.github/workflows/ci.yml']);
+  assert.deepEqual(workflow.affected, []);
+  assert.equal(workflow.frontend, true);
+  assert.equal(workflow.webAffected, false);
 });
 
 function fixture() {

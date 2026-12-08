@@ -5,10 +5,16 @@ import { selectServices } from './changes.mjs';
 import { githubApi } from './github.mjs';
 import { sameLogin, validLogin } from './governance.mjs';
 
+export function validQaOperation(operation, env) {
+  if (env.GITHUB_REF !== 'refs/heads/qa') return false;
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') return ['plan', 'apply', 'infrastructure-plan'].includes(operation);
+  return env.GITHUB_EVENT_NAME === 'push' && operation === 'plan' && env.RELEASE_SHA === env.GITHUB_SHA;
+}
+
 export function checkQaPlanRun(plan, current, { repository, revision, approver }) {
   if (!validLogin(approver) || !plan.actor?.login || !plan.triggering_actor?.login ||
       sameLogin(plan.actor.login, approver) || sameLogin(plan.triggering_actor.login, approver) ||
-      plan.workflow_id !== current.workflow_id || plan.event !== 'workflow_dispatch' ||
+      plan.workflow_id !== current.workflow_id || !['workflow_dispatch', 'push'].includes(plan.event) ||
       plan.head_branch !== 'qa' || !sameLogin(plan.head_repository?.full_name, repository) ||
       plan.head_sha !== revision || plan.status !== 'completed' || plan.conclusion !== 'success' ||
       !Number.isSafeInteger(plan.run_attempt) || plan.run_attempt < 1) {

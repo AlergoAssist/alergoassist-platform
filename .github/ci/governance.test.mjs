@@ -3,7 +3,7 @@ import test from 'node:test';
 import { branchPolicy, professorReview, verifyGovernance, verifyIntegration } from './governance.mjs';
 import { ciFailures } from './ci-result.mjs';
 import { githubPages } from './github.mjs';
-import { checkQaPlanRun, checkQaReceipt } from './qa-approval.mjs';
+import { checkQaPlanRun, checkQaReceipt, validQaOperation } from './qa-approval.mjs';
 
 const repository = 'AlergoAssist/alergoassist-platform';
 const before = 'a'.repeat(40);
@@ -114,12 +114,36 @@ test('fetches each review page that can affect the final decision', async () => 
 
 const results = {
   governance: 'success', changes: 'success', scan: 'success',
-  hasServices: 'false', runTerraform: 'false', service: 'skipped', terraform: 'skipped',
+  hasServices: 'false', runTerraform: 'false', runFrontend: 'false',
+  service: 'skipped', terraform: 'skipped', frontend: 'skipped',
 };
+
+test('QA pushes can plan their own SHA without obtaining an apply path', () => {
+  const env = { GITHUB_REF: 'refs/heads/qa', GITHUB_EVENT_NAME: 'push', GITHUB_SHA: head, RELEASE_SHA: head };
+  assert.equal(validQaOperation('plan', env), true);
+  assert.equal(validQaOperation('apply', env), false);
+  assert.equal(validQaOperation('infrastructure-plan', env), false);
+  assert.equal(validQaOperation('plan', { ...env, RELEASE_SHA: '0'.repeat(40) }), false);
+  assert.equal(validQaOperation('plan', { ...env, GITHUB_REF: 'refs/heads/main' }), false);
+  assert.equal(validQaOperation('apply', { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch' }), true);
+});
+
+test('deploy credentials require a custom policy allowing only the branch qa', async () => {
+  const environment = { deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } };
+  const rules = { total_count: 1, branch_policies: [{ name: 'qa', type: 'branch' }] };
+  const api = (settings, policies) => async path => path.includes('deployment-branch-policies') ? policies : settings;
+  await requireQaEnvironment(api(environment, rules), 'qa-pages', 'refs/heads/qa');
+  await assert.rejects(requireQaEnvironment(api(environment, rules), 'qa-pages', 'refs/heads/KAN-26'), /approved/);
+  await assert.rejects(requireQaEnvironment(api({}, rules), 'qa-aws', 'refs/heads/qa'), /only the QA branch/);
+  await assert.rejects(requireQaEnvironment(api(environment, { ...rules, total_count: 2 }), 'qa-shared', 'refs/heads/qa'), /only the QA branch/);
+  await assert.rejects(requireQaEnvironment(api(environment, { ...rules, branch_policies: [{ name: 'qa', type: 'tag' }] }),
+    'qa-pages', 'refs/heads/qa'), /only the QA branch/);
+});
 
 test('CI result passes either selected successes or unselected skips', () => {
   assert.deepEqual(ciFailures(results), []);
   assert.deepEqual(ciFailures({ ...results, hasServices: 'true', runTerraform: 'true', service: 'success', terraform: 'success' }), []);
+  assert.deepEqual(ciFailures({ ...results, runFrontend: 'true', frontend: 'success' }), []);
 });
 
 test('CI result rejects failed or canceled mandatory jobs and selected jobs skipped for any reason', () => {
@@ -130,6 +154,7 @@ test('CI result rejects failed or canceled mandatory jobs and selected jobs skip
   for (const state of ['failure', 'cancelled', 'skipped']) {
     assert.equal(ciFailures({ ...results, hasServices: 'true', service: state }).length, 1);
     assert.equal(ciFailures({ ...results, runTerraform: 'true', terraform: state }).length, 1);
+    assert.equal(ciFailures({ ...results, runFrontend: 'true', frontend: state }).length, 1);
   }
 });
 
@@ -142,6 +167,7 @@ test('QA approval requires a different actor and a successful plan from this wor
   const scope = { repository, revision: head, approver: 'qa-reviewer' };
   const current = { workflow_id: 25 };
   assert.doesNotThrow(() => checkQaPlanRun(plan, current, scope));
+  assert.doesNotThrow(() => checkQaPlanRun({ ...plan, event: 'push' }, current, scope));
   for (const invalid of [
     { actor: { login: scope.approver } }, { triggering_actor: { login: scope.approver } },
     { head_sha: before }, { conclusion: 'cancelled' }, { workflow_id: 26 }, { head_repository: { full_name: 'student/fork' } },
@@ -155,3 +181,4 @@ test('QA receipt binds the plan run attempt, SHA, service set and fingerprint', 
     { run: '26' }, { attempt: '1' }, { revision: before }, { release: head }, { services: ['patient'] }, { fingerprint: '0'.repeat(64) },
   ]) assert.throws(() => checkQaReceipt({ ...scope, ...invalid }, scope), /does not match/);
 });
+import { requireQaEnvironment } from './github.mjs';

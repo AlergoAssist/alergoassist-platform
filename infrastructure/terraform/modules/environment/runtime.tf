@@ -25,7 +25,11 @@ locals {
       PATIENT_JWT_AUDIENCE              = "alergoassist-api-${var.name}"
       PATIENT_IDENTITY_BASE_URL         = "https://identity.${local.namespace}:8081"
       PATIENT_IDENTITY_ALLOW_LOCAL_HTTP = "false"
-      }, service == "identity" && local.settings.ad != null ? {
+      }, length(local.settings.cors_allowed_origins) > 0 ? {
+      "${upper(service)}_ALLOWED_ORIGINS" = join(",", local.settings.cors_allowed_origins)
+      } : {}, contains(keys(local.gateway_tls_server_names), service) ? {
+      GATEWAY_TLS_SERVER_NAME = local.gateway_tls_server_names[service]
+      } : {}, service == "identity" && local.settings.ad != null ? {
       IDENTITY_AD_ENABLED          = "true"
       IDENTITY_AD_URL              = "ldaps://${local.settings.ad.hostname}:636"
       IDENTITY_AD_BASE_DN          = local.settings.ad.base_dn
@@ -48,6 +52,10 @@ locals {
   service_secret_fields = {
     for service in local.services : service => merge(
       local.secret_fields,
+      contains(keys(local.gateway_tls_server_names), service) ? {
+        GATEWAY_KEYSTORE_B64      = "gateway_keystore_b64"
+        GATEWAY_KEYSTORE_PASSWORD = "gateway_keystore_password"
+      } : {},
       service == "identity" ? { JWT_PRIVATE_PEM = "jwt_private_pem" } : {},
       service == "patient" && local.settings.patient_identity_private_ca ? {
         PATIENT_TLS_TRUSTSTORE_B64 = "identity_tls_truststore_b64"
@@ -68,6 +76,7 @@ locals {
         ad                          = service == "identity" && local.settings.ad != null
         ec2                         = local.ec2
         patient_identity_private_ca = service == "patient" && local.settings.patient_identity_private_ca
+        gateway_tls                 = contains(keys(local.gateway_tls_server_names), service)
         fields                      = keys(local.service_secret_fields[service])
       })]
       healthcheck = "wget -q -T 3 -O /dev/null http://127.0.0.1:9090${local.health_paths[service]}"
