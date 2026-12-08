@@ -197,10 +197,11 @@ jobs:
       - name: Check Terraform formatting and validate each root without AWS
         run: |
           terraform fmt -check -recursive infrastructure/terraform
-          for root in shared qa prod; do
+          for root in shared qa qa-releases prod; do
             terraform -chdir="infrastructure/terraform/environments/$root" init -backend=false -input=false -lockfile=readonly
             terraform -chdir="infrastructure/terraform/environments/$root" validate -no-color
           done
+          terraform -chdir=infrastructure/terraform/environments/qa-releases test -no-color
 
   ci-result:
     name: CI result
