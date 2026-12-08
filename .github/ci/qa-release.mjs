@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { selectServices, services } from './changes.mjs';
 import { aws, isBucket, isDigest, isSha, qa, releaseKey, repository, run, sharedRegistry } from './aws.mjs';
+import { validQaOperation } from './qa-approval.mjs';
 import { managedChanges, reviewRollout } from './qa-plan.mjs';
 
 const cluster = 'alergoassist-qa';
@@ -101,9 +102,8 @@ function release(directory) {
   const bucket = process.env.QA_ARTIFACT_BUCKET;
   const stateBucket = process.env.QA_TF_STATE_BUCKET;
   const stateKey = process.env.QA_TF_STATE_KEY;
-  if (!['plan', 'apply', 'infrastructure-plan'].includes(operation) ||
+  if (!validQaOperation(operation, process.env) ||
       (apply && !/^[a-f0-9]{64}$/.test(process.env.REVIEWED_PLAN)) ||
-      process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || process.env.GITHUB_REF !== 'refs/heads/qa' ||
       !isSha(process.env.GITHUB_SHA) || !isBucket(stateBucket) ||
       !/^[a-zA-Z0-9._/-]+\.tfstate$/.test(stateKey) || stateKey.includes('..')) {
     throw new Error('Invalid QA release scope or remote state configuration.');

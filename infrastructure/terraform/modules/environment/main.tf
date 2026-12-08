@@ -31,7 +31,8 @@ locals {
       data = cidrsubnet(var.cidr, 8, index + 20)
     }
   }
-  valid_domain = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+  valid_domain    = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+  public_dns_name = "([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}"
   published_images = {
     identity = {
       repository = "alergoassist/identity-service"
@@ -91,11 +92,11 @@ resource "terraform_data" "guardrails" {
       error_message = "Use whole task limits at or above the environment baseline, with maximum at least minimum and utilization targets in (0, 100]."
     }
     precondition {
-      condition = (local.settings.http_api == null || local.load_balancer) && (!local.load_balancer || (
+      condition = (local.settings.http_api == null || local.gateway) && !(local.gateway_alb && local.gateway_nlb) && (!local.load_balancer || (
         local.fargate && can(regex(local.valid_domain, local.settings.load_balancer.tls_server_name)) &&
         can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", local.settings.load_balancer.certificate_arn))
       ))
-      error_message = "The HTTP API requires the ALB. The ALB requires Fargate, a same-account ACM certificate in us-east-1 and its TLS hostname."
+      error_message = "The HTTP API requires one ingress: the attached QA NLB or an ALB with Fargate and a same-account ACM certificate in us-east-1."
     }
     precondition {
       condition = !local.gateway || try(
@@ -106,8 +107,37 @@ resource "terraform_data" "guardrails" {
       error_message = "Set a positive HTTP API throttling rate and a positive whole-number burst limit."
     }
     precondition {
-      condition     = !local.gateway || length(setsubtract(local.settings.az_ids, local.gateway_supported_az_ids)) == 0
-      error_message = "Choose two us-east-1 Availability Zone IDs supported by API Gateway VPC Link V2."
+      condition = !local.gateway_nlb || (
+        toset(keys(local.gateway_tls_server_names)) == local.services &&
+        length(distinct(values(local.gateway_tls_server_names))) == length(local.services) &&
+        alltrue([for hostname in values(local.gateway_tls_server_names) : try(
+          length(hostname) <= 253 && can(regex("^${local.public_dns_name}$", hostname)) &&
+          !can(regex("\\.(internal|local|test|localhost|invalid|example|onion)$", hostname)),
+          false
+        )])
+      )
+      error_message = "QA NLB ingress requires a distinct publicly certifiable TLS server name for Identity and Patient."
+    }
+    precondition {
+      condition = (var.name == "qa" || length(local.settings.cors_allowed_origins) == 0) && alltrue([
+        for origin in local.settings.cors_allowed_origins :
+        can(regex("^https://${local.public_dns_name}$", origin))
+      ])
+      error_message = "QA CORS requires explicit HTTPS browser origins on the default port, without paths or wildcards."
+    }
+    precondition {
+      condition = local.settings.custom_domain == null || (
+        local.gateway_nlb &&
+        can(regex("^${local.public_dns_name}$", local.settings.custom_domain.domain_name)) &&
+        can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", local.settings.custom_domain.certificate_arn)) &&
+        can(regex("^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/[A-Za-z0-9_./-]+\\.pem$", local.settings.custom_domain.truststore_uri)) &&
+        try(trimspace(local.settings.custom_domain.truststore_version) != "" && local.settings.custom_domain.truststore_version != "null", false)
+      )
+      error_message = "The Regional domain requires QA NLB ingress, a valid hostname, same-account ACM in us-east-1 and a versioned S3 mTLS truststore."
+    }
+    precondition {
+      condition     = !local.gateway || length(setsubtract(local.gateway_az_ids, local.gateway_supported_az_ids)) == 0
+      error_message = "Choose ingress Availability Zone IDs supported by API Gateway VPC Link V2 in us-east-1."
     }
     precondition {
       condition = alltrue([

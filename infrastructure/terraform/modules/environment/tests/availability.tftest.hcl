@@ -73,6 +73,12 @@ mock_provider "aws" {
   }
 
   override_resource {
+    target          = aws_security_group.discovery[0]
+    override_during = plan
+    values          = { id = "sg-00000000000000005" }
+  }
+
+  override_resource {
     target          = aws_lb_target_group.app["identity"]
     override_during = plan
     values          = { arn = "arn:aws:elasticloadbalancing:us-east-1:767398101419:targetgroup/mock-identity/0000000000000001" }
@@ -94,6 +100,30 @@ mock_provider "aws" {
     target          = aws_apigatewayv2_vpc_link.app[0]
     override_during = plan
     values          = { id = "mocklink" }
+  }
+
+  override_resource {
+    target          = aws_lb_listener.discovery["identity"]
+    override_during = plan
+    values          = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:listener/net/mock/0000000000000001/0000000000000002" }
+  }
+
+  override_resource {
+    target          = aws_lb_listener.discovery["patient"]
+    override_during = plan
+    values          = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:listener/net/mock/0000000000000001/0000000000000003" }
+  }
+
+  override_resource {
+    target          = aws_apigatewayv2_integration.nlb["identity"]
+    override_during = plan
+    values          = { id = "identity-mock" }
+  }
+
+  override_resource {
+    target          = aws_apigatewayv2_integration.nlb["patient"]
+    override_during = plan
+    values          = { id = "patient-mock" }
   }
 }
 
@@ -228,6 +258,19 @@ run "qa_private_nlb_discovery" {
       patient_identity_private_ca = true
       prepare_http_api_endpoint   = true
       private_nlb_discovery       = true
+      cors_allowed_origins        = ["https://qa.example.test"]
+      http_api = {
+        nlb_tls_server_names = {
+          identity = "identity-origin.example.com"
+          patient  = "patient-origin.example.com"
+        }
+      }
+      custom_domain = {
+        domain_name        = "api.example.com"
+        certificate_arn    = "arn:aws:acm:us-east-1:533267218013:certificate/00000000-0000-0000-0000-000000000000"
+        truststore_uri     = "s3://qa-mock-releases/ingress/cloudflare-ca.pem"
+        truststore_version = "mock-version"
+      }
       execution_role_arns = {
         identity = "arn:aws:iam::533267218013:role/MockIdentityExecutionRole"
         patient  = "arn:aws:iam::533267218013:role/MockPatientExecutionRole"
@@ -261,13 +304,89 @@ run "qa_private_nlb_discovery" {
         aws_lb_target_group.discovery[name].health_check[0].protocol == "TCP"
       ]) &&
       local.workloads["patient"].env.PATIENT_IDENTITY_BASE_URL == "https://identity.qa.alergoassist.internal:8081" &&
+      local.workloads["identity"].env.IDENTITY_ALLOWED_ORIGINS == "https://qa.example.test" &&
+      local.workloads["patient"].env.PATIENT_ALLOWED_ORIGINS == "https://qa.example.test" &&
       aws_apigatewayv2_api.app[0].disable_execute_api_endpoint &&
-      length(aws_lb.app) == 0 && length(aws_apigatewayv2_vpc_link.app) == 0 &&
-      length(aws_apigatewayv2_route.app) == 0 && length(aws_apigatewayv2_stage.app) == 0 &&
+      length(aws_lb.app) == 0 &&
+      length(aws_apigatewayv2_vpc_link.app) == 1 &&
+      aws_apigatewayv2_vpc_link.app[0].subnet_ids == aws_lb.discovery[0].subnets &&
+      length(aws_apigatewayv2_integration.nlb) == 2 &&
+      length(aws_apigatewayv2_integration.alb) == 0 &&
+      length(aws_apigatewayv2_route.app) == 44 &&
+      length(aws_apigatewayv2_stage.app) == 1 &&
+      aws_apigatewayv2_stage.app[0].default_route_settings[0].throttling_rate_limit == 25 &&
+      aws_apigatewayv2_stage.app[0].default_route_settings[0].throttling_burst_limit == 50 &&
       length(aws_vpc_endpoint.interface) == 0
     )
-    error_message = "The NLB must pass application TLS through to private Fargate targets while public ingress and tasks stay off."
+    error_message = "The NLB must pass TLS through to private Fargate targets, with the link in the NLB subnets and no additional load balancer."
   }
+
+  assert {
+    condition = alltrue([for name, integration in aws_apigatewayv2_integration.nlb :
+      integration.integration_uri == aws_lb_listener.discovery[name].arn &&
+      integration.connection_id == aws_apigatewayv2_vpc_link.app[0].id &&
+      integration.tls_config[0].server_name_to_verify == "${name}-origin.example.com" &&
+      integration.request_parameters["overwrite:path"] == "$request.path" &&
+      integration.request_parameters["overwrite:header.Host"] == integration.tls_config[0].server_name_to_verify &&
+      local.workloads[name].env.GATEWAY_TLS_SERVER_NAME == "${name}-origin.example.com" &&
+      local.workloads[name].secret_fields.GATEWAY_KEYSTORE_B64 == "gateway_keystore_b64" &&
+      local.workloads[name].secret_fields.GATEWAY_KEYSTORE_PASSWORD == "gateway_keystore_password" &&
+      strcontains(local.workloads[name].command[0], "server.ssl.server-name-bundles[0].server-name") &&
+      aws_vpc_security_group_ingress_rule.nlb_from_vpc_link[name].referenced_security_group_id == aws_security_group.vpc_link[0].id &&
+      aws_vpc_security_group_ingress_rule.nlb_from_vpc_link[name].from_port == local.ports[name] &&
+      aws_vpc_security_group_ingress_rule.nlb_from_vpc_link[name].to_port == local.ports[name] &&
+      aws_vpc_security_group_egress_rule.vpc_link_to_nlb[name].referenced_security_group_id == aws_security_group.discovery[0].id
+    ])
+    error_message = "QA integrations require distinct verified SNI names, matching ECS bundles and narrowly scoped security group rules."
+  }
+
+  assert {
+    condition = (
+      alltrue([for key, route in aws_apigatewayv2_route.app :
+        can(regex("^(GET|POST|PUT|PATCH|OPTIONS) /api/v1/(auth|users|roles|permissions|patients)(/[^*+]+)?$", key)) &&
+        route.target == (strcontains(key, " /api/v1/patients") ? "integrations/patient-mock" : "integrations/identity-mock")
+      ]) &&
+      toset([for settings in aws_apigatewayv2_stage.app[0].route_settings :
+        settings.route_key if settings.throttling_rate_limit == 5 && settings.throttling_burst_limit == 10
+      ]) == toset(["POST /api/v1/auth/login", "POST /api/v1/auth/refresh"]) &&
+      aws_apigatewayv2_domain_name.app[0].domain_name == "api.example.com" &&
+      aws_apigatewayv2_domain_name.app[0].domain_name_configuration[0].security_policy == "TLS_1_2" &&
+      aws_apigatewayv2_domain_name.app[0].mutual_tls_authentication[0].truststore_uri == "s3://qa-mock-releases/ingress/cloudflare-ca.pem" &&
+      aws_apigatewayv2_domain_name.app[0].mutual_tls_authentication[0].truststore_version == "mock-version" &&
+      length(aws_apigatewayv2_api_mapping.app) == 1 &&
+      aws_apigatewayv2_api_mapping.app[0].api_mapping_key == null
+    )
+    error_message = "The QA mapping must require the dedicated truststore, route only the allowlist, and separately throttle login and refresh."
+  }
+}
+
+run "reject_qa_private_ca_for_gateway_tls" {
+  command = plan
+
+  variables {
+    name       = "qa"
+    account_id = "533267218013"
+    cidr       = "10.10.0.0/16"
+    deployment = {
+      databases                   = true
+      runtime                     = "fargate"
+      dns_suffix                  = "alergoassist.internal"
+      patient_identity_private_ca = true
+      private_nlb_discovery       = true
+      http_api = {
+        nlb_tls_server_names = {
+          identity = "identity.qa.alergoassist.internal"
+          patient  = "patient.qa.alergoassist.internal"
+        }
+      }
+      execution_role_arns = {
+        identity = "arn:aws:iam::533267218013:role/MockIdentityExecutionRole"
+        patient  = "arn:aws:iam::533267218013:role/MockPatientExecutionRole"
+      }
+    }
+  }
+
+  expect_failures = [terraform_data.guardrails]
 }
 
 run "qa_api_endpoint_only" {
@@ -401,6 +520,12 @@ run "prod_ha" {
   assert {
     condition = alltrue([
       aws_apigatewayv2_api.app[0].disable_execute_api_endpoint,
+      length(aws_apigatewayv2_integration.nlb) == 0,
+      length(aws_apigatewayv2_domain_name.app) == 0,
+      alltrue([for workload in local.workloads :
+        !contains(keys(workload.secret_fields), "GATEWAY_KEYSTORE_B64") &&
+        !contains(keys(workload.env), "GATEWAY_TLS_SERVER_NAME")
+      ]),
       aws_apigatewayv2_integration.alb[0].integration_uri == aws_lb_listener.https[0].arn,
       aws_apigatewayv2_integration.alb[0].connection_type == "VPC_LINK",
       aws_apigatewayv2_integration.alb[0].connection_id == aws_apigatewayv2_vpc_link.app[0].id,

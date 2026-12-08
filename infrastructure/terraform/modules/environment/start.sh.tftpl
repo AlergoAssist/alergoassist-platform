@@ -14,10 +14,27 @@ printf '%s\n' "$${JWT_PUBLIC_PEM:?}" > "$runtime_dir/jwt-public.pem"
 printf '%s\n' "$${RDS_CA_PEM:?}" > "$runtime_dir/rds-ca.pem"
 printf '%s' "$${SERVER_KEYSTORE_B64:?}" | base64 -d > "$runtime_dir/server.p12"
 printf '%s' "$${SPRING_DATASOURCE_PASSWORD:?}" > "$runtime_dir/config/spring.datasource.password"
+%{ if gateway_tls ~}
+# Keep the private certificate as the default and use a separate chain for API Gateway SNI.
+printf '%s' "$${GATEWAY_KEYSTORE_B64:?}" | base64 -d > "$runtime_dir/gateway.p12"
+printf '%s' "$${GATEWAY_KEYSTORE_PASSWORD:?}" > "$runtime_dir/config/spring.ssl.bundle.jks.gateway.keystore.password"
+printf '%s' "$${SERVER_SSL_KEY_STORE_PASSWORD:?}" > "$runtime_dir/config/spring.ssl.bundle.jks.private.keystore.password"
+printf '%s' "file:$runtime_dir/server.p12" > "$runtime_dir/config/spring.ssl.bundle.jks.private.keystore.location"
+printf '%s' "file:$runtime_dir/gateway.p12" > "$runtime_dir/config/spring.ssl.bundle.jks.gateway.keystore.location"
+printf '%s' PKCS12 > "$runtime_dir/config/spring.ssl.bundle.jks.private.keystore.type"
+printf '%s' PKCS12 > "$runtime_dir/config/spring.ssl.bundle.jks.gateway.keystore.type"
+printf '%s' private > "$runtime_dir/config/server.ssl.bundle"
+printf '%s' gateway > "$runtime_dir/config/server.ssl.server-name-bundles[0].bundle"
+printf '%s' "$${GATEWAY_TLS_SERVER_NAME:?}" > "$runtime_dir/config/server.ssl.server-name-bundles[0].server-name"
+unset GATEWAY_KEYSTORE_B64 GATEWAY_KEYSTORE_PASSWORD SERVER_SSL_KEY_STORE_TYPE
+%{ else ~}
 printf '%s' "$${SERVER_SSL_KEY_STORE_PASSWORD:?}" > "$runtime_dir/config/server.ssl.key-store-password"
+%{ endif ~}
 
 export SPRING_CONFIG_IMPORT="configtree:$runtime_dir/config/"
+%{ if !gateway_tls ~}
 export SERVER_SSL_KEY_STORE="file:$runtime_dir/server.p12"
+%{ endif ~}
 export SPRING_DATASOURCE_URL="$${DB_JDBC_URL:?}&sslrootcert=$runtime_dir/rds-ca.pem"
 unset JWT_PUBLIC_PEM RDS_CA_PEM SERVER_KEYSTORE_B64 DB_JDBC_URL
 unset SPRING_DATASOURCE_PASSWORD SERVER_SSL_KEY_STORE_PASSWORD

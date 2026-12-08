@@ -46,9 +46,10 @@ jobs:
       SERVICES: ${{ inputs.services }}
       TRIGGERING_ACTOR: ${{ github.triggering_actor }}
     steps:
-      - name: Require a QA dispatch and an approved plan for apply
+      - name: Require QA and an approved plan for apply
         run: |
-          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/qa ]]
+          [[ "$GITHUB_REF" == refs/heads/qa ]]
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || ( "$GITHUB_EVENT_NAME" == push && "$OPERATION" == plan && "$RELEASE_SHA" == "$GITHUB_SHA" ) ]]
           [[ "$QA_RELEASE_ENABLED" == true && "$QA_AUTH_MODE" == oidc ]]
           [[ "$PLAN_ROLE" == arn:aws:iam::533267218013:role/* ]]
           case "$OPERATION" in
@@ -88,7 +89,9 @@ jobs:
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    environment: qa-aws
     permissions:
+      actions: read
       contents: read
       id-token: write
     env:
@@ -109,6 +112,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Verify the QA release branch policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci/github.mjs qa-aws
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: '1.17.2'

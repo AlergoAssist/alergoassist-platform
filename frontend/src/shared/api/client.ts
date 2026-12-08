@@ -12,6 +12,17 @@ export type ApiTransport = (path: string, options?: ApiRequest) => Promise<Respo
 
 const requestTimeoutMs = 10_000
 
+function webApiOrigin() {
+  const configuredOrigin = import.meta.env.VITE_WEB_API_ORIGIN
+  if (!configuredOrigin || import.meta.env.MODE === 'qa-tunnel') return undefined
+
+  const url = new URL(configuredOrigin)
+  if (url.protocol !== 'https:' || ![url.origin, `${url.origin}/`].includes(configuredOrigin)) {
+    throw new TypeError('Web API endpoint must be an HTTPS origin')
+  }
+  return url.origin
+}
+
 export async function requestApi(path: string, options: ApiRequest = {}): Promise<Response> {
   const { method = 'GET', json, accessToken, csrfToken, signal } = options
   const route = resolveApiRoute(method, path)
@@ -22,14 +33,16 @@ export async function requestApi(path: string, options: ApiRequest = {}): Promis
   if (csrfToken && route.csrf) headers.set('X-CSRF-Token', csrfToken)
   if (json !== undefined) headers.set('Content-Type', 'application/json')
 
+  const origin = webApiOrigin()
+  const crossOrigin = origin !== undefined && origin !== globalThis.location?.origin
   const timeout = AbortSignal.timeout(requestTimeoutMs)
-  return fetch(path, {
+  return fetch(origin ? `${origin}${path}` : path, {
     method,
     headers,
     body: json === undefined ? undefined : JSON.stringify(json),
     cache: 'no-store',
-    credentials: route.cookies ? 'same-origin' : 'omit',
-    mode: 'same-origin',
+    credentials: route.cookies ? (crossOrigin ? 'include' : 'same-origin') : 'omit',
+    mode: crossOrigin ? 'cors' : 'same-origin',
     redirect: 'error',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })

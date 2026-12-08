@@ -46,3 +46,8 @@ output "api_gateway_endpoint" {
   description = "Generated AWS endpoint for the QA HTTP API. Default invocation remains disabled."
   value       = module.environment.api_gateway_endpoint
 }
+
+output "api_gateway_custom_domain" {
+  description = "Regional API Gateway custom-domain target for approved external DNS configuration."
+  value       = module.environment.api_gateway_custom_domain
+}

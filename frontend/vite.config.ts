@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { Agent } from 'node:https'
 import { fileURLToPath } from 'node:url'
 import tailwind from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
@@ -7,6 +9,7 @@ import { proxyContexts, resolveApiRoute } from './src/shared/api/routes.ts'
 const frontendRoot = fileURLToPath(new URL('.', import.meta.url))
 const host = '127.0.0.1'
 const upstreamTimeoutMs = 8_000
+const proxyOptions = { proxyTimeout: upstreamTimeoutMs, timeout: upstreamTimeoutMs }
 
 function loopbackTarget(name: string, value: string | undefined, defaultPort: number) {
   const port = value ?? String(defaultPort)
@@ -14,6 +17,33 @@ function loopbackTarget(name: string, value: string | undefined, defaultPort: nu
     throw new Error(`${name} must be a local port between 1 and 65535`)
   }
   return `http://${host}:${Number(port)}`
+}
+
+function qaTunnel(env: Record<string, string>) {
+  const { QA_TUNNEL_CA_FILE, QA_WEB_CERT_FILE, QA_WEB_KEY_FILE } = env
+  if (!QA_TUNNEL_CA_FILE || !QA_WEB_CERT_FILE || !QA_WEB_KEY_FILE) {
+    throw new Error(
+      'QA tunnel mode requires the QA CA and a trusted local HTTPS certificate and key',
+    )
+  }
+
+  const ca = readFileSync(QA_TUNNEL_CA_FILE)
+  const proxyService = (service: 'identity' | 'patient', port: number) => ({
+    ...proxyOptions,
+    target: `https://${host}:${port}`,
+    agent: new Agent({ ca, servername: `${service}.qa.alergoassist.internal` }),
+    secure: true,
+    // Spring must see the browser host and port for its same-origin check.
+    changeOrigin: false,
+  })
+
+  return {
+    https: { cert: readFileSync(QA_WEB_CERT_FILE), key: readFileSync(QA_WEB_KEY_FILE) },
+    proxy: {
+      [proxyContexts.identity]: proxyService('identity', 28481),
+      [proxyContexts.patient]: proxyService('patient', 28482),
+    },
+  }
 }
 
 function protectApiRoutes(server: Pick<PreviewServer, 'middlewares'>) {
@@ -40,13 +70,30 @@ function publicApiOnly(): Plugin {
   }
 }
 
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, frontendRoot, ['IDENTITY_DEV_PORT', 'PATIENT_DEV_PORT'])
-  const proxyOptions = { proxyTimeout: upstreamTimeoutMs, timeout: upstreamTimeoutMs }
+export default defineConfig(({ mode, command }) => {
+  const env = loadEnv(mode, frontendRoot, ['IDENTITY_DEV_PORT', 'PATIENT_DEV_PORT', 'QA_'])
+  const qa = mode === 'qa-tunnel' && command === 'serve' ? qaTunnel(env) : undefined
+  const plugins = [react(), tailwind(), publicApiOnly()]
+  if (mode === 'pages-preview') {
+    plugins.push({
+      name: 'alergoassist-pages-preview',
+      transformIndexHtml: {
+        order: 'pre',
+        handler(html) {
+          const entry = '/src/main.tsx'
+          if (!html.includes(entry)) throw new Error('The Pages preview requires the Web entry point.')
+          return {
+            html: html.replace(entry, '/src/pages-preview.tsx'),
+            tags: [{ tag: 'meta', attrs: { name: 'alergoassist-pages-preview', content: 'true' } }],
+          }
+        },
+      },
+    })
+  }
   const proxy =
     mode === 'desktop'
       ? undefined
-      : {
+      : (qa?.proxy ?? {
           [proxyContexts.identity]: {
             ...proxyOptions,
             target: loopbackTarget('IDENTITY_DEV_PORT', env.IDENTITY_DEV_PORT, 8081),
@@ -55,7 +102,7 @@ export default defineConfig(({ mode }) => {
             ...proxyOptions,
             target: loopbackTarget('PATIENT_DEV_PORT', env.PATIENT_DEV_PORT, 8082),
           },
-        }
+        })
   const logger = createLogger()
   const logError = logger.error
   logger.error = (message, options) => {
@@ -71,7 +118,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     customLogger: logger,
-    plugins: [react(), tailwind(), publicApiOnly()],
+    plugins,
     optimizeDeps: { entries: ['index.html'] },
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
     server: {
@@ -80,10 +127,11 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       cors: false,
       proxy,
+      https: qa?.https,
       watch: {
         ignored: ['**/android/**', '**/src-tauri/**', '**/desktop-dist/**', '**/test-results/**'],
       },
     },
-    preview: { host, strictPort: true, cors: false, proxy },
+    preview: { host, strictPort: true, cors: false, proxy, https: qa?.https },
   }
 })

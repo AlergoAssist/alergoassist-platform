@@ -1,22 +1,30 @@
 locals {
-  gateway                  = local.load_balancer && local.settings.http_api != null
+  gateway                  = local.gateway_alb || local.gateway_nlb
+  gateway_nlb              = var.name == "qa" && local.private_nlb_attached && local.settings.http_api != null
+  gateway_alb              = local.load_balancer && local.settings.http_api != null
   gateway_endpoint         = local.gateway || local.settings.prepare_http_api_endpoint
   gateway_supported_az_ids = toset(["use1-az1", "use1-az2", "use1-az4", "use1-az5", "use1-az6"])
-  api_route_keys = toset(flatten([
-    for path, config in local.api_paths : [for method in concat(config.methods, ["OPTIONS"]) : "${method} ${path}"]
-  ]))
-  credential_routes = toset(["POST /api/v1/auth/login", "POST /api/v1/auth/refresh"])
+  gateway_subnets          = local.gateway_nlb ? local.fargate_subnet_ids : [for subnet in aws_subnet.app : subnet.id]
+  gateway_az_ids           = local.gateway_nlb ? [for key, subnet in local.subnets : subnet.az if tonumber(key) < local.settings.endpoint_az_count] : local.settings.az_ids
+  gateway_tls_server_names = local.gateway_nlb ? local.settings.http_api.nlb_tls_server_names : {}
+  credential_routes        = toset(["POST /api/v1/auth/login", "POST /api/v1/auth/refresh"])
+  api_route_services = merge([
+    for path, config in local.api_paths : {
+      for method in concat(config.methods, ["OPTIONS"]) :
+      "${method} ${path}" => config.service
+    }
+  ]...)
 }
 
 resource "aws_security_group" "vpc_link" {
   count       = local.gateway ? 1 : 0
   name        = "${local.name}-vpc-link"
-  description = "API Gateway VPC link egress to the internal ALB"
+  description = local.gateway_nlb ? "API Gateway VPC link egress to the private NLB" : "API Gateway VPC link egress to the internal ALB"
   vpc_id      = aws_vpc.this.id
 }
 
 resource "aws_vpc_security_group_egress_rule" "vpc_link_to_alb" {
-  count                        = local.gateway ? 1 : 0
+  count                        = local.gateway_alb ? 1 : 0
   description                  = "HTTPS from the VPC link to the ALB"
   security_group_id            = aws_security_group.vpc_link[0].id
   referenced_security_group_id = aws_security_group.alb[0].id
@@ -26,7 +34,7 @@ resource "aws_vpc_security_group_egress_rule" "vpc_link_to_alb" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_vpc_link" {
-  count                        = local.gateway ? 1 : 0
+  count                        = local.gateway_alb ? 1 : 0
   description                  = "HTTPS to the ALB from API Gateway"
   security_group_id            = aws_security_group.alb[0].id
   referenced_security_group_id = aws_security_group.vpc_link[0].id
@@ -35,10 +43,30 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_vpc_link" {
   to_port                      = 443
 }
 
+resource "aws_vpc_security_group_egress_rule" "vpc_link_to_nlb" {
+  for_each                     = local.gateway_nlb ? local.ports : {}
+  description                  = "HTTPS passthrough from the VPC link to ${each.key}"
+  security_group_id            = aws_security_group.vpc_link[0].id
+  referenced_security_group_id = aws_security_group.discovery[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = each.value
+  to_port                      = each.value
+}
+
+resource "aws_vpc_security_group_ingress_rule" "nlb_from_vpc_link" {
+  for_each                     = local.gateway_nlb ? local.ports : {}
+  description                  = "HTTPS passthrough to the private NLB from API Gateway"
+  security_group_id            = aws_security_group.discovery[0].id
+  referenced_security_group_id = aws_security_group.vpc_link[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = each.value
+  to_port                      = each.value
+}
+
 resource "aws_apigatewayv2_vpc_link" "app" {
   count              = local.gateway ? 1 : 0
   name               = local.name
-  subnet_ids         = [for subnet in aws_subnet.app : subnet.id]
+  subnet_ids         = local.gateway_subnets
   security_group_ids = [aws_security_group.vpc_link[0].id]
 }
 
@@ -55,7 +83,7 @@ output "api_gateway_endpoint" {
 }
 
 resource "aws_apigatewayv2_integration" "alb" {
-  count                  = local.gateway ? 1 : 0
+  count                  = local.gateway_alb ? 1 : 0
   api_id                 = aws_apigatewayv2_api.app[0].id
   integration_type       = "HTTP_PROXY"
   integration_method     = "ANY"
@@ -78,11 +106,40 @@ resource "aws_apigatewayv2_integration" "alb" {
   ]
 }
 
+resource "aws_apigatewayv2_integration" "nlb" {
+  for_each               = local.gateway_nlb ? local.ports : {}
+  api_id                 = aws_apigatewayv2_api.app[0].id
+  integration_type       = "HTTP_PROXY"
+  integration_method     = "ANY"
+  integration_uri        = aws_lb_listener.discovery[each.key].arn
+  connection_type        = "VPC_LINK"
+  connection_id          = aws_apigatewayv2_vpc_link.app[0].id
+  payload_format_version = "1.0"
+  timeout_milliseconds   = 29000
+
+  tls_config {
+    server_name_to_verify = lookup(local.gateway_tls_server_names, each.key, null)
+  }
+
+  # Tomcat requires the HTTP Host and SNI name to select the same TLS bundle.
+  request_parameters = {
+    "overwrite:path"        = "$request.path"
+    "overwrite:header.Host" = lookup(local.gateway_tls_server_names, each.key, "")
+  }
+
+  depends_on = [
+    aws_vpc_security_group_egress_rule.vpc_link_to_nlb,
+    aws_vpc_security_group_ingress_rule.nlb_from_vpc_link,
+  ]
+}
+
 resource "aws_apigatewayv2_route" "app" {
-  for_each           = local.gateway ? local.api_route_keys : toset([])
-  api_id             = aws_apigatewayv2_api.app[0].id
-  route_key          = each.key
-  target             = "integrations/${aws_apigatewayv2_integration.alb[0].id}"
+  for_each  = local.gateway ? local.api_route_services : {}
+  api_id    = aws_apigatewayv2_api.app[0].id
+  route_key = each.key
+  target = local.gateway_nlb ? (
+    "integrations/${aws_apigatewayv2_integration.nlb[each.value].id}"
+  ) : "integrations/${aws_apigatewayv2_integration.alb[0].id}"
   authorization_type = "NONE" # Spring Security verifies the existing Identity JWT and authorizes each operation.
 }
 
@@ -121,4 +178,36 @@ resource "aws_apigatewayv2_stage" "app" {
       status    = "$context.status"
     })
   }
+}
+
+resource "aws_apigatewayv2_domain_name" "app" {
+  count       = local.gateway_nlb && local.settings.custom_domain != null ? 1 : 0
+  domain_name = local.settings.custom_domain.domain_name
+
+  domain_name_configuration {
+    certificate_arn = local.settings.custom_domain.certificate_arn
+    endpoint_type   = "REGIONAL"
+    security_policy = "TLS_1_2"
+  }
+
+  mutual_tls_authentication {
+    truststore_uri     = local.settings.custom_domain.truststore_uri
+    truststore_version = local.settings.custom_domain.truststore_version
+  }
+}
+
+resource "aws_apigatewayv2_api_mapping" "app" {
+  count       = length(aws_apigatewayv2_domain_name.app)
+  api_id      = aws_apigatewayv2_api.app[0].id
+  domain_name = aws_apigatewayv2_domain_name.app[0].id
+  stage       = aws_apigatewayv2_stage.app[0].id
+}
+
+output "api_gateway_custom_domain" {
+  description = "Regional API Gateway custom-domain target for the external DNS provider."
+  value = length(aws_apigatewayv2_domain_name.app) == 1 ? {
+    domain_name    = aws_apigatewayv2_domain_name.app[0].domain_name
+    target_name    = aws_apigatewayv2_domain_name.app[0].domain_name_configuration[0].target_domain_name
+    hosted_zone_id = aws_apigatewayv2_domain_name.app[0].domain_name_configuration[0].hosted_zone_id
+  } : null
 }

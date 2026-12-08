@@ -1,0 +1,22 @@
+function handler(event) {
+  const request = event.request
+  const hostname = ${jsonencode(hostname)}
+  const release = ${jsonencode(release)}
+
+  if (!release || request.headers.host?.value !== hostname) {
+    return { statusCode: 403, statusDescription: 'Forbidden' }
+  }
+
+  // Keep older immutable bundles reachable while browsers finish using their previous HTML.
+  if (/^\/releases\/[a-f0-9]{40}\/assets\/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(request.uri)) {
+    return request
+  }
+
+  const navigation = /^(?:\/|\/(?:iniciar-sesion|mi-cuenta)\/?|\/(?:usuarios|pacientes)(?:\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?\/?)$/i
+  if (!navigation.test(request.uri)) {
+    return { statusCode: 404, statusDescription: 'Not Found' }
+  }
+
+  request.uri = '/releases/' + release + '/index.html'
+  return request
+}
