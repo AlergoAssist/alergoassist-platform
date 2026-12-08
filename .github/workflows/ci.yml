@@ -457,6 +457,9 @@ jobs:
     env:
       BACKEND_REQUESTED: ${{ needs.changes.outputs.backend_requested }}
       WEB_REQUESTED: ${{ needs.changes.outputs.web_requested }}
+      BACKEND_ENABLED: ${{ vars.QA_PUBLISH_ENABLED == 'true' }}
+      WEB_ENABLED: ${{ vars.QA_PAGES_ENABLED == 'true' }}
+      RELEASE_ENABLED: ${{ vars.QA_RELEASE_ENABLED == 'true' }}
       BACKEND_RESULT: ${{ vars.QA_PUBLISH_CREDENTIALS == 'temporary' && needs.publish-temporary.result || needs.publish.result }}
       WEB_RESULT: ${{ needs.pages.result }}
       PLAN_RESULT: ${{ needs.qa-auto-plan.result }}
@@ -464,17 +467,46 @@ jobs:
       - name: Report publication and approval status
         run: |
           failed=0
-          if [[ "$WEB_REQUESTED" == true ]]; then
-            printf 'Pages publication and smoke: %s\n' "$WEB_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
-            if [[ "$WEB_RESULT" != success ]]; then failed=1; fi
-          fi
-          if [[ "$BACKEND_REQUESTED" == true ]]; then
-            printf 'Backend artifact publication: %s\n' "$BACKEND_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
-            if [[ "$BACKEND_RESULT" != success ]]; then failed=1; fi
-            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-              printf 'Selective ECS rollout plan: %s\n' "$PLAN_RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
-              if [[ "$PLAN_RESULT" != success ]]; then failed=1; fi
+
+          check_result() {
+            local label="$1"
+            local required="$2"
+            local result="$3"
+            local expected="skipped"
+
+            if [[ "$required" == true ]]; then
+              expected="success"
             fi
+
+            printf '%s: %s (expected: %s)\n' \
+              "$label" "$result" "$expected" | tee -a "$GITHUB_STEP_SUMMARY"
+
+            if [[ "$result" != "$expected" ]]; then
+              failed=1
+            fi
+          }
+
+          if [[ "$WEB_REQUESTED" == true ]]; then
+            check_result "Pages publication and smoke" \
+              "$WEB_ENABLED" "$WEB_RESULT"
+          fi
+
+          if [[ "$BACKEND_REQUESTED" == true ]]; then
+            check_result "Backend artifact publication" \
+              "$BACKEND_ENABLED" "$BACKEND_RESULT"
+
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              plan_required=false
+
+              if [[ "$BACKEND_ENABLED" == true && "$RELEASE_ENABLED" == true ]]; then
+                plan_required=true
+              fi
+
+              check_result "Selective ECS rollout plan" \
+                "$plan_required" "$PLAN_RESULT"
+            fi
+
             printf 'ECS update requires an independently reviewed QA plan and explicit apply approval.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
+
           exit "$failed"
