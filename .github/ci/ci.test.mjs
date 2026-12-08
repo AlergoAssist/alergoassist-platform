@@ -103,6 +103,50 @@ test('blocks unselected infrastructure updates and partial plans', () => {
   assert.throws(() => reviewRollout(plan, rollout, {}), /complete/);
 });
 
+test('accepts the provider representations of unset task fields with fault injection disabled', () => {
+  const { plan, rollout } = fixture();
+  const task = plan.resource_changes[0].change;
+  Object.assign(task.before, {
+    ipc_mode: '', pid_mode: '', task_role_arn: '', tags: {}, enable_fault_injection: false,
+  });
+  Object.assign(task.after, {
+    ipc_mode: null, pid_mode: null, task_role_arn: null, tags: null, enable_fault_injection: false,
+  });
+  assert.equal(reviewRollout(plan, rollout, {}).count, 2);
+});
+
+test('rejects real task namespace, role, tag and fault-injection changes', () => {
+  const cases = [
+    ['ipc_mode', null, 'task'],
+    ['pid_mode', '', 'task'],
+    ['task_role_arn', null, 'arn:aws:iam::123456789012:role/example'],
+    ['task_role_arn', 'arn:aws:iam::123456789012:role/example', null],
+    ['tags', {}, { Owner: 'example' }],
+    ['tags', { Owner: 'example' }, null],
+    ['tags', {}, []],
+    ['enable_fault_injection', false, true],
+    ['enable_fault_injection', true, false],
+  ];
+  for (const [field, before, after] of cases) {
+    const { plan, rollout } = fixture();
+    const task = plan.resource_changes[0].change;
+    task.before[field] = before;
+    task.after[field] = after;
+    assert.throws(() => reviewRollout(plan, rollout, {}), /task definition/, field);
+  }
+});
+
+test('rejects unknown fault injection and unknown task roles even when unset values are equivalent', () => {
+  for (const field of ['enable_fault_injection', 'task_role_arn']) {
+    const { plan, rollout } = fixture();
+    const task = plan.resource_changes[0].change;
+    Object.assign(task.before, { task_role_arn: '', enable_fault_injection: false });
+    Object.assign(task.after, { task_role_arn: null, enable_fault_injection: false });
+    task.after_unknown[field] = true;
+    assert.throws(() => reviewRollout(plan, rollout, {}), /task definition/, field);
+  }
+});
+
 test('blocks service configuration, task permissions and incorrect images', () => {
   const { plan, rollout } = fixture();
   delete plan.resource_changes[0].change.after_unknown.volume;

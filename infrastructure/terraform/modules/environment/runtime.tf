@@ -118,6 +118,7 @@ resource "aws_ecs_task_definition" "app" {
   cpu                      = 512
   memory                   = 1024
   execution_role_arn       = try(local.settings.execution_role_arns[each.key], null)
+  enable_fault_injection   = var.name == "qa" ? false : null
 
   runtime_platform {
     operating_system_family = "LINUX"

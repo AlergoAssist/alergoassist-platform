@@ -20,6 +20,19 @@ function hasUnknown(value) {
   return value === true || (value && typeof value === 'object' && Object.values(value).some(hasUnknown));
 }
 
+function comparableTaskDefinition(definition, computed) {
+  const attributes = omit(definition, ['container_definitions', ...computed]);
+  // The AWS provider reads unset ECS fields as empty values but plans them as null.
+  for (const key of ['ipc_mode', 'pid_mode', 'task_role_arn']) {
+    if (attributes[key] === '') attributes[key] = null;
+  }
+  const tags = attributes.tags;
+  if (tags && typeof tags === 'object' && !Array.isArray(tags) && Object.keys(tags).length === 0) {
+    attributes.tags = null;
+  }
+  return attributes;
+}
+
 function taskContainers(definitions, image, service) {
   const containers = JSON.parse(definitions);
   if (containers.length !== 2 || !['prepare-scratch', service].every(name =>
@@ -63,7 +76,7 @@ export function reviewRollout(plan, rollout, context) {
       if (!same(change.actions, ['delete', 'create']) && !same(change.actions, ['create', 'delete'])) {
         throw new Error(`Expected an ECS task definition revision for ${name}.`);
       }
-      if (!same(omit(before, ['container_definitions', ...computed]), omit(after, ['container_definitions', ...computed])) ||
+      if (!same(comparableTaskDefinition(before, computed), comparableTaskDefinition(after, computed)) ||
           hasUnknown(omit(unknown, computed)) ||
           !same(taskContainers(before.container_definitions, images.before, name), taskContainers(after.container_definitions, images.after, name))) {
         throw new Error(`The task definition plan changes more than the image for ${name}.`);
