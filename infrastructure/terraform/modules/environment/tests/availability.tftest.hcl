@@ -224,6 +224,8 @@ run "qa_prepared_with_private_ca" {
       !contains(keys(local.workloads["patient"].secret_fields), "JWT_PRIVATE_PEM") &&
       strcontains(local.workloads["patient"].command[0], "-Djavax.net.ssl.trustStore=") &&
       !strcontains(local.workloads["identity"].command[0], "-Djavax.net.ssl.trustStore=") &&
+      !strcontains(local.workloads["identity"].command[0], "\r") &&
+      !strcontains(local.workloads["patient"].command[0], "\r") &&
       length(aws_ecs_service.app) == 2 &&
       alltrue([for svc in aws_ecs_service.app : svc.desired_count == 0]) &&
       length(aws_vpc_endpoint.interface) == 0 &&
@@ -237,7 +239,7 @@ run "qa_prepared_with_private_ca" {
       length(aws_cloudwatch_log_group.http_api) == 0 &&
       alltrue([for task in aws_ecs_task_definition.app : task.task_role_arn == null])
     )
-    error_message = "QA must keep the two services at zero without task roles or ingress while preparing the disabled API and Patient trust."
+    error_message = "QA startup scripts must use LF while keeping the services at zero without task roles or ingress."
   }
 }
 
