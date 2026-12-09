@@ -1,6 +1,9 @@
 locals {
-  load_balancer  = local.settings.load_balancer != null
-  api_id_pattern = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+  load_balancer     = local.settings.load_balancer != null
+  api_id_pattern    = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+  qa_pages_settings = try(local.settings.load_balancer.qa_pages, null)
+  qa_pages          = local.qa_pages_settings != null
+  qa_alb_discovery  = try(local.qa_pages_settings.use_alb_discovery, false)
 
   # The probes use the existing HTTPS API ports. ECS separately checks application health on loopback.
   alb_probe_paths = {
@@ -8,7 +11,10 @@ locals {
     patient  = "/api/v1/patients"
   }
 
-  # One allowlist for both layers. OPTIONS lets the application's CORS policy decide preflight requests.
+  # QA Pages uses same-origin requests. The other profiles leave preflight to Spring.
+  api_preflight_methods = local.qa_pages ? [] : ["OPTIONS"]
+
+  # One allowlist for both layers.
   api_paths = {
     "/api/v1/auth/login"                = { service = "identity", methods = ["POST"] }
     "/api/v1/auth/refresh"              = { service = "identity", methods = ["POST"] }
@@ -92,7 +98,7 @@ resource "aws_lb_target_group" "app" {
 }
 
 resource "aws_lb_listener" "https" {
-  count             = local.load_balancer ? 1 : 0
+  count             = local.load_balancer && !local.qa_pages ? 1 : 0
   load_balancer_arn = aws_lb.app[0].arn
   port              = 443
   protocol          = "HTTPS"
@@ -108,9 +114,39 @@ resource "aws_lb_listener" "https" {
   }
 }
 
+resource "aws_lb_listener" "qa_pages" {
+  count             = local.qa_pages ? 1 : 0
+  load_balancer_arn = aws_lb.app[0].arn
+  port              = 80
+  protocol          = "HTTP"
+
+  default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "application/json"
+      message_body = jsonencode({ status = 403, title = "Forbidden" })
+      status_code  = "403"
+    }
+  }
+}
+
+resource "aws_lb_listener" "qa_discovery" {
+  for_each          = local.qa_pages ? local.ports : {}
+  load_balancer_arn = aws_lb.app[0].arn
+  port              = each.value
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = lookup(local.qa_pages_settings.discovery_certificate_arns, each.key, null)
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.app[each.key].arn
+  }
+}
+
 resource "aws_lb_listener_rule" "api" {
-  for_each     = local.load_balancer ? local.api_paths : {}
-  listener_arn = aws_lb_listener.https[0].arn
+  for_each     = local.load_balancer && (!local.qa_pages || nonsensitive(var.qa_pages_origin_secret != null)) ? local.api_paths : {}
+  listener_arn = local.qa_pages ? aws_lb_listener.qa_pages[0].arn : aws_lb_listener.https[0].arn
 
   action {
     type             = "forward"
@@ -119,13 +155,23 @@ resource "aws_lb_listener_rule" "api" {
 
   condition {
     http_request_method {
-      values = concat(each.value.methods, ["OPTIONS"])
+      values = concat(each.value.methods, local.api_preflight_methods)
     }
   }
 
   condition {
     path_pattern {
       regex_values = ["^${replace(each.key, "{id}", local.api_id_pattern)}$"]
+    }
+  }
+
+  dynamic "condition" {
+    for_each = local.qa_pages ? [1] : []
+    content {
+      http_header {
+        http_header_name = "X-Alergoassist-Origin"
+        values           = [var.qa_pages_origin_secret]
+      }
     }
   }
 }

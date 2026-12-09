@@ -43,6 +43,36 @@ resource "aws_vpc_security_group_ingress_rule" "discovery_from_bastion" {
   to_port           = each.value
 }
 
+resource "aws_vpc_security_group_ingress_rule" "alb_from_patient" {
+  count                        = local.qa_pages ? 1 : 0
+  description                  = "Patient HTTPS to the private Identity listener"
+  security_group_id            = aws_security_group.alb[0].id
+  referenced_security_group_id = aws_security_group.app["patient"].id
+  ip_protocol                  = "tcp"
+  from_port                    = local.ports.identity
+  to_port                      = local.ports.identity
+}
+
+resource "aws_vpc_security_group_egress_rule" "patient_to_alb" {
+  count                        = local.qa_pages ? 1 : 0
+  description                  = "Patient HTTPS to the private Identity listener"
+  security_group_id            = aws_security_group.app["patient"].id
+  referenced_security_group_id = aws_security_group.alb[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = local.ports.identity
+  to_port                      = local.ports.identity
+}
+
+resource "aws_vpc_security_group_ingress_rule" "alb_from_bastion" {
+  for_each          = local.qa_pages && local.settings.bastion_ip != null ? local.ports : {}
+  description       = "HTTPS to the private ${each.key} listener from the Shared Bastion"
+  security_group_id = aws_security_group.alb[0].id
+  cidr_ipv4         = "${local.settings.bastion_ip}/32"
+  ip_protocol       = "tcp"
+  from_port         = each.value
+  to_port           = each.value
+}
+
 resource "aws_vpc_security_group_egress_rule" "discovery_to_app" {
   for_each                     = local.private_nlb_present ? local.ports : {}
   description                  = "TCP passthrough and health checks to ${each.key}"
@@ -110,14 +140,16 @@ resource "aws_route53_zone" "discovery" {
 }
 
 resource "aws_route53_record" "discovery" {
-  for_each = local.private_nlb_attached ? local.services : toset([])
+  for_each = local.private_nlb_attached || local.qa_alb_discovery ? local.services : toset([])
   zone_id  = aws_route53_zone.discovery[0].zone_id
   name     = "${each.key}.${local.namespace}"
   type     = "A"
 
   alias {
-    name                   = aws_lb.discovery[0].dns_name
-    zone_id                = aws_lb.discovery[0].zone_id
+    name                   = local.qa_alb_discovery ? aws_lb.app[0].dns_name : aws_lb.discovery[0].dns_name
+    zone_id                = local.qa_alb_discovery ? aws_lb.app[0].zone_id : aws_lb.discovery[0].zone_id
     evaluate_target_health = false
   }
+
+  depends_on = [aws_lb_listener.qa_discovery, aws_vpc_security_group_ingress_rule.alb_from_patient, aws_vpc_security_group_egress_rule.patient_to_alb, aws_vpc_security_group_ingress_rule.alb_from_bastion]
 }
