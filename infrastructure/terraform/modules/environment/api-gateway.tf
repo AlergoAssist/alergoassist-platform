@@ -1,7 +1,8 @@
 locals {
   gateway                  = local.gateway_alb || local.gateway_nlb
-  gateway_nlb              = var.name == "qa" && local.private_nlb_attached && local.settings.http_api != null
+  gateway_nlb              = var.name == "qa" && !local.qa_pages && local.private_nlb_attached && local.settings.http_api != null
   gateway_alb              = local.load_balancer && local.settings.http_api != null
+  gateway_alb_port         = local.qa_pages ? 80 : 443
   gateway_endpoint         = local.gateway || local.settings.prepare_http_api_endpoint
   gateway_supported_az_ids = toset(["use1-az1", "use1-az2", "use1-az4", "use1-az5", "use1-az6"])
   gateway_subnets          = local.gateway_nlb ? local.fargate_subnet_ids : [for subnet in aws_subnet.app : subnet.id]
@@ -10,7 +11,7 @@ locals {
   credential_routes        = toset(["POST /api/v1/auth/login", "POST /api/v1/auth/refresh"])
   api_route_services = merge([
     for path, config in local.api_paths : {
-      for method in concat(config.methods, ["OPTIONS"]) :
+      for method in concat(config.methods, local.api_preflight_methods) :
       "${method} ${path}" => config.service
     }
   ]...)
@@ -25,22 +26,22 @@ resource "aws_security_group" "vpc_link" {
 
 resource "aws_vpc_security_group_egress_rule" "vpc_link_to_alb" {
   count                        = local.gateway_alb ? 1 : 0
-  description                  = "HTTPS from the VPC link to the ALB"
+  description                  = local.qa_pages ? "Private QA HTTP from the VPC link to the ALB" : "HTTPS from the VPC link to the ALB"
   security_group_id            = aws_security_group.vpc_link[0].id
   referenced_security_group_id = aws_security_group.alb[0].id
   ip_protocol                  = "tcp"
-  from_port                    = 443
-  to_port                      = 443
+  from_port                    = local.gateway_alb_port
+  to_port                      = local.gateway_alb_port
 }
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_vpc_link" {
   count                        = local.gateway_alb ? 1 : 0
-  description                  = "HTTPS to the ALB from API Gateway"
+  description                  = local.qa_pages ? "Private QA HTTP to the ALB from API Gateway" : "HTTPS to the ALB from API Gateway"
   security_group_id            = aws_security_group.alb[0].id
   referenced_security_group_id = aws_security_group.vpc_link[0].id
   ip_protocol                  = "tcp"
-  from_port                    = 443
-  to_port                      = 443
+  from_port                    = local.gateway_alb_port
+  to_port                      = local.gateway_alb_port
 }
 
 resource "aws_vpc_security_group_egress_rule" "vpc_link_to_nlb" {
@@ -74,7 +75,9 @@ resource "aws_apigatewayv2_api" "app" {
   count                        = local.gateway_endpoint ? 1 : 0
   name                         = local.name
   protocol_type                = "HTTP"
-  disable_execute_api_endpoint = true
+  disable_execute_api_endpoint = !try(local.qa_pages_settings.enable_execute_api, false)
+
+  depends_on = [aws_lb_listener_rule.api]
 }
 
 output "api_gateway_endpoint" {
@@ -87,14 +90,17 @@ resource "aws_apigatewayv2_integration" "alb" {
   api_id                 = aws_apigatewayv2_api.app[0].id
   integration_type       = "HTTP_PROXY"
   integration_method     = "ANY"
-  integration_uri        = aws_lb_listener.https[0].arn
+  integration_uri        = local.qa_pages ? aws_lb_listener.qa_pages[0].arn : aws_lb_listener.https[0].arn
   connection_type        = "VPC_LINK"
   connection_id          = aws_apigatewayv2_vpc_link.app[0].id
   payload_format_version = "1.0"
   timeout_milliseconds   = 29000
 
-  tls_config {
-    server_name_to_verify = local.settings.load_balancer.tls_server_name
+  dynamic "tls_config" {
+    for_each = local.qa_pages ? [] : [local.settings.load_balancer.tls_server_name]
+    content {
+      server_name_to_verify = tls_config.value
+    }
   }
 
   # Keep the original application path, independent of the API stage name.
@@ -153,7 +159,7 @@ resource "aws_cloudwatch_log_group" "http_api" {
 resource "aws_apigatewayv2_stage" "app" {
   count       = local.gateway ? 1 : 0
   api_id      = aws_apigatewayv2_api.app[0].id
-  name        = var.name
+  name        = local.qa_pages ? "$default" : var.name
   auto_deploy = true
 
   default_route_settings {

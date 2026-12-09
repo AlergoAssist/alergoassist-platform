@@ -7,10 +7,10 @@ locals {
     ECSServiceAverageMemoryUtilization = local.settings.fargate_scaling.memory_target
   }
 
-  active_scaling_policies = {
+  scaling_policies = {
     for pair in setproduct(local.services, keys(local.scaling_metrics)) :
     "${pair[0]}/${pair[1]}" => { service = pair[0], metric = pair[1] }
-    if local.fargate && local.settings.start_fargate
+    if local.fargate && (local.settings.start_fargate || local.qa_pages)
   }
 }
 
@@ -32,7 +32,7 @@ resource "aws_appautoscaling_target" "app" {
 }
 
 resource "aws_appautoscaling_policy" "app" {
-  for_each           = local.active_scaling_policies
+  for_each           = local.scaling_policies
   name               = "${local.name}-${each.value.service}-${each.value.metric}"
   policy_type        = "TargetTrackingScaling"
   resource_id        = aws_appautoscaling_target.app[each.value.service].resource_id

@@ -24,8 +24,13 @@ variable "deployment" {
       memory_target = optional(number, 70)
     }), {})
     load_balancer = optional(object({
-      certificate_arn = string
-      tls_server_name = string
+      certificate_arn = optional(string)
+      tls_server_name = optional(string)
+      qa_pages = optional(object({
+        discovery_certificate_arns = map(string)
+        use_alb_discovery          = optional(bool, false)
+        enable_execute_api         = optional(bool, false)
+      }))
     }))
     http_api = optional(object({
       throttling_rate_limit  = optional(number, 25)
@@ -62,4 +67,11 @@ variable "deployment" {
     }))
   })
   default = {}
+}
+
+variable "qa_pages_origin_secret" {
+  description = "QA Pages origin header value. Pass through a protected environment variable."
+  type        = string
+  sensitive   = true
+  default     = null
 }

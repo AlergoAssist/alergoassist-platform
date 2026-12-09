@@ -92,11 +92,23 @@ resource "terraform_data" "guardrails" {
       error_message = "Use whole task limits at or above the environment baseline, with maximum at least minimum and utilization targets in (0, 100]."
     }
     precondition {
-      condition = (local.settings.http_api == null || local.gateway) && !(local.gateway_alb && local.gateway_nlb) && (!local.load_balancer || (
+      condition = (local.settings.http_api == null || local.gateway) && !(local.gateway_alb && local.gateway_nlb) && (!local.load_balancer || local.qa_pages || (
         local.fargate && can(regex(local.valid_domain, local.settings.load_balancer.tls_server_name)) &&
         can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", local.settings.load_balancer.certificate_arn))
       ))
       error_message = "The HTTP API requires one ingress: the attached QA NLB or an ALB with Fargate and a same-account ACM certificate in us-east-1."
+    }
+    precondition {
+      condition = !local.qa_pages || try(
+        var.name == "qa" && local.private_nlb_discovery && local.settings.bastion_ip != null &&
+        local.settings.http_api != null && var.qa_pages_origin_secret != null &&
+        contains(local.settings.cors_allowed_origins, "https://alergoassist-qa.pages.dev") &&
+        toset(keys(local.qa_pages_settings.discovery_certificate_arns)) == local.services &&
+        alltrue([for arn in values(local.qa_pages_settings.discovery_certificate_arns) :
+          can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", arn))
+        ]), false
+      )
+      error_message = "QA Pages requires private CA discovery in QA, the Bastion address, HTTP API, the Pages browser origin, an origin secret and same-account ACM certificates for both private aliases."
     }
     precondition {
       condition = !local.gateway || try(
@@ -169,9 +181,11 @@ resource "terraform_data" "guardrails" {
     precondition {
       condition = (
         contains(["attached", "detached", "removed"], local.settings.private_nlb_state) &&
-        (local.settings.private_nlb_state == "attached" || (local.private_nlb_discovery && !local.settings.start_fargate))
+        (local.settings.private_nlb_state == "attached" || (local.private_nlb_discovery && (
+          local.qa_alb_discovery || (!local.qa_pages && !local.settings.start_fargate)
+        )))
       )
-      error_message = "Detaching or removing the private NLB requires QA Fargate discovery selected and start_fargate disabled."
+      error_message = "Detach or remove the NLB only at zero capacity in the legacy profile or after selecting ALB discovery in QA Pages."
     }
     precondition {
       condition = local.fargate ? (
