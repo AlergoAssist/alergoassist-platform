@@ -71,14 +71,18 @@ locals {
       secret_arn    = try(aws_secretsmanager_secret.application[service].arn, "")
       secret_fields = local.service_secret_fields[service]
       entrypoint    = ["/bin/sh", "-ec"]
-      command = [templatefile("${path.module}/start.sh.tftpl", {
-        identity                    = service == "identity"
-        ad                          = service == "identity" && local.settings.ad != null
-        ec2                         = local.ec2
-        patient_identity_private_ca = service == "patient" && local.settings.patient_identity_private_ca
-        gateway_tls                 = contains(keys(local.gateway_tls_server_names), service)
-        fields                      = keys(local.service_secret_fields[service])
-      })]
+      command = [replace(
+        templatefile("${path.module}/start.sh.tftpl", {
+          identity                    = service == "identity"
+          ad                          = service == "identity" && local.settings.ad != null
+          ec2                         = local.ec2
+          patient_identity_private_ca = service == "patient" && local.settings.patient_identity_private_ca
+          gateway_tls                 = contains(keys(local.gateway_tls_server_names), service)
+          fields                      = keys(local.service_secret_fields[service])
+        }),
+        "\r\n",
+        "\n",
+      )]
       healthcheck = "wget -q -T 3 -O /dev/null http://127.0.0.1:9090${local.health_paths[service]}"
     }
   }
