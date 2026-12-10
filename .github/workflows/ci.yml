@@ -63,6 +63,9 @@ jobs:
       - name: Install Newman
         working-directory: tests/functional/identity
         run: npm ci --ignore-scripts
+      - name: Package Identity for Patient functional tests
+        if: matrix.functional == 'patient'
+        run: mvn -B -ntp -f backend/pom.xml -pl services/identity-service -am -DskipTests package
       - name: Run synthetic Newman suite
         shell: pwsh
         timeout-minutes: 10

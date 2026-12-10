@@ -71,12 +71,13 @@ jobs:
             terraform -chdir="infrastructure/terraform/environments/$root" validate -no-color \
               | tee "$RUNNER_TEMP/terraform-reports/$root-validate.txt"
           done
+          module_test_root="$RUNNER_TEMP/terraform-tests/infrastructure/terraform/modules"
+          mkdir -p "$(dirname "$module_test_root")"
+          cp -R infrastructure/terraform/modules "$module_test_root"
           for root in infrastructure/terraform/environments/qa-releases infrastructure/terraform/modules/environment infrastructure/terraform/modules/web-hosting; do
             module="$(basename "$root")"
             if [[ "$root" == infrastructure/terraform/modules/* ]]; then
-              test_root="$RUNNER_TEMP/terraform-tests/$module"
-              mkdir -p "$test_root"
-              cp -R "$root"/. "$test_root/"
+              test_root="$module_test_root/$module"
               cp infrastructure/terraform/environments/qa/.terraform.lock.hcl "$test_root/.terraform.lock.hcl"
             else
               test_root="$root"
