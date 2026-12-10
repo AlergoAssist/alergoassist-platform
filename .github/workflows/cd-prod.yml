@@ -1,0 +1,20 @@
+name: CD PROD (disabled)
+
+on:
+  workflow_dispatch:
+    inputs:
+      enabled:
+        description: Production deployment is intentionally disabled pending owner authorization
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  disabled:
+    if: inputs.enabled == true && vars.PROD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Production deployment requires an approved qa-to-main pull request and separate owner authorization.' && exit 1
