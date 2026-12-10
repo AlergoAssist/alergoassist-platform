@@ -443,7 +443,7 @@ run "qa_operational" {
         patient  = "arn:aws:iam::533267218013:role/MockPatientExecutionRole"
       }
       fargate_scaling = {
-        max_capacity  = 4
+        max_capacity  = 1
         cpu_target    = 55
         memory_target = 75
       }
@@ -459,14 +459,30 @@ run "qa_operational" {
       length(module.database[0].instance_ids) == 1,
       length(aws_ecs_service.app) == 2,
       alltrue([for svc in aws_ecs_service.app : svc.desired_count == 1]),
+      alltrue([for svc in aws_ecs_service.app : svc.deployment_circuit_breaker[0].enable && svc.deployment_circuit_breaker[0].rollback]),
       alltrue([for endpoint in aws_vpc_endpoint.interface : length(endpoint.subnet_ids) == 1]),
-      alltrue([for target in aws_appautoscaling_target.app : target.min_capacity == 1 && target.max_capacity == 4]),
+      alltrue([for target in aws_appautoscaling_target.app : target.min_capacity == 1 && target.max_capacity == 1]),
       toset([for policy in aws_appautoscaling_policy.app : policy.target_tracking_scaling_policy_configuration[0].target_value]) == toset([55, 75]),
+      aws_ecs_service.app["identity"].health_check_grace_period_seconds == 180,
+      aws_ecs_service.app["patient"].health_check_grace_period_seconds == 120,
+      aws_lb_target_group.app["identity"].port == 8081,
+      aws_lb_target_group.app["identity"].protocol == "HTTPS",
+      aws_lb_target_group.app["identity"].health_check[0].protocol == "HTTPS",
+      aws_lb_target_group.app["identity"].health_check[0].path == "/api/v1/permissions",
+      aws_lb_target_group.app["identity"].health_check[0].matcher == "401",
+      aws_lb_target_group.app["identity"].health_check[0].interval == 15,
+      aws_lb_target_group.app["patient"].health_check[0].interval == 60,
+      aws_vpc_security_group_egress_rule.alb_to_app["identity"].referenced_security_group_id == aws_security_group.app["identity"].id,
+      aws_vpc_security_group_egress_rule.alb_to_app["identity"].from_port == 8081,
+      aws_vpc_security_group_ingress_rule.app_from_alb["identity"].referenced_security_group_id == aws_security_group.alb[0].id,
+      aws_vpc_security_group_ingress_rule.app_from_alb["identity"].from_port == 8081,
+      local.workloads["identity"].env.SERVER_SSL_ENABLED == "true",
+      local.workloads["identity"].secret_fields.SERVER_KEYSTORE_B64 == "server_keystore_b64",
       length(aws_lb.app[0].subnets) == 2,
       length(aws_apigatewayv2_vpc_link.app) == 0,
       length(aws_vpc_security_group_ingress_rule.alb_from_vpc_link) == 0,
     ])
-    error_message = "QA must start one task per service and support ALB preparation without API ingress."
+    error_message = "QA Identity must retain one task, TLS and scoped ALB access while allowing Spring startup; Patient capacity and health checks remain unchanged."
   }
 }
 

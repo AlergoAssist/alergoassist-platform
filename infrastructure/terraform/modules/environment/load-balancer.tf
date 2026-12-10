@@ -90,7 +90,7 @@ resource "aws_lb_target_group" "app" {
     protocol            = "HTTPS"
     path                = local.alb_probe_paths[each.key]
     matcher             = "401"
-    interval            = 60
+    interval            = var.name == "qa" && each.key == "identity" ? 15 : 60
     timeout             = 5
     healthy_threshold   = 2
     unhealthy_threshold = 2

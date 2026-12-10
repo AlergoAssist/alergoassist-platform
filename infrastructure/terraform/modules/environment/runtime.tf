@@ -207,7 +207,9 @@ resource "aws_ecs_service" "app" {
   availability_zone_rebalancing      = "ENABLED"
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
-  health_check_grace_period_seconds  = local.load_balancer || local.private_nlb_attached ? 120 : null
+  health_check_grace_period_seconds = local.load_balancer || local.private_nlb_attached ? (
+    var.name == "qa" && each.key == "identity" && local.load_balancer ? 180 : 120
+  ) : null
 
   network_configuration {
     subnets          = local.fargate_subnet_ids
