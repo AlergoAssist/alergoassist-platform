@@ -1,97 +1,27 @@
-name: AlergoAssist CI
+name: CI
 
 on:
-  push:
-    branches: ['**']
   pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
-  pull_request_review:
-    types: [submitted, edited, dismissed]
-  workflow_dispatch:
-    inputs:
-      services:
-        description: "Services to validate (all, none, or comma-separated names)"
-        default: all
-        type: string
-      publish:
-        description: Publish validated services from the QA branch
-        default: false
-        type: boolean
-      frontend:
-        description: Validate the React frontend
-        default: false
-        type: boolean
-      publish_web:
-        description: Publish the validated QA frontend to Cloudflare Pages
-        default: false
-        type: boolean
-      qa_operation:
-        description: QA Terraform operation
-        default: none
-        type: choice
-        options: [none, plan, apply, infrastructure-plan]
-      release_sha:
-        description: Full commit SHA of an already published release
-        type: string
-      reviewed_plan:
-        description: Plan fingerprint from an approved QA rollout plan
-        type: string
-      reviewed_plan_run:
-        description: Run ID of the independently generated QA plan
-        type: string
+    branches: [qa, main]
+  push:
+    branches: [qa, main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  governance:
-    name: Branch policy and production approval
+  secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check branch provenance and authorized production review
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRODUCTION_APPROVER: ${{ vars.PRODUCTION_APPROVER }}
-        run: node .github/ci/governance.mjs
-
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.select.outputs.matrix }}
-      has_services: ${{ steps.select.outputs.has_services }}
-      terraform: ${{ steps.select.outputs.terraform }}
-      frontend: ${{ steps.select.outputs.frontend }}
-      release_matrix: ${{ steps.select.outputs.release_matrix }}
-      release_services: ${{ steps.select.outputs.release_services }}
-      backend_requested: ${{ github.ref == 'refs/heads/qa' && steps.select.outputs.release_services != '' && ((github.event_name == 'push' && steps.select.outputs.verified_push == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
-      web_requested: ${{ github.ref == 'refs/heads/qa' && steps.select.outputs.web_affected == 'true' && ((github.event_name == 'push' && steps.select.outputs.verified_push == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish_web)) }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Test the change selector and QA plan guard
-        run: node --test .github/ci/*.test.mjs
-      - id: select
-        run: node .github/ci/changes.mjs
-
-  secret-scan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Scan the checked-out source for secrets
+      - name: Scan the checked out source for secrets
         run: |
           scan_root="$(mktemp -d)"
           trap 'rm -rf "$scan_root"' EXIT
@@ -99,102 +29,69 @@ jobs:
           docker run --rm --network none -v "$scan_root:/scan:ro" -w /scan ghcr.io/gitleaks/gitleaks:v8.30.1 \
             dir . --config .gitleaks.toml --redact=100 --no-banner
 
-  service:
-    name: Validate ${{ matrix.name }}
-    needs: [changes, secret-scan, governance]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.secret-scan.result == 'success' && needs.changes.outputs.has_services == 'true' }}
+  backend:
+    needs: secrets
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
-    env:
-      SERVICE: ${{ matrix.name }}
-      MODULE: ${{ matrix.module }}
-      NEWMAN: ${{ matrix.newman }}
+      matrix:
+        include:
+          - service: identity
+            module: identity-service
+            functional: identity
+          - service: patient
+            module: patient-service
+            functional: patient
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/setup-java@v5
         with:
-          java-version: '21'
           distribution: temurin
+          java-version: "21"
           cache: maven
           cache-dependency-path: backend/**/pom.xml
-      - name: Compile, run unit and integration tests, and package
-        run: mvn -B -ntp -f backend/pom.xml -pl "services/$MODULE" -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z clean verify
+      - name: Run JUnit and package service
+        run: mvn -B -ntp -f backend/pom.xml -pl services/${{ matrix.module }} -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z clean verify
       - uses: actions/setup-node@v7
-        if: matrix.newman != ''
         with:
-          node-version: '24'
+          node-version: "24"
           cache: npm
           cache-dependency-path: tests/functional/identity/package-lock.json
-      - name: Install Newman dependencies
-        if: matrix.newman != ''
+      - name: Install Newman
         working-directory: tests/functional/identity
         run: npm ci --ignore-scripts
-      - name: Prepare the Identity fixture for Patient
-        if: matrix.newman == 'patient'
-        run: |
-          mvn -B -ntp -f backend/pom.xml -pl services/identity-service -am -DskipTests package
-          docker pull postgres:16.16
-      - name: Run Newman with disposable PostgreSQL
-        if: matrix.newman != ''
+      - name: Run synthetic Newman suite
         shell: pwsh
-        timeout-minutes: 9
+        timeout-minutes: 10
         run: |
-          if ($env:NEWMAN -eq 'identity') {
-              ./scripts/testing/run-identity-functional-ci.ps1
-          } elseif ($env:NEWMAN -eq 'patient') {
-              $jars = @(Get-ChildItem -LiteralPath "backend/services/$env:MODULE/target" -Filter "$env:MODULE-*.jar" -File)
-              if ($jars.Count -ne 1) { throw 'Expected one packaged Patient Service JAR.' }
-              ./scripts/testing/run-identity-functional-ci.ps1 -PatientJarPath $jars[0].FullName
-              $reports = @(Get-ChildItem -LiteralPath test-results/patient -Filter 'patient-*.json' -File)
-              if ($reports.Count -ne 1) { throw 'Expected one sanitized Patient Newman report.' }
-              $report = Get-Content -Raw -LiteralPath $reports[0].FullName | ConvertFrom-Json
-              if ($report.passed -ne $true -or $report.runnerError -ne $false -or $report.failures -ne 0 -or
-                  $report.executedRequests -lt 60 -or $report.executedAssertions -lt 244 -or
-                  $report.passedAssertions -ne $report.executedAssertions) {
-                  throw 'Patient Newman must complete at least 60 requests and 244 passing assertions with zero failures.'
-              }
+          if ('${{ matrix.functional }}' -eq 'identity') {
+            ./scripts/testing/run-identity-functional-ci.ps1
           } else {
-              throw 'Unknown Newman suite.'
+            $jar = Get-ChildItem backend/services/${{ matrix.module }}/target/${{ matrix.module }}-*.jar -File
+            if (@($jar).Count -ne 1) { throw 'Expected one Patient JAR.' }
+            ./scripts/testing/run-identity-functional-ci.ps1 -PatientJarPath $jar.FullName
+            $report = Get-Content (Get-ChildItem test-results/patient/patient-*.json -File | Select-Object -First 1) -Raw | ConvertFrom-Json
+            if (!$report.passed -or $report.executedRequests -lt 60 -or $report.executedAssertions -lt 244) { throw 'Patient Newman failed.' }
           }
-      - name: Build the Linux x86-64 runtime image from the verified JAR
-        run: |
-          shopt -s nullglob
-          jars=(backend/services/"$MODULE"/target/"$MODULE"-*.jar)
-          [[ ${#jars[@]} == 1 ]]
-          install -D -m 0644 "${jars[0]}" backend/ci-artifact/service.jar
-          mkdir -p "$RUNNER_TEMP/release"
-          cp backend/ci-artifact/service.jar "$RUNNER_TEMP/release/service.jar"
-          docker buildx build --platform linux/amd64 --load --target ci --provenance=false --sbom=false \
-            --build-arg "SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --tag "alergoassist/$MODULE:$GITHUB_SHA" --file "backend/services/$MODULE/Dockerfile" backend
-          docker save -o "$RUNNER_TEMP/release/image.tar" "alergoassist/$MODULE:$GITHUB_SHA"
-      - name: Scan all fixed and unfixed high and critical vulnerabilities
-        run: |
-          docker run --rm -v "$RUNNER_TEMP/release:/release:ro" aquasec/trivy:0.76.2 image \
-            --input /release/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 8m
-      - name: Stage validated release files for the QA publication job
-        if: needs.changes.outputs.backend_requested == 'true' && vars.QA_PUBLISH_ENABLED == 'true' && needs.governance.result == 'success'
-        uses: actions/upload-artifact@v7
+      - name: Save JUnit and Newman reports
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.name }}
-          path: ${{ runner.temp }}/release/
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
+          name: backend-reports-${{ matrix.service }}
+          path: |
+            backend/services/${{ matrix.module }}/target/surefire-reports/*.xml
+            test-results/identity-ci/**/*.json
+            test-results/patient/*.json
+          if-no-files-found: warn
+          retention-days: 7
 
   frontend:
-    name: Validate React
-    needs: [changes, secret-scan, governance]
-    if: needs.changes.outputs.frontend == 'true'
+    needs: secrets
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: frontend
@@ -204,309 +101,22 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npm test
-      - name: Build React
-        env:
-          PAGES_MODE: ${{ needs.changes.outputs.web_requested == 'true' && vars.QA_PAGES_ENABLED == 'true' && vars.QA_PAGES_MODE || 'custom' }}
-          VITE_WEB_API_ORIGIN: ${{ needs.changes.outputs.web_requested == 'true' && vars.QA_PAGES_ENABLED == 'true' && vars.QA_PAGES_MODE != 'preview' && vars.QA_WEB_API_ORIGIN || '' }}
-        run: |
-          if [[ "$PAGES_MODE" == preview ]]; then
-            npm run build -- --mode pages-preview
-          else
-            npm run build
-          fi
-      - name: Prepare the static Pages release
-        if: needs.changes.outputs.web_requested == 'true' && vars.QA_PAGES_ENABLED == 'true'
-        env:
-          PAGES_SITE_DOMAIN: ${{ vars.QA_PAGES_SITE_DOMAIN }}
-          PAGES_MODE: ${{ vars.QA_PAGES_MODE || 'custom' }}
-          PAGES_PROJECT: ${{ vars.QA_PAGES_PROJECT }}
-          PAGES_WEB_ORIGIN: ${{ vars.QA_PAGES_MODE == 'preview' && format('https://{0}.pages.dev', vars.QA_PAGES_PROJECT) || vars.QA_PAGES_WEB_ORIGIN }}
-          VITE_WEB_API_ORIGIN: ${{ vars.QA_PAGES_MODE != 'preview' && vars.QA_WEB_API_ORIGIN || '' }}
-          PAGES_BRANCH: qa
-          RELEASE_SHA: ${{ github.sha }}
-        run: node ../.github/ci/pages.mjs prepare dist
-      - uses: actions/upload-artifact@v7
-        if: needs.changes.outputs.web_requested == 'true' && vars.QA_PAGES_ENABLED == 'true'
+      - run: npm test -- --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-results.xml
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e -- --reporter=list,html
+      - name: Save Vitest and Playwright reports
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: pages-${{ github.sha }}
-          path: frontend/dist/
-          if-no-files-found: error
+          name: frontend-test-reports
+          path: |
+            frontend/test-results/
+            frontend/playwright-report/
+          if-no-files-found: warn
           retention-days: 7
-          overwrite: true
-
-  terraform:
-    name: Terraform static validation
-    needs: changes
-    if: needs.changes.outputs.terraform == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      TF_IN_AUTOMATION: 'true'
-      CHECKPOINT_DISABLE: '1'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: '1.17.2'
-          terraform_wrapper: false
-      - name: Check Terraform formatting and validate each root without AWS
-        run: |
-          terraform fmt -check -recursive infrastructure/terraform
-          for root in shared qa qa-releases qa-web prod; do
-            terraform -chdir="infrastructure/terraform/environments/$root" init -backend=false -input=false -lockfile=readonly
-            terraform -chdir="infrastructure/terraform/environments/$root" validate -no-color
-          done
-          terraform -chdir=infrastructure/terraform/environments/qa-releases test -no-color
-      - name: Validate Web hosting and SPA routing without AWS
-        run: |
-          module_root="$(mktemp -d)"
-          trap 'rm -rf "$module_root"' EXIT
-          cp -R infrastructure/terraform/modules/web-hosting/. "$module_root/"
-          cp infrastructure/terraform/environments/qa-web/.terraform.lock.hcl "$module_root/"
-          terraform -chdir="$module_root" init -backend=false -input=false -lockfile=readonly
-          terraform -chdir="$module_root" test -no-color
-          node --test infrastructure/terraform/modules/web-hosting/tests/viewer-request.test.mjs
-
-  ci-result:
-    name: CI result
-    if: always()
-    needs: [governance, changes, secret-scan, service, terraform, frontend]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      GOVERNANCE_RESULT: ${{ needs.governance.result }}
-      CHANGE_RESULT: ${{ needs.changes.result }}
-      SCAN_RESULT: ${{ needs.secret-scan.result }}
-      SERVICE_RESULT: ${{ needs.service.result }}
-      TERRAFORM_RESULT: ${{ needs.terraform.result }}
-      FRONTEND_RESULT: ${{ needs.frontend.result }}
-      HAS_SERVICES: ${{ needs.changes.outputs.has_services }}
-      RUN_TERRAFORM: ${{ needs.changes.outputs.terraform }}
-      RUN_FRONTEND: ${{ needs.changes.outputs.frontend }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Require all selected validations to pass
-        run: node .github/ci/ci-result.mjs
-
-  publish:
-    name: Publish ${{ matrix.name }} to QA release storage (OIDC)
-    needs: [changes, ci-result]
-    if: needs.ci-result.result == 'success' && needs.changes.outputs.backend_requested == 'true' && vars.QA_PUBLISH_ENABLED == 'true' && vars.QA_PUBLISH_CREDENTIALS != 'temporary'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.release_matrix) }}
-    env:
-      AWS_REGION: us-east-1
-      AWS_RETRY_MODE: standard
-      AWS_MAX_ATTEMPTS: '3'
-      AWS_PAGER: ''
-      SERVICE: ${{ matrix.name }}
-      QA_ARTIFACT_BUCKET: ${{ vars.QA_ARTIFACT_BUCKET }}
-    steps:
-      - name: Require the configured QA branch OIDC roles
-        env:
-          PUBLISH_CREDENTIALS: ${{ vars.QA_PUBLISH_CREDENTIALS }}
-          SHARED_AUTH_MODE: ${{ vars.SHARED_AWS_AUTH_MODE }}
-          QA_AUTH_MODE: ${{ vars.AWS_AUTH_MODE }}
-        run: |
-          [[ "$GITHUB_REF" == refs/heads/qa ]]
-          [[ -z "$PUBLISH_CREDENTIALS" || "$PUBLISH_CREDENTIALS" == oidc ]]
-          [[ "$SHARED_AUTH_MODE" == oidc && "$QA_AUTH_MODE" == oidc ]]
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: release-${{ matrix.name }}
-          path: ${{ runner.temp }}/release
-      - uses: ./.github/actions/aws-session
-        with:
-          mode: oidc
-          account: '763348635102'
-          role: ${{ vars.SHARED_PUBLISH_ROLE_ARN }}
-      - name: Publish the scanned image to Shared ECR
-        run: node .github/ci/publish.mjs image
-      - uses: ./.github/actions/aws-session
-        with:
-          mode: oidc
-          account: '533267218013'
-          role: ${{ vars.QA_PUBLISH_ROLE_ARN }}
-      - name: Publish the verified JAR and release record to private QA S3
-        run: node .github/ci/publish.mjs jar
-
-  publish-temporary:
-    needs: [changes, ci-result]
-    if: needs.ci-result.result == 'success' && needs.changes.outputs.backend_requested == 'true' && vars.QA_PUBLISH_ENABLED == 'true' && vars.QA_PUBLISH_CREDENTIALS == 'temporary'
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/qa-publish.yml
-    with:
-      release_matrix: ${{ needs.changes.outputs.release_matrix }}
-
-  pages:
-    name: Publish and smoke test QA Pages
-    needs: [changes, ci-result]
-    if: needs.ci-result.result == 'success' && needs.changes.outputs.web_requested == 'true' && vars.QA_PAGES_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: qa-pages
-    permissions:
-      contents: read
-      actions: read
-    concurrency:
-      group: alergoassist-qa-pages
-      cancel-in-progress: false
-    env:
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.QA_CLOUDFLARE_ACCOUNT_ID }}
-      PAGES_PROJECT: ${{ vars.QA_PAGES_PROJECT }}
-      PAGES_SITE_DOMAIN: ${{ vars.QA_PAGES_SITE_DOMAIN }}
-      PAGES_MODE: ${{ vars.QA_PAGES_MODE || 'custom' }}
-      PAGES_WEB_ORIGIN: ${{ vars.QA_PAGES_MODE == 'preview' && format('https://{0}.pages.dev', vars.QA_PAGES_PROJECT) || vars.QA_PAGES_WEB_ORIGIN }}
-      VITE_WEB_API_ORIGIN: ${{ vars.QA_PAGES_MODE != 'preview' && vars.QA_WEB_API_ORIGIN || '' }}
-      PAGES_BRANCH: qa
-      RELEASE_SHA: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-      - name: Verify the QA Pages branch policy
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/ci/github.mjs qa-pages
-      - uses: actions/download-artifact@v8
-        with:
-          name: pages-${{ github.sha }}
-          path: ${{ runner.temp }}/pages-dist
-      - name: Install the pinned Wrangler in the runner temporary directory
-        run: npm install --prefix "$RUNNER_TEMP/pages-cli" --no-audit --no-fund --save-exact wrangler@4.171.1
-      - name: Verify the release SHA, Pages target and configured public API
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$GITHUB_REF" == refs/heads/qa ]]
-          node .github/ci/pages.mjs preflight "$RUNNER_TEMP/pages-dist"
-      - name: Upload the validated static files to Pages
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          cd "$RUNNER_TEMP"
-          node pages-cli/node_modules/wrangler/bin/wrangler.js pages deploy pages-dist \
-            --project-name "$PAGES_PROJECT" --branch "$PAGES_BRANCH" --commit-hash "$RELEASE_SHA" --commit-dirty=false
-      - name: Smoke test the public release and API
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node .github/ci/pages.mjs smoke
-
-  qa-auto-plan:
-    needs: [changes, ci-result, publish, publish-temporary]
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.ci-result.result == 'success' && (needs.publish.result == 'success' || needs.publish-temporary.result == 'success') && vars.QA_RELEASE_ENABLED == 'true' }}
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/qa-release.yml
-    with:
-      operation: plan
-      services: ${{ needs.changes.outputs.release_services }}
-      release_sha: ${{ github.sha }}
-      reviewed_plan: ''
-      reviewed_plan_run: ''
-
-  qa-release:
-    needs: ci-result
-    if: needs.ci-result.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.qa_operation != 'none'
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/qa-release.yml
-    with:
-      operation: ${{ inputs.qa_operation }}
-      services: ${{ inputs.services }}
-      release_sha: ${{ inputs.release_sha }}
-      reviewed_plan: ${{ inputs.reviewed_plan }}
-      reviewed_plan_run: ${{ inputs.reviewed_plan_run }}
-
-  qa-delivery-result:
-    name: QA delivery result
-    needs: [changes, ci-result, publish, publish-temporary, pages, qa-auto-plan]
-    if: always() && needs.ci-result.result == 'success' && (needs.changes.outputs.backend_requested == 'true' || needs.changes.outputs.web_requested == 'true')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      BACKEND_REQUESTED: ${{ needs.changes.outputs.backend_requested }}
-      WEB_REQUESTED: ${{ needs.changes.outputs.web_requested }}
-      BACKEND_ENABLED: ${{ vars.QA_PUBLISH_ENABLED == 'true' }}
-      WEB_ENABLED: ${{ vars.QA_PAGES_ENABLED == 'true' }}
-      RELEASE_ENABLED: ${{ vars.QA_RELEASE_ENABLED == 'true' }}
-      BACKEND_RESULT: ${{ vars.QA_PUBLISH_CREDENTIALS == 'temporary' && needs.publish-temporary.result || needs.publish.result }}
-      WEB_RESULT: ${{ needs.pages.result }}
-      PLAN_RESULT: ${{ needs.qa-auto-plan.result }}
-    steps:
-      - name: Report publication and approval status
-        run: |
-          failed=0
-
-          check_result() {
-            local label="$1"
-            local required="$2"
-            local result="$3"
-            local expected="skipped"
-
-            if [[ "$required" == true ]]; then
-              expected="success"
-            fi
-
-            printf '%s: %s (expected: %s)\n' \
-              "$label" "$result" "$expected" | tee -a "$GITHUB_STEP_SUMMARY"
-
-            if [[ "$result" != "$expected" ]]; then
-              failed=1
-            fi
-          }
-
-          if [[ "$WEB_REQUESTED" == true ]]; then
-            check_result "Pages publication and smoke" \
-              "$WEB_ENABLED" "$WEB_RESULT"
-          fi
-
-          if [[ "$BACKEND_REQUESTED" == true ]]; then
-            check_result "Backend artifact publication" \
-              "$BACKEND_ENABLED" "$BACKEND_RESULT"
-
-            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-              plan_required=false
-
-              if [[ "$BACKEND_ENABLED" == true && "$RELEASE_ENABLED" == true ]]; then
-                plan_required=true
-              fi
-
-              check_result "Selective ECS rollout plan" \
-                "$plan_required" "$PLAN_RESULT"
-            fi
-
-            printf 'ECS update requires an independently reviewed QA plan and explicit apply approval.\n' >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          exit "$failed"

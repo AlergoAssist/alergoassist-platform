@@ -1,0 +1,265 @@
+name: Terraform QA
+
+on:
+  pull_request:
+    branches: [qa, main]
+    paths:
+      - "infrastructure/terraform/**"
+      - ".github/workflows/terraform-qa.yml"
+  push:
+    branches: [qa, main]
+    paths:
+      - "infrastructure/terraform/**"
+      - ".github/workflows/terraform-qa.yml"
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [plan, apply]
+        required: true
+      identity_digest:
+        description: ECR manifest digest emitted by Publish QA applications
+        type: string
+        required: true
+      patient_digest:
+        description: ECR manifest digest emitted by Publish QA applications
+        type: string
+        required: true
+      plan_run_id:
+        description: Successful independent plan run ID (apply only)
+        type: string
+        required: false
+      plan_sha256:
+        description: SHA-256 shown by the plan run (apply only)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-terraform
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  AWS_RETRY_MODE: standard
+  AWS_MAX_ATTEMPTS: "3"
+  AWS_PAGER: ""
+  TF_IN_AUTOMATION: "true"
+  CHECKPOINT_DISABLE: "1"
+
+jobs:
+  validate:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+      - name: Validate Terraform roots and mocked tests without AWS
+        run: |
+          mkdir -p "$RUNNER_TEMP/terraform-reports"
+          terraform fmt -check -recursive infrastructure/terraform | tee "$RUNNER_TEMP/terraform-reports/fmt.txt"
+          for root in shared qa qa-releases qa-web prod; do
+            terraform -chdir="infrastructure/terraform/environments/$root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="infrastructure/terraform/environments/$root" validate -no-color \
+              | tee "$RUNNER_TEMP/terraform-reports/$root-validate.txt"
+          done
+          for root in infrastructure/terraform/environments/qa-releases infrastructure/terraform/modules/environment infrastructure/terraform/modules/web-hosting; do
+            module="$(basename "$root")"
+            if [[ "$root" == infrastructure/terraform/modules/* ]]; then
+              test_root="$RUNNER_TEMP/terraform-tests/$module"
+              mkdir -p "$test_root"
+              cp -R "$root"/. "$test_root/"
+              cp infrastructure/terraform/environments/qa/.terraform.lock.hcl "$test_root/.terraform.lock.hcl"
+            else
+              test_root="$root"
+            fi
+            terraform -chdir="$test_root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$test_root" test -no-color \
+              | tee "$RUNNER_TEMP/terraform-reports/$module-test.txt"
+          done
+          node --test infrastructure/terraform/modules/web-hosting/tests/viewer-request.test.mjs
+      - name: Save Terraform validation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-validation-reports
+          path: ${{ runner.temp }}/terraform-reports/
+          if-no-files-found: warn
+          retention-days: 7
+
+  plan:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'plan' && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: qa-aws
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+      - name: Verify temporary QA credentials with STS
+        run: test "$(aws sts get-caller-identity --query Account --output text)" = '533267218013'
+      - name: Generate and summarize a reviewed ECS rollout plan
+        env:
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+          IDENTITY_DIGEST: ${{ inputs.identity_digest }}
+          PATIENT_DIGEST: ${{ inputs.patient_digest }}
+        run: |
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$IDENTITY_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$PATIENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test -n "$QA_DEPLOYMENT_JSON" && test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
+          mkdir -p "$RUNNER_TEMP/qa-plan"
+          jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
+          jq --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" \
+            '.images = {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient}}' \
+            <<< "$QA_DEPLOYMENT_JSON" | jq '{deployment:.}' > "$RUNNER_TEMP/qa-plan/qa.tfvars.json"
+          terraform -chdir=infrastructure/terraform/environments/qa init -input=false -lockfile=readonly \
+            -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
+          terraform -chdir=infrastructure/terraform/environments/qa plan -input=false -no-color \
+            -var-file="$RUNNER_TEMP/qa-plan/qa.tfvars.json" -out="$RUNNER_TEMP/qa-plan/qa.tfplan"
+          terraform -chdir=infrastructure/terraform/environments/qa show -json "$RUNNER_TEMP/qa-plan/qa.tfplan" \
+            > "$RUNNER_TEMP/qa-plan/plan.json"
+          jq -e --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" '
+            [.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"] and .change.actions != ["read"])] as $changes |
+            ($changes | length > 0) and
+            all($changes[];
+              ((.type == "aws_ecs_task_definition") and
+                (.change.actions == ["create"] or .change.actions == ["delete","create"] or .change.actions == ["create","delete"])) or
+              ((.type == "aws_ecs_service") and .change.actions == ["update"])) and
+            any($changes[]; .type == "aws_ecs_task_definition") and
+            any($changes[]; .type == "aws_ecs_service" and .change.actions == ["update"]) and
+            all($changes[] | select(.type == "aws_ecs_task_definition");
+              . as $task |
+              (try (.change.after.container_definitions|fromjson|map(.image)) catch []) as $images |
+              if ($task.address | contains("[\"identity\"]")) then any($images[]; endswith("@"+$identity))
+              else any($images[]; endswith("@"+$patient)) end)
+          ' "$RUNNER_TEMP/qa-plan/plan.json" >/dev/null
+          jq '[.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"] and .change.actions != ["read"]) | {address,actions:.change.actions,before_images:(try (.change.before.container_definitions|fromjson|map({name,image})) catch []),after_images:(try (.change.after.container_definitions|fromjson|map({name,image})) catch [])}]' \
+            "$RUNNER_TEMP/qa-plan/plan.json" > "$RUNNER_TEMP/qa-plan/summary.json"
+          cat "$RUNNER_TEMP/qa-plan/summary.json" >> "$GITHUB_STEP_SUMMARY"
+          fingerprint="$(sha256sum "$RUNNER_TEMP/qa-plan/qa.tfplan" | cut -d ' ' -f 1)"
+          jq -n --arg fingerprint "$fingerprint" --arg source_sha "$GITHUB_SHA" --arg actor "$GITHUB_ACTOR" \
+            --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" \
+            '{plan_sha256:$fingerprint,source_sha:$source_sha,plan_actor:$actor,images:{identity:$identity,patient:$patient}}' \
+            > "$RUNNER_TEMP/qa-plan/manifest.json"
+          echo "Plan SHA-256: $fingerprint" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Apply must be dispatched by the configured QA approver from another account and must reference this exact run and fingerprint.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qa-reviewed-plan
+          path: |
+            ${{ runner.temp }}/qa-plan/qa.tfplan
+            ${{ runner.temp }}/qa-plan/manifest.json
+            ${{ runner.temp }}/qa-plan/summary.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  apply:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'apply' && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: qa-aws
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+      - name: Verify the independent plan run and exact artifact fingerprint
+        id: plan-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          PLAN_SHA256: ${{ inputs.plan_sha256 }}
+          IDENTITY_DIGEST: ${{ inputs.identity_digest }}
+          PATIENT_DIGEST: ${{ inputs.patient_digest }}
+        run: |
+          [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]*$ && "$PLAN_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PLAN_RUN_ID")"
+          jq -e --arg sha "$GITHUB_SHA" --arg actor "$GITHUB_ACTOR" \
+            '.event == "workflow_dispatch" and .head_branch == "qa" and .head_sha == $sha and .conclusion == "success" and .actor.login != $actor and (.path | startswith(".github/workflows/terraform-qa.yml@"))' \
+            <<< "$run" >/dev/null
+          echo "plan_actor=$(jq -r .actor.login <<< "$run")" >> "$GITHUB_OUTPUT"
+          [[ "$IDENTITY_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$PATIENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.plan_run_id }}
+          name: qa-reviewed-plan
+          path: ${{ runner.temp }}/qa-reviewed-plan
+      - name: Apply only the reviewed Terraform plan and verify ECS health
+        env:
+          PLAN_SHA256: ${{ inputs.plan_sha256 }}
+          PLAN_ACTOR: ${{ steps.plan-run.outputs.plan_actor }}
+          IDENTITY_DIGEST: ${{ inputs.identity_digest }}
+          PATIENT_DIGEST: ${{ inputs.patient_digest }}
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+        run: |
+          test "$(aws sts get-caller-identity --query Account --output text)" = '533267218013'
+          test "$(sha256sum "$RUNNER_TEMP/qa-reviewed-plan/qa.tfplan" | cut -d ' ' -f 1)" = "$PLAN_SHA256"
+          test "$(jq -r .plan_sha256 "$RUNNER_TEMP/qa-reviewed-plan/manifest.json")" = "$PLAN_SHA256"
+          test "$(jq -r .source_sha "$RUNNER_TEMP/qa-reviewed-plan/manifest.json")" = "$GITHUB_SHA"
+          test "$(jq -r .images.identity "$RUNNER_TEMP/qa-reviewed-plan/manifest.json")" = "$IDENTITY_DIGEST"
+          test "$(jq -r .images.patient "$RUNNER_TEMP/qa-reviewed-plan/manifest.json")" = "$PATIENT_DIGEST"
+          test "$(jq -r .plan_actor "$RUNNER_TEMP/qa-reviewed-plan/manifest.json")" = "$PLAN_ACTOR"
+          terraform -chdir=infrastructure/terraform/environments/qa init -input=false -lockfile=readonly \
+            -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
+          terraform -chdir=infrastructure/terraform/environments/qa apply -input=false -no-color -auto-approve \
+            "$RUNNER_TEMP/qa-reviewed-plan/qa.tfplan"
+          aws ecs wait services-stable --cluster alergoassist-qa --services identity patient
+          for service in identity patient; do
+            digest="$(jq -r ".images.$service" "$RUNNER_TEMP/qa-reviewed-plan/manifest.json")"
+            task_definition="$(aws ecs describe-services --cluster alergoassist-qa --services "$service" --query 'services[0].taskDefinition' --output text)"
+            aws ecs describe-task-definition --task-definition "$task_definition" --query 'taskDefinition.containerDefinitions[].image' --output json \
+              | jq -e --arg digest "@$digest" 'any(.[]; endswith($digest))' >/dev/null
+            service_state="$(aws ecs describe-services --cluster alergoassist-qa --services "$service" --query 'services[0].{name:serviceName,status:status,desired:desiredCount,running:runningCount,pending:pendingCount,taskDefinition:taskDefinition}' --output json)"
+            jq -e '.status == "ACTIVE" and .desired >= 1 and .running == .desired and .pending == 0' <<< "$service_state" >/dev/null
+            read -r -a task_arns <<< "$(aws ecs list-tasks --cluster alergoassist-qa --service-name "$service" --desired-status RUNNING --query 'taskArns' --output text)"
+            test "${#task_arns[@]}" -gt 0
+            aws ecs describe-tasks --cluster alergoassist-qa --tasks "${task_arns[@]}" --query 'tasks[].{status:lastStatus,health:healthStatus}' --output json \
+              | jq -e 'length > 0 and all(.[]; .status == "RUNNING" and .health == "HEALTHY")' >/dev/null
+            jq '{name,status,desired,running,pending,taskDefinition}' <<< "$service_state" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Save sanitized ECS rollout result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-ecs-rollout-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-reviewed-plan/summary.json
+          if-no-files-found: warn
+          retention-days: 7

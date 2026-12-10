@@ -1,0 +1,48 @@
+name: Controlled performance checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        type: choice
+        options: [identity, patient]
+        required: true
+      base_url:
+        description: QA service URL, including scheme and port
+        type: string
+        required: true
+      vus:
+        description: Maximum virtual users (1 to 5)
+        type: choice
+        options: ["1", "2", "5"]
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    if: github.ref == 'refs/heads/qa' && vars.QA_PERFORMANCE_ENABLED == 'true' && github.actor == vars.QA_PERFORMANCE_APPROVER
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: grafana/setup-k6-action@v1
+      - name: Validate QA target and run bounded load
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+          VUS: ${{ inputs.vus }}
+        run: |
+          [[ "$BASE_URL" == 'https://alergoassist-qa.pages.dev' ]]
+          k6 run --vus "$VUS" --duration 30s --summary-export "$RUNNER_TEMP/k6-summary.json" \
+            --env BASE_URL="$BASE_URL" ".github/performance/${{ inputs.service }}.js"
+      - name: Save k6 summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-${{ inputs.service }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/k6-summary.json
+          if-no-files-found: warn
+          retention-days: 7

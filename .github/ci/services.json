@@ -1,4 +1,0 @@
-[
-  { "name": "identity", "module": "identity-service", "newman": "identity" },
-  { "name": "patient", "module": "patient-service", "newman": "patient" }
-]
