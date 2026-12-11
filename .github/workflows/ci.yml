@@ -148,3 +148,4 @@ jobs:
       contents: read
       deployments: write
     uses: ./.github/workflows/cd-qa.yml
+    secrets: inherit
