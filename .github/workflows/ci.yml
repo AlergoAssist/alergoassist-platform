@@ -28,3 +28,121 @@ jobs:
           git archive HEAD | tar -x -C "$scan_root"
           docker run --rm --network none -v "$scan_root:/scan:ro" -w /scan ghcr.io/gitleaks/gitleaks:v8.30.1 \
             dir . --config .gitleaks.toml --redact=100 --no-banner
+
+  identity:
+    needs: secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: backend/**/pom.xml
+      - name: Run JUnit and package Identity Service
+        id: maven
+        run: mvn -B -ntp -f backend/pom.xml -pl services/identity-service -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z clean verify
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/functional/identity/package-lock.json
+      - name: Install Newman
+        working-directory: tests/functional/identity
+        run: npm ci --ignore-scripts
+      - name: Run synthetic Identity Newman suite
+        id: newman
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./scripts/testing/run-identity-functional-ci.ps1
+      - name: Save JUnit and Newman reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-reports-identity
+          path: |
+            backend/services/identity-service/target/surefire-reports/*.xml
+            test-results/identity-ci/**/*.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Add test evidence to the run summary
+        if: always()
+        shell: pwsh
+        env:
+          GITLEAKS_RESULT: ${{ needs.secrets.result }}
+          MAVEN_RESULT: ${{ steps.maven.outcome }}
+        run: |
+          $summaryPath = $env:GITHUB_STEP_SUMMARY
+          $junitFiles = @(Get-ChildItem 'backend/services/identity-service/target/surefire-reports' -Filter '*.xml' -File -ErrorAction SilentlyContinue)
+          $junitStatus = 'MISSING'
+          $junitEvidence = 'No JUnit report generated'
+          if ($junitFiles.Count -gt 0) {
+            try {
+              [long]$tests = 0
+              [long]$failures = 0
+              [long]$errors = 0
+              [long]$skipped = 0
+              foreach ($file in $junitFiles) {
+                [xml]$report = Get-Content -LiteralPath $file.FullName -Raw
+                foreach ($suite in $report.SelectNodes('//testsuite')) {
+                  $tests += [long]$suite.tests
+                  $failures += [long]$suite.failures
+                  $errors += [long]$suite.errors
+                  $skipped += [long]$suite.skipped
+                }
+              }
+              if ($tests -eq 0) { throw 'JUnit report contains no test results' }
+              $passed = $tests - $failures - $errors - $skipped
+              $junitEvidence = "$passed passed; $failures failed; $errors errors; $skipped skipped; $tests total"
+              $junitStatus = if ($failures -eq 0 -and $errors -eq 0) { 'PASS' } else { 'FAIL' }
+            } catch {
+              $junitStatus = 'INVALID'
+              $junitEvidence = 'JUnit report could not be parsed'
+            }
+          }
+
+          $newmanFiles = @(Get-ChildItem 'test-results/identity-ci' -Recurse -Filter 'identity-local-*.json' -File -ErrorAction SilentlyContinue)
+          $newmanStatus = 'MISSING'
+          $requestEvidence = 'No Newman report generated'
+          $assertionEvidence = 'No Newman report generated'
+          if ($newmanFiles.Count -gt 0) {
+            try {
+              $reports = @($newmanFiles | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json })
+              [long]$executedRequests = ($reports | Measure-Object -Property executedRequests -Sum).Sum
+              [long]$expectedRequests = ($reports | Measure-Object -Property expectedRequests -Sum).Sum
+              [long]$passedAssertions = ($reports | Measure-Object -Property passedAssertions -Sum).Sum
+              [long]$expectedAssertions = ($reports | Measure-Object -Property expectedAssertions -Sum).Sum
+              [long]$executedAssertions = ($reports | Measure-Object -Property executedAssertions -Sum).Sum
+              $requestEvidence = "$executedRequests/$expectedRequests executed"
+              $assertionEvidence = "$passedAssertions/$expectedAssertions passed ($executedAssertions executed)"
+              $complete = @($reports | Where-Object {
+                !$_.passed -or $_.executedRequests -ne $_.expectedRequests -or
+                $_.passedAssertions -ne $_.expectedAssertions -or $_.executedAssertions -ne $_.expectedAssertions
+              }).Count -eq 0
+              $newmanStatus = if ($complete) { 'PASS' } else { 'FAIL' }
+            } catch {
+              $newmanStatus = 'INVALID'
+              $requestEvidence = 'Newman report could not be parsed'
+              $assertionEvidence = 'Newman report could not be parsed'
+            }
+          }
+
+          $gitleaksStatus = if ($env:GITLEAKS_RESULT -eq 'success') { 'PASS' } else { $env:GITLEAKS_RESULT.ToUpperInvariant() }
+          $mavenStatus = if ($env:MAVEN_RESULT -eq 'success') { 'PASS' } else { $env:MAVEN_RESULT.ToUpperInvariant() }
+          @(
+            '## Identity CI evidence'
+            ''
+            '| Validation | Status | Evidence |'
+            '| --- | --- | --- |'
+            "| Gitleaks | $gitleaksStatus | Secret scan job |"
+            "| Maven Build | $mavenStatus | Identity `clean verify` |"
+            "| JUnit | $junitStatus | $junitEvidence |"
+            "| Newman requests | $newmanStatus | $requestEvidence |"
+            "| Newman assertions | $newmanStatus | $assertionEvidence |"
+            ''
+            'Missing or invalid reports are shown explicitly and are not treated as successful.'
+          ) | Add-Content -LiteralPath $summaryPath -Encoding utf8
