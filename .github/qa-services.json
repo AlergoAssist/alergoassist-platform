@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "catalogPath": ".github/qa-services.json",
+  "sharedBackendPaths": ["backend/pom.xml"],
+  "frontendPaths": ["frontend"],
+  "infrastructurePaths": ["infrastructure/terraform"],
+  "services": [
+    {
+      "key": "identity",
+      "module": "identity-service",
+      "sourcePaths": ["backend/services/identity-service"],
+      "dockerfile": "backend/services/identity-service/Dockerfile",
+      "repository": "alergoassist/identity-service",
+      "port": 8081,
+      "healthCheck": "/actuator/health",
+      "functionalSuite": "identity",
+      "functionalPrerequisites": []
+    },
+    {
+      "key": "patient",
+      "module": "patient-service",
+      "sourcePaths": ["backend/services/patient-service"],
+      "dockerfile": "backend/services/patient-service/Dockerfile",
+      "repository": "alergoassist/patient-service",
+      "port": 8082,
+      "healthCheck": "/actuator/health/readiness",
+      "functionalSuite": "patient",
+      "functionalPrerequisites": ["identity-service"]
+    }
+  ]
+}
