@@ -175,6 +175,7 @@ run "prepare_qa_pages_with_private_nlb_and_closed_endpoint" {
       length(aws_apigatewayv2_integration.nlb) == 0 &&
       length(aws_lb_listener.https) == 0 &&
       aws_lb.app[0].internal &&
+      aws_lb.app[0].desync_mitigation_mode == "defensive" &&
       one(aws_lb_listener.qa_pages[0].default_action).fixed_response[0].status_code == "403" &&
       aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].from_port == 80 &&
       aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].referenced_security_group_id == aws_security_group.vpc_link[0].id
