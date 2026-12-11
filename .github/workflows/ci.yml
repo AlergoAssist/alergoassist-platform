@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [qa, main]
+  push:
+    branches: [qa, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Scan the checked out source for secrets
+        run: |
+          scan_root="$(mktemp -d)"
+          trap 'rm -rf "$scan_root"' EXIT
+          git archive HEAD | tar -x -C "$scan_root"
+          docker run --rm --network none -v "$scan_root:/scan:ro" -w /scan ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            dir . --config .gitleaks.toml --redact=100 --no-banner
