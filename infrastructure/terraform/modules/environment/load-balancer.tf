@@ -74,7 +74,7 @@ resource "aws_lb" "app" {
   subnets                    = [for subnet in aws_subnet.app : subnet.id]
   security_groups            = [aws_security_group.alb[0].id]
   drop_invalid_header_fields = true
-  desync_mitigation_mode     = "strictest"
+  desync_mitigation_mode     = local.qa_pages ? "defensive" : "strictest"
 }
 
 resource "aws_lb_target_group" "app" {

@@ -3,6 +3,7 @@
   "pages_build_output_dir": "./dist",
   "compatibility_date": "2026-12-01",
   "vars": {
-    "PAGES_WEB_ORIGIN": "https://alergoassist-qa.pages.dev"
+    "PAGES_WEB_ORIGIN": "https://alergoassist-qa.pages.dev",
+    "API_ORIGIN": "https://flqxf66rti.execute-api.us-east-1.amazonaws.com"
   }
 }

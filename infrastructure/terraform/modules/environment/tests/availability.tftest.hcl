@@ -472,6 +472,7 @@ run "qa_operational" {
       aws_lb_target_group.app["identity"].health_check[0].matcher == "401",
       aws_lb_target_group.app["identity"].health_check[0].interval == 15,
       aws_lb_target_group.app["patient"].health_check[0].interval == 60,
+      aws_lb.app[0].desync_mitigation_mode == "strictest",
       aws_vpc_security_group_egress_rule.alb_to_app["identity"].referenced_security_group_id == aws_security_group.app["identity"].id,
       aws_vpc_security_group_egress_rule.alb_to_app["identity"].from_port == 8081,
       aws_vpc_security_group_ingress_rule.app_from_alb["identity"].referenced_security_group_id == aws_security_group.alb[0].id,
@@ -510,6 +511,7 @@ run "prod_ha" {
   assert {
     condition = alltrue([
       aws_lb.app[0].internal, length(aws_lb.app[0].subnets) == 2,
+      aws_lb.app[0].desync_mitigation_mode == "strictest",
       aws_lb_listener.https[0].default_action[0].fixed_response[0].status_code == "404",
       toset(keys(aws_lb_target_group.app)) == toset(["identity", "patient"]),
       alltrue([for service, group in aws_lb_target_group.app : group.protocol == "HTTPS" && group.target_type == "ip" &&
