@@ -10,10 +10,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/qa' && 'alergoassist-qa-delivery' || format('ci-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/qa' }}
 
 jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.catalog.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: catalog
+        name: Validate the explicit QA service catalog
+        run: |
+          node --test scripts/ci/qa-service-catalog.test.mjs scripts/ci/validate-qa-ecs-plan.test.mjs scripts/ci/summarize-qa-plan.test.mjs scripts/ci/qa-release-freshness.test.mjs
+          echo "matrix=$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --matrix)" >> "$GITHUB_OUTPUT"
+
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -30,19 +45,13 @@ jobs:
             dir . --config .gitleaks.toml --redact=100 --no-banner
 
   backend:
-    needs: secrets
+    needs: [secrets, catalog]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - service: identity
-            module: identity-service
-            functional: identity
-          - service: patient
-            module: patient-service
-            functional: patient
+        include: ${{ fromJSON(needs.catalog.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -61,23 +70,30 @@ jobs:
           cache: npm
           cache-dependency-path: tests/functional/identity/package-lock.json
       - name: Install Newman
+        if: matrix.functionalSuite != 'none'
         working-directory: tests/functional/identity
         run: npm ci --ignore-scripts
       - name: Package Identity for Patient functional tests
-        if: matrix.functional == 'patient'
+        if: contains(matrix.functionalPrerequisites, 'identity-service')
         run: mvn -B -ntp -f backend/pom.xml -pl services/identity-service -am -DskipTests package
       - name: Run synthetic Newman suite
+        if: matrix.functionalSuite != 'none'
+        env:
+          FUNCTIONAL_SUITE: ${{ matrix.functionalSuite }}
+          SERVICE_MODULE: ${{ matrix.module }}
         shell: pwsh
         timeout-minutes: 10
         run: |
-          if ('${{ matrix.functional }}' -eq 'identity') {
+          if ($env:FUNCTIONAL_SUITE -eq 'identity') {
             ./scripts/testing/run-identity-functional-ci.ps1
-          } else {
-            $jar = Get-ChildItem backend/services/${{ matrix.module }}/target/${{ matrix.module }}-*.jar -File
-            if (@($jar).Count -ne 1) { throw 'Expected one Patient JAR.' }
+          } elseif ($env:FUNCTIONAL_SUITE -eq 'patient') {
+            $jar = Get-ChildItem "backend/services/$env:SERVICE_MODULE/target/$env:SERVICE_MODULE-*.jar" -File
+            if (@($jar).Count -ne 1) { throw 'Expected one service JAR.' }
             ./scripts/testing/run-identity-functional-ci.ps1 -PatientJarPath $jar.FullName
             $report = Get-Content (Get-ChildItem test-results/patient/patient-*.json -File | Select-Object -First 1) -Raw | ConvertFrom-Json
             if (!$report.passed -or $report.executedRequests -lt 60 -or $report.executedAssertions -lt 244) { throw 'Patient Newman failed.' }
+          } else {
+            throw "Unsupported functional suite: $env:FUNCTIONAL_SUITE"
           }
       - name: Save JUnit and Newman reports
         if: always()
@@ -123,3 +139,12 @@ jobs:
             frontend/playwright-report/
           if-no-files-found: warn
           retention-days: 7
+
+  deploy-qa:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/qa'
+    needs: [secrets, catalog, backend, frontend]
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+    uses: ./.github/workflows/cd-qa.yml

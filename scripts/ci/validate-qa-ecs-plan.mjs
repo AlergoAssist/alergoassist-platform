@@ -1,0 +1,120 @@
+import { readFileSync } from 'node:fs'
+
+const [planPath, imagesPath, servicesPath] = process.argv.slice(2)
+if (!planPath || !imagesPath || !servicesPath) {
+  throw new Error('Usage: validate-qa-ecs-plan.mjs <plan.json> <images.json> <services.json>')
+}
+
+const plan = JSON.parse(readFileSync(planPath, 'utf8'))
+const images = JSON.parse(readFileSync(imagesPath, 'utf8'))
+const services = JSON.parse(readFileSync(servicesPath, 'utf8'))
+
+if (JSON.stringify(Object.keys(images).sort()) !== JSON.stringify(['identity', 'patient'])) {
+  throw new Error('The image map must contain exactly Identity and Patient digests.')
+}
+if (!Array.isArray(services) || services.some((service) => !['identity', 'patient'].includes(service)) || new Set(services).size !== services.length) {
+  throw new Error('Changed services must be a unique subset of Identity and Patient.')
+}
+
+const allowedTaskActions = new Set(['["create"]', '["delete","create"]', '["create","delete"]'])
+const byService = new Map(services.map((service) => [service, { task: null, service: null }]))
+const actionable = (plan.resource_changes ?? []).filter(
+  (change) => change.mode === 'managed' && !['no-op', 'read'].includes(change.change.actions.join(',')),
+)
+
+function serviceFromAddress(address, resourceType) {
+  const prefix = `module.environment.${resourceType}.app["`
+  if (!address.startsWith(prefix) || !address.endsWith('"]')) return null
+  return address.slice(prefix.length, -2)
+}
+
+function parseContainers(value, address) {
+  try {
+    const containers = JSON.parse(value)
+    if (!Array.isArray(containers) || containers.length === 0) throw new Error('empty container list')
+    return containers
+  } catch (error) {
+    throw new Error(`Cannot validate container definitions for ${address}: ${error.message}`)
+  }
+}
+
+function normalizedContainers(containers) {
+  return containers
+    .map((container) => ({ ...container, image: '<image>' }))
+    .sort((left, right) => left.name.localeCompare(right.name))
+}
+
+function withoutKeys(value, excluded) {
+  return Object.fromEntries(Object.entries(value ?? {}).filter(([key]) => !excluded.has(key)))
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
+  }
+  return value
+}
+
+function equal(left, right) {
+  return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right))
+}
+
+const summary = []
+if (services.length === 0 && actionable.length > 0) {
+  throw new Error('A frontend-only release requires a no-op Terraform plan; infrastructure changes need the controlled Terraform path.')
+}
+for (const change of actionable) {
+  const actionKey = JSON.stringify(change.change.actions)
+  if (change.type === 'aws_ecs_task_definition') {
+    const service = serviceFromAddress(change.address, change.type)
+    if (!service || !byService.has(service) || !allowedTaskActions.has(actionKey)) {
+      throw new Error(`Unexpected or unsafe task definition change: ${change.address} ${actionKey}`)
+    }
+    if (byService.get(service).task) throw new Error(`Duplicate task definition change for ${service}.`)
+    const before = change.change.before
+    const after = change.change.after
+    if (!before || !after) throw new Error(`Task definition must be updated in place for ${service}.`)
+    const ignored = new Set(['container_definitions', 'arn', 'arn_prefix', 'id', 'revision'])
+    if (!equal(withoutKeys(before, ignored), withoutKeys(after, ignored))) {
+      throw new Error(`Task definition settings changed beyond container images for ${service}.`)
+    }
+    const oldContainers = parseContainers(before.container_definitions, change.address)
+    const newContainers = parseContainers(after.container_definitions, change.address)
+    if (JSON.stringify(normalizedContainers(oldContainers)) !== JSON.stringify(normalizedContainers(newContainers))) {
+      throw new Error(`Container settings changed beyond image references for ${service}.`)
+    }
+    const expected = images[service]
+    if (!expected || !/^[a-z0-9]+(?:[._/-][a-z0-9]+)*$/.test(expected.repository) || !/^sha256:[a-f0-9]{64}$/.test(expected.digest)) {
+      throw new Error(`Missing or invalid immutable image digest for ${service}.`)
+    }
+    const expectedImage = `763348635102.dkr.ecr.us-east-1.amazonaws.com/${expected.repository}@${expected.digest}`
+    if (newContainers.some((container) => container.image !== expectedImage)) {
+      throw new Error(`Planned image for ${service} does not match its published digest.`)
+    }
+    byService.get(service).task = change
+    summary.push({ address: change.address, actions: change.change.actions, service, after_images: newContainers.map(({ name, image }) => ({ name, image })) })
+  } else if (change.type === 'aws_ecs_service') {
+    const service = serviceFromAddress(change.address, change.type)
+    if (!service || !byService.has(service) || actionKey !== '["update"]') {
+      throw new Error(`Unexpected or unsafe ECS service change: ${change.address} ${actionKey}`)
+    }
+    if (byService.get(service).service) throw new Error(`Duplicate ECS service change for ${service}.`)
+    const ignored = new Set(['task_definition'])
+    if (!equal(withoutKeys(change.change.before, ignored), withoutKeys(change.change.after, ignored))) {
+      throw new Error(`ECS service settings changed beyond task definition for ${service}.`)
+    }
+    byService.get(service).service = change
+    summary.push({ address: change.address, actions: change.change.actions, service })
+  } else {
+    throw new Error(`Unexpected Terraform resource change: ${change.address} (${change.type}).`)
+  }
+}
+
+for (const [service, changes] of byService) {
+  if (Boolean(changes.task) !== Boolean(changes.service)) {
+    throw new Error(`Task definition and ECS service changes must be paired for ${service}.`)
+  }
+}
+
+process.stdout.write(`${JSON.stringify(summary.sort((left, right) => left.address.localeCompare(right.address)))}\n`)

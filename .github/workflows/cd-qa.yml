@@ -1,10 +1,11 @@
-name: Publish QA applications
+name: Publish and deploy QA
 
 on:
+  workflow_call: {}
   workflow_dispatch:
     inputs:
       service:
-        description: Application to build and publish
+        description: Application to build and deploy
         type: choice
         options: [none, both, identity, patient]
         default: none
@@ -15,52 +16,194 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
+  deployments: write
 
 concurrency:
-  group: qa-application-publish
+  group: ${{ github.event_name == 'workflow_dispatch' && 'alergoassist-qa-delivery' || format('qa-delivery-call-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
-  preflight:
-    if: github.ref == 'refs/heads/qa' && (inputs.service != 'none' || inputs.publish_pages)
+  prepare:
+    if: github.ref == 'refs/heads/qa' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
+      deployments: read
+    outputs:
+      eligible: ${{ steps.prepare.outputs.eligible }}
+      skip: ${{ steps.prepare.outputs.skip }}
+      backend_services: ${{ steps.prepare.outputs.backend_services }}
+      frontend: ${{ steps.prepare.outputs.frontend }}
+      baseline_sha: ${{ steps.prepare.outputs.baseline_sha }}
+      baseline_images: ${{ steps.prepare.outputs.baseline_images }}
     steps:
-      - name: Require successful CI for this exact commit
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select affected components and enforce release gates
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH_SERVICE: ${{ inputs.service }}
-          PUBLISH_PAGES: ${{ inputs.publish_pages }}
-          PUBLISH_ENABLED: ${{ vars.QA_PUBLISH_ENABLED }}
-          PAGES_ENABLED: ${{ vars.QA_PAGES_ENABLED }}
-          EXPECTED_APPROVER: ${{ vars.QA_DEPLOY_APPROVER }}
-          PAGES_APPROVER: ${{ vars.QA_PAGES_APPROVER }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          REQUESTED_SERVICE: ${{ inputs.service }}
+          REQUESTED_PAGES: ${{ inputs.publish_pages }}
+          QA_PUBLISH_ENABLED: ${{ vars.QA_PUBLISH_ENABLED }}
+          QA_RELEASE_ENABLED: ${{ vars.QA_RELEASE_ENABLED }}
+          QA_PAGES_ENABLED: ${{ vars.QA_PAGES_ENABLED }}
+          QA_DEPLOY_APPROVER: ${{ vars.QA_DEPLOY_APPROVER }}
+          QA_PAGES_APPROVER: ${{ vars.QA_PAGES_APPROVER }}
         run: |
-          if [[ "$PUBLISH_SERVICE" != none ]]; then
-            [[ "$PUBLISH_ENABLED" == true && "$GITHUB_ACTOR" == "$EXPECTED_APPROVER" ]]
+          set -euo pipefail
+          emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
+          services='[]'
+          frontend=false
+          baseline_sha=''
+          baseline_images='{}'
+          bootstrap=false
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/qa ]]
+            current_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/qa" --jq '.commit.sha')"
+            [[ "$current_sha" == "$GITHUB_SHA" ]] || { echo 'Manual recovery must target the current qa commit.' >&2; exit 1; }
+            [[ "$REQUESTED_SERVICE" != none || "$REQUESTED_PAGES" == true ]] || {
+              echo 'Manual recovery selected no component.' >&2
+              exit 1
+            }
+            [[ "$REQUESTED_SERVICE" == none || ( "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" == true && "$GITHUB_ACTOR" == "$QA_DEPLOY_APPROVER" ) ]] || {
+              echo 'ECR/ECS recovery is blocked by its gate or configured approver.' >&2
+              exit 1
+            }
+            [[ "$REQUESTED_PAGES" != true || ( "$QA_PAGES_ENABLED" == true && "$GITHUB_ACTOR" == "$QA_PAGES_APPROVER" ) ]] || {
+              echo 'Pages recovery is blocked by its gate or configured approver.' >&2
+              exit 1
+            }
+            ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
+            [[ "$ci_success" == true ]] || { echo 'The exact QA commit has no successful CI run.' >&2; exit 1; }
+            case "$REQUESTED_SERVICE" in
+              none) services='[]' ;;
+              both) services='["identity","patient"]' ;;
+              identity) services='["identity"]' ;;
+              patient) services='["patient"]' ;;
+              *) exit 1 ;;
+            esac
+            frontend="$REQUESTED_PAGES"
+            deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
+            for deployment_id in $deployment_ids; do
+              status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+              if [[ "$status" == success ]]; then
+                deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id")"
+                baseline_sha="$(jq -r '.sha' <<< "$deployment")"
+                baseline_images="$(jq -c '.payload.images // {}' <<< "$deployment")"
+                break
+              fi
+            done
+            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || [[ "$(jq -r 'keys | length' <<< "$baseline_images")" != 2 ]]; then
+              if [[ "$REQUESTED_SERVICE" == both && "$REQUESTED_PAGES" == true ]]; then
+                baseline_sha=''
+                baseline_images='{}'
+                echo 'No release baseline exists; this owner-approved bootstrap will publish and deploy both services and Pages.' >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo 'No release baseline exists. Bootstrap recovery must select both services and Pages so no existing digest is guessed.' >&2
+                exit 1
+              fi
+            fi
+          else
+            branch_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/qa" --jq '.commit.sha')"
+            if [[ "$branch_sha" != "$GITHUB_SHA" ]]; then
+              echo 'A newer commit is already on qa; this queued run will not deploy an older revision.' >> "$GITHUB_STEP_SUMMARY"
+              emit eligible false
+              emit skip true
+              emit backend_services '[]'
+              emit frontend false
+              emit baseline_sha ''
+              emit baseline_images '{}'
+              exit 0
+            fi
+            deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
+            for deployment_id in $deployment_ids; do
+              status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+              if [[ "$status" == success ]]; then
+                deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id")"
+                baseline_sha="$(jq -r '.sha' <<< "$deployment")"
+                baseline_images="$(jq -c '.payload.images // {}' <<< "$deployment")"
+                break
+              fi
+            done
+            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || [[ "$(jq -r 'keys | length' <<< "$baseline_images")" != 2 ]]; then
+              if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]]; then
+                echo 'No QA release baseline exists and the push event has no usable previous SHA.' >&2
+                exit 1
+              fi
+              baseline_sha="$PUSH_BEFORE"
+              baseline_images='{}'
+              bootstrap=true
+            fi
+            detected="$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --detect "$baseline_sha" "$GITHUB_SHA")"
+            services="$(jq -c '.services' <<< "$detected")"
+            frontend="$(jq -r '.frontend' <<< "$detected")"
+            infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
+            if [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
+              echo 'Application changes are held because Terraform source changed since the last release. Review and apply the infrastructure change through its controlled path first.' >&2
+              exit 1
+            fi
+            if [[ "$bootstrap" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
+              services="$(jq -c '[.services[].key]' .github/qa-services.json)"
+              frontend=true
+              echo 'No release marker exists; initializing all catalogued services and Pages from this validated QA commit.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if [[ "$(jq -r 'length' <<< "$services")" != 0 && ( "$QA_PUBLISH_ENABLED" != true || "$QA_RELEASE_ENABLED" != true ) ]]; then
+              echo 'Automatic ECR/ECS delivery is safely skipped: QA_PUBLISH_ENABLED and QA_RELEASE_ENABLED must both be true.' >> "$GITHUB_STEP_SUMMARY"
+              emit eligible false
+              emit skip true
+              emit backend_services "$services"
+              emit frontend "$frontend"
+              emit baseline_sha "$baseline_sha"
+              emit baseline_images "$baseline_images"
+              exit 0
+            fi
+            if [[ "$frontend" == true && "$QA_RELEASE_ENABLED" != true ]]; then
+              echo 'Automatic Pages delivery is safely skipped: QA_RELEASE_ENABLED must allow the Terraform no-op preflight.' >> "$GITHUB_STEP_SUMMARY"
+              emit eligible false
+              emit skip true
+              emit backend_services "$services"
+              emit frontend "$frontend"
+              emit baseline_sha "$baseline_sha"
+              emit baseline_images "$baseline_images"
+              exit 0
+            fi
+            if [[ "$frontend" == true && "$QA_PAGES_ENABLED" != true ]]; then
+              echo 'Automatic Pages delivery is safely skipped: QA_PAGES_ENABLED must be true.' >> "$GITHUB_STEP_SUMMARY"
+              emit eligible false
+              emit skip true
+              emit backend_services "$services"
+              emit frontend "$frontend"
+              emit baseline_sha "$baseline_sha"
+              emit baseline_images "$baseline_images"
+              exit 0
+            fi
           fi
-          if [[ "$PUBLISH_PAGES" == true ]]; then
-            [[ "$PAGES_ENABLED" == true && "$GITHUB_ACTOR" == "$PAGES_APPROVER" ]]
-          fi
-          result="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
-          test "$result" = true
+          emit eligible true
+          emit skip false
+          emit backend_services "$services"
+          emit frontend "$frontend"
+          emit baseline_sha "$baseline_sha"
+          emit baseline_images "$baseline_images"
 
   publish-ecr:
-    needs: preflight
-    if: needs.preflight.result == 'success' && inputs.service != 'none'
+    needs: prepare
+    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.backend_services != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    environment: shared-aws
+    timeout-minutes: 45
+    environment: qa-shared
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        service: ${{ inputs.service == 'both' && fromJSON('["identity","patient"]') || fromJSON(format('["{0}"]', inputs.service)) }}
+    outputs:
+      images: ${{ steps.publish.outputs.images }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -68,7 +211,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: '21'
           cache: maven
           cache-dependency-path: backend/**/pom.xml
       - uses: aws-actions/configure-aws-credentials@v5
@@ -77,73 +220,115 @@ jobs:
           aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
+          allowed-account-ids: 763348635102
       - name: Verify temporary Shared credentials with STS
-        run: test "$(aws sts get-caller-identity --query Account --output text)" = '763348635102'
-      - uses: aws-actions/amazon-ecr-login@v2
-        id: ecr
-      - name: Build, scan and publish immutable ECR image
-        env:
-          SERVICE: ${{ matrix.service }}
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
-          case "$SERVICE" in
-            identity) module=identity-service ;;
-            patient) module=patient-service ;;
-            *) exit 1 ;;
-          esac
-          repository="alergoassist/$module"
-          mutability="$(aws ecr describe-repositories --repository-names "$repository" --query 'repositories[0].imageTagMutability' --output text)"
-          test "$mutability" = IMMUTABLE
-          if aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$GITHUB_SHA" >/dev/null 2>&1; then
-            echo 'This immutable commit tag already exists; refusing to overwrite or silently reuse it.' >&2
+          if ! account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)"; then
+            echo 'AWS Academy Shared credentials are expired or invalid; renew the temporary credential trio in qa-shared.' >&2
             exit 1
           fi
-          mvn -B -ntp -f backend/pom.xml -pl "services/$module" -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z -DskipTests package
-          shopt -s nullglob
-          jars=(backend/services/"$module"/target/"$module"-*.jar)
-          [[ ${#jars[@]} == 1 ]]
-          install -D -m 0644 "${jars[0]}" backend/ci-artifact/service.jar
-          image="$REGISTRY/$repository:$GITHUB_SHA"
-          docker buildx build --platform linux/amd64 --load --target ci --provenance=false --sbom=false \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" \
-            --file "backend/services/$module/Dockerfile" backend
-          mkdir -p "$RUNNER_TEMP/release"
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 image \
-            --image-src docker "$image" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 8m \
-            --format json --output "$RUNNER_TEMP/release/trivy-$SERVICE.json"
-          docker push "$image"
-          digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          mkdir -p "$RUNNER_TEMP/release"
-          printf '%s\n' "$digest" > "$RUNNER_TEMP/release/$SERVICE.digest"
-          printf '%s: %s@%s\n' "$SERVICE" "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
-      - name: Save image scan and digest reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: qa-image-release-${{ matrix.service }}
-          path: ${{ runner.temp }}/release/
-          if-no-files-found: warn
-          retention-days: 7
+          test "$account" = 763348635102
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Build, scan and publish changed services by immutable digest
+        id: publish
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SERVICES: ${{ needs.prepare.outputs.backend_services }}
+          GITHUB_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          published='{}'
+          while IFS= read -r service; do
+            module="$(jq -r --arg service "$service" '.services[] | select(.key == $service) | .module' .github/qa-services.json)"
+            repository="$(jq -r --arg service "$service" '.services[] | select(.key == $service) | .repository' .github/qa-services.json)"
+            dockerfile="$(jq -r --arg service "$service" '.services[] | select(.key == $service) | .dockerfile' .github/qa-services.json)"
+            mutability="$(aws ecr describe-repositories --repository-names "$repository" --query 'repositories[0].imageTagMutability' --output text)"
+            test "$mutability" = IMMUTABLE
+            digest="$(aws ecr list-images --repository-name "$repository" --filter tagStatus=TAGGED --query "imageIds[?imageTag=='$GITHUB_SHA'].imageDigest | [0]" --output text)"
+            image="$REGISTRY/$repository"
+            if [[ "$digest" == None ]]; then
+              mvn -B -ntp -f backend/pom.xml -pl "services/$module" -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z -DskipTests package
+              shopt -s nullglob
+              jars=(backend/services/"$module"/target/"$module"-*.jar)
+              [[ ${#jars[@]} == 1 ]]
+              install -D -m 0644 "${jars[0]}" backend/ci-artifact/service.jar
+              docker buildx build --platform linux/amd64 --load --target ci --provenance=false --sbom=false \
+                --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image:$GITHUB_SHA" \
+                --file "$dockerfile" backend
+              docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 image \
+                --image-src docker "$image:$GITHUB_SHA" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 8m
+              node scripts/ci/qa-release-freshness.mjs -- docker push "$image:$GITHUB_SHA"
+              digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+            else
+              [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+              docker pull "$image@$digest"
+              revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image@$digest")"
+              [[ "$revision" == "$GITHUB_SHA" ]] || { echo 'Existing immutable tag has no matching source revision; refusing reuse.' >&2; exit 1; }
+              docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 image \
+                --image-src docker "$image@$digest" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 8m
+            fi
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            published="$(jq -c --arg key "$service" --arg repository "$repository" --arg digest "$digest" '. + {($key): {repository: $repository, digest: $digest}}' <<< "$published")"
+            printf '%s: %s@%s\n' "$service" "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.[]' <<< "$SERVICES")
+          echo "images=$published" >> "$GITHUB_OUTPUT"
+
+  compose-images:
+    needs: [prepare, publish-ecr]
+    if: >-
+      always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
+      needs.prepare.outputs.skip != 'true' &&
+      (needs.publish-ecr.result == 'success' || needs.publish-ecr.result == 'skipped') &&
+      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.compose.outputs.images }}
+    steps:
+      - id: compose
+        env:
+          BASELINE_IMAGES: ${{ needs.prepare.outputs.baseline_images }}
+          PUBLISHED_IMAGES: ${{ needs.publish-ecr.outputs.images }}
+        run: |
+          set -euo pipefail
+          images="$(jq -cn --argjson baseline "$BASELINE_IMAGES" --argjson published "$PUBLISHED_IMAGES" '$baseline * $published')"
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+
+  terraform-preflight-and-deploy:
+    needs: [prepare, compose-images]
+    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+    uses: ./.github/workflows/terraform-qa.yml
+    with:
+      operation: automatic
+      images: ${{ needs.compose-images.outputs.images }}
+      services: ${{ needs.prepare.outputs.backend_services }}
 
   publish-pages:
-    needs: preflight
-    if: needs.preflight.result == 'success' && inputs.publish_pages
+    needs: [prepare, terraform-preflight-and-deploy]
+    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' && needs.terraform-preflight-and-deploy.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: qa-pages
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: '24'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
-      - name: Test and build QA frontend
+      - name: Test and build the QA frontend
         working-directory: frontend
         run: |
           npm run lint
@@ -154,26 +339,65 @@ jobs:
       - name: Validate Pages Functions bundle locally
         working-directory: frontend
         run: npx --yes wrangler@4.171.1 pages functions build functions --outfile "$RUNNER_TEMP/pages-functions.js"
-      - uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ vars.QA_CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: frontend
-          wranglerVersion: "4.171.1"
-          command: pages deploy dist --project-name=${{ vars.QA_PAGES_PROJECT }} --branch=qa --commit-hash=${{ github.sha }} --commit-dirty=false
-      - name: Check the published QA site
+      - name: Publish QA Pages only while this commit is current
+        working-directory: frontend
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.QA_CLOUDFLARE_ACCOUNT_ID }}
+          QA_PAGES_PROJECT: ${{ vars.QA_PAGES_PROJECT }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: >-
+          node ../scripts/ci/qa-release-freshness.mjs --
+          npx --yes wrangler@4.171.1 pages deploy dist
+          --account-id="$CLOUDFLARE_ACCOUNT_ID" --project-name="$QA_PAGES_PROJECT"
+          --branch=qa --commit-hash="$GITHUB_SHA"
+          --commit-dirty=false
+      - name: Check unauthenticated QA endpoints after publication
         env:
           SITE_URL: ${{ vars.QA_PAGES_WEB_ORIGIN }}
         run: |
+          set -euo pipefail
           test "$SITE_URL" = 'https://alergoassist-qa.pages.dev'
           curl --fail --silent --show-error --max-time 20 "$SITE_URL/" -o /dev/null
-          api_status="$(curl --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' "$SITE_URL/api/v1/auth/me")"
-          test "$api_status" = 401
+          for path in /api/v1/auth/me /api/v1/patients; do
+            status="$(curl --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' "$SITE_URL$path")"
+            test "$status" = 401 || { echo "Expected HTTP 401 for $path, received $status." >&2; exit 1; }
+          done
       - name: Save frontend reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qa-pages-vitest-report
+          name: qa-pages-vitest-report-${{ github.run_id }}
           path: frontend/test-results/
           if-no-files-found: warn
           retention-days: 7
+
+  record-release:
+    needs: [prepare, publish-ecr, compose-images, terraform-preflight-and-deploy, publish-pages]
+    if: >-
+      always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
+      needs.prepare.outputs.skip != 'true' &&
+      (needs.publish-ecr.result == 'success' || needs.publish-ecr.result == 'skipped') &&
+      (needs.compose-images.result == 'success' || needs.compose-images.result == 'skipped') &&
+      (needs.terraform-preflight-and-deploy.result == 'success' || needs.terraform-preflight-and-deploy.result == 'skipped') &&
+      (needs.publish-pages.result == 'success' || needs.publish-pages.result == 'skipped') &&
+      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: write
+    steps:
+      - name: Record the fully verified release baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_MAP: ${{ needs.compose-images.outputs.images || needs.prepare.outputs.baseline_images }}
+          DEPLOYED_SERVICES: ${{ needs.prepare.outputs.backend_services }}
+          FRONTEND_DEPLOYED: ${{ needs.prepare.outputs.frontend }}
+        run: |
+          set -euo pipefail
+          payload="$(jq -cn --argjson images "$IMAGE_MAP" --argjson services "$DEPLOYED_SERVICES" --arg frontend "$FRONTEND_DEPLOYED" '{images:$images,services:$services,frontend:($frontend == "true")}')"
+          deployment="$(jq -cn --arg ref "$GITHUB_SHA" --arg environment qa-application-release --argjson payload "$payload" '{ref:$ref,auto_merge:false,required_contexts:[],environment:$environment,payload:$payload}')"
+          deployment_id="$(node scripts/ci/qa-release-freshness.mjs --capture -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<< "$deployment" --jq '.id')"
+          node scripts/ci/qa-release-freshness.mjs -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" \
+            -f state=success -f environment=qa-application-release \
+            -f description='QA application components passed post-deployment checks' >/dev/null
