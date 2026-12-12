@@ -263,6 +263,94 @@ class PatientApiTests {
     }
 
     @Test
+    void exposesOnlyEligiblePatientsAndCurrentAssignmentsForAppointments() throws Exception {
+        String search = "Appointment" + tag();
+        UUID doctor = UUID.randomUUID();
+        UUID otherDoctor = UUID.randomUUID();
+        UUID eligible = create(search + "A", "DOC-" + tag());
+        UUID other = create(search + "B", "DOC-" + tag());
+        UUID unassigned = create(search + "C", "DOC-" + tag());
+        UUID inactive = create(search + "D", "DOC-" + tag());
+        UUID assignment = assign(eligible, doctor, false);
+        assign(other, otherDoctor, false);
+        assign(inactive, doctor, false);
+        assertThat(change(inactive, "INACTIVE", 0).statusCode()).isEqualTo(200);
+
+        String path = "/internal/v1/appointments/patients";
+        var permission = List.of("PATIENT_APPOINTMENT_CONTEXT");
+        String administrator = token(UUID.randomUUID(), List.of("ADMIN"), permission);
+        String staff = token(ASSISTANT, List.of("ASSISTANT"), permission);
+        String specialist = token(doctor, List.of("DOCTOR"), permission);
+        String nurse = token(UUID.randomUUID(), List.of("NURSE"), permission);
+        String query = path + "?search=" + search + "&size=1";
+
+        for (String authorized : List.of(administrator, staff, specialist)) {
+            var response = send("GET", path + "/" + eligible, authorized, null, null);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(response.body())).isEqualTo(json.valueToTree(Map.of(
+                    "patientId", eligible.toString(), "firstName", "Synthetic", "lastName", search + "A",
+                    "patientStatus", "ACTIVE", "doctorId", doctor.toString(), "assignmentId", assignment.toString())));
+        }
+        for (UUID excluded : List.of(inactive, unassigned, UUID.randomUUID())) {
+            assertProblem(send("GET", path + "/" + excluded, staff, null, null), 404);
+        }
+        assertProblem(send("GET", path + "/" + other, specialist, null, null), 404);
+        assertProblem(send("GET", path + "/" + eligible, nurse, null, null), 403);
+        assertProblem(send("GET", path, nurse, null, null), 403);
+        assertProblem(send("GET", path, assistant(), null, null), 403);
+        assertProblem(send("GET", path, null, null, null), 401);
+        assertProblem(send("GET", path + "?doctorId=" + otherDoctor, specialist, null, null), 400);
+        assertProblem(send("GET", path + "?size=101", staff, null, null), 400);
+        assertProblem(send("GET", path + "?page=10001", staff, null, null), 400);
+
+        var first = page(query, administrator);
+        assertThat(first.path("totalElements").asLong()).isEqualTo(2);
+        assertThat(first.path("totalPages").asLong()).isEqualTo(2);
+        assertThat(uuid(first.path("content").get(0), "patientId")).isEqualTo(eligible);
+        assertThat(uuid(page(query + "&page=1", staff).path("content").get(0), "patientId")).isEqualTo(other);
+        var scoped = page(query, specialist);
+        assertThat(scoped.path("totalElements").asLong()).isEqualTo(1);
+        assertThat(uuid(scoped.path("content").get(0), "patientId")).isEqualTo(eligible);
+        assertThat(page(path + "?search=" + search + "%25", staff).path("totalElements").asLong()).isZero();
+    }
+
+    @Test
+    void verifiesActivePatientsForReschedulingWithoutDisclosingCurrentAssignmentOrDemographics() throws Exception {
+        UUID patient = create("Historical", "DOC-" + tag());
+        UUID originalDoctor = UUID.randomUUID();
+        UUID newDoctor = UUID.randomUUID();
+        UUID original = assign(patient, originalDoctor, false);
+        jdbc.update("""
+                UPDATE patient_assignments SET ended_at = assigned_at, ended_by = assigned_by WHERE id = ?
+                """, original);
+        assign(patient, newDoctor, false);
+        UUID unassigned = create("Unassigned", "DOC-" + tag());
+        var permission = List.of("PATIENT_APPOINTMENT_CONTEXT");
+        String originalToken = token(originalDoctor, List.of("DOCTOR"), permission);
+        String otherToken = token(UUID.randomUUID(), List.of("DOCTOR"), permission);
+        String administrative = token(UUID.randomUUID(), List.of("ADMIN"), permission);
+        String nurse = token(UUID.randomUUID(), List.of("NURSE"), permission);
+        String path = "/internal/v1/appointments/patients/" + patient;
+        String eligibility = path + "/rescheduling-eligibility";
+        var allowed = send("GET", eligibility, originalToken, null, null);
+        assertThat(allowed.statusCode()).isEqualTo(204);
+        assertThat(allowed.body()).isEmpty();
+        assertProblem(send("GET", path, originalToken, null, null), 404);
+        assertProblem(send("GET", eligibility, otherToken, null, null), 404);
+        assertProblem(send("GET", eligibility, nurse, null, null), 403);
+        assertThat(send("GET", "/internal/v1/appointments/patients/" + unassigned + "/rescheduling-eligibility",
+                administrative, null, null).statusCode()).isEqualTo(204);
+        assertThat(change(patient, "INACTIVE", 0).statusCode()).isEqualTo(200);
+        assertProblem(send("GET", eligibility, originalToken, null, null), 404);
+        var display = send("GET", path + "/display-name", originalToken, null, null);
+        assertThat(display.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(display.body()).propertyNames())
+                .containsExactlyInAnyOrder("patientId", "firstName", "lastName");
+        assertProblem(send("GET", path + "/display-name", otherToken, null, null), 404);
+        assertProblem(send("GET", path + "/display-name", nurse, null, null), 403);
+    }
+
+    @Test
     void rejectsInvalidJwtClaimsSignaturesAndAlgorithmsWithSafeProblems() throws Exception {
         List<String> assistantRole = List.of("ASSISTANT");
         Instant now = Instant.now();
@@ -326,13 +414,19 @@ class PatientApiTests {
         var docs = send("GET", "/v3/api-docs", admin, null, null);
         assertThat(docs.statusCode()).isEqualTo(200);
         JsonNode paths = json.readTree(docs.body()).path("paths");
+        String appointmentContexts = "/internal/v1/appointments/patients";
         assertThat(paths.propertyNames()).containsExactlyInAnyOrder(PATH, PATH + "/{id}", PATH + "/{id}/status",
-                PATH + "/{id}/assignment", PATH + "/{id}/assignments");
+                PATH + "/{id}/assignment", PATH + "/{id}/assignments", appointmentContexts, appointmentContexts + "/{id}",
+                appointmentContexts + "/{id}/rescheduling-eligibility", appointmentContexts + "/{id}/display-name");
         assertThat(paths.path(PATH).propertyNames()).containsExactlyInAnyOrder("get", "post");
         assertThat(paths.path(PATH + "/{id}").propertyNames()).containsExactlyInAnyOrder("get", "put");
         assertThat(paths.path(PATH + "/{id}/status").propertyNames()).containsExactly("patch");
         assertThat(paths.path(PATH + "/{id}/assignment").path("put").path("operationId").asText()).isEqualTo("assignDoctor");
         assertThat(paths.path(PATH + "/{id}/assignments").path("get").path("operationId").asText()).isEqualTo("listAssignments");
+        assertThat(paths.path(appointmentContexts).path("get").path("operationId").asText())
+                .isEqualTo("searchAppointmentPatientContexts");
+        assertThat(paths.path(appointmentContexts + "/{id}").path("get").path("operationId").asText())
+                .isEqualTo("getAppointmentPatientContext");
     }
 
     @Test

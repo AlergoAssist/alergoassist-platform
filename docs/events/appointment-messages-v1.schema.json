@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Appointment messaging envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "eventType",
+    "eventVersion",
+    "aggregateId",
+    "occurredAt",
+    "correlationId",
+    "payload"
+  ],
+  "properties": {
+    "eventId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "eventType": {
+      "enum": [
+        "AppointmentCreated",
+        "AppointmentRescheduled",
+        "AppointmentCancelled",
+        "AppointmentStatusChanged",
+        "AppointmentReminderRequested"
+      ]
+    },
+    "eventVersion": {
+      "const": 1
+    },
+    "aggregateId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "occurredAt": {
+      "$ref": "#/$defs/dateTime"
+    },
+    "correlationId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "if": {
+    "properties": {
+      "eventType": {
+        "const": "AppointmentReminderRequested"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "payload": {
+        "$ref": "#/$defs/reminder"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "payload": {
+        "$ref": "#/$defs/appointment"
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "dateTime": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "reminder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patientId",
+        "doctorId",
+        "startAt",
+        "appointmentVersion",
+        "action"
+      ],
+      "properties": {
+        "patientId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "doctorId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "startAt": {
+          "$ref": "#/$defs/dateTime"
+        },
+        "appointmentVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "action": {
+          "enum": [
+            "UPSERT",
+            "CANCEL"
+          ]
+        }
+      }
+    },
+    "appointment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patientId",
+        "doctorId",
+        "assignmentId",
+        "startAt",
+        "endAt",
+        "status",
+        "version"
+      ],
+      "properties": {
+        "patientId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "doctorId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "assignmentId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "startAt": {
+          "$ref": "#/$defs/dateTime"
+        },
+        "endAt": {
+          "$ref": "#/$defs/dateTime"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "SCHEDULED",
+            "CONFIRMED",
+            "WAITING",
+            "IN_CONSULTATION",
+            "COMPLETED",
+            "CANCELLED",
+            "NO_SHOW"
+          ]
+        },
+        "reasonCode": {
+          "enum": [
+            "PATIENT_REQUEST",
+            "DOCTOR_UNAVAILABLE",
+            "ADMINISTRATIVE",
+            "OTHER"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+spring:
+  config:
+    import: "optional:file:./.env[.properties]"
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:${APPOINTMENT_DB_PORT:5435}/${APPOINTMENT_DB_NAME:appointment_db}
+    username: ${APPOINTMENT_DB_USER:appointment_user}
+    password: ${APPOINTMENT_DB_PASSWORD:}
+
+server:
+  address: 127.0.0.1
+
+appointment:
+  dependencies:
+    identity-origin: "${APPOINTMENT_IDENTITY_BASE_URL:http://127.0.0.1:8081}"
+    patient-origin: "${APPOINTMENT_PATIENT_BASE_URL:http://127.0.0.1:8082}"
+    allow-local-http: ${APPOINTMENT_ALLOW_LOCAL_HTTP:true}
+
+springdoc:
+  api-docs:
+    enabled: ${APPOINTMENT_SWAGGER_ENABLED:false}
+  swagger-ui:
+    enabled: ${APPOINTMENT_SWAGGER_ENABLED:false}

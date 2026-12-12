@@ -161,6 +161,8 @@ public class IdentitySecurity {
                             .requestMatchers(HttpMethod.POST, AUTH + "/login", AUTH + "/refresh").permitAll()
                             .requestMatchers(HttpMethod.POST, AUTH + "/logout", AUTH + "/logout-all").authenticated()
                             .requestMatchers(HttpMethod.GET, AUTH + "/me").authenticated()
+                            .requestMatchers(HttpMethod.GET, "/internal/v1/appointments/doctors/{id}/verification")
+                                .hasAuthority("APPOINTMENT_DOCTOR_VERIFY")
                             .requestMatchers(HttpMethod.GET, "/internal/v1/users/{id}/verification")
                                 .access((authentication, context) -> {
                                     var granted = authentication.get().getAuthorities();

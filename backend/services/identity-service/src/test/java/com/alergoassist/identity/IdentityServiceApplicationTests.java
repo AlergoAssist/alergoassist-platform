@@ -34,7 +34,7 @@ class IdentityServiceApplicationTests {
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = true",
                 Integer.class);
 
-        assertThat(migrations).isEqualTo(3);
+        assertThat(migrations).isEqualTo(4);
     }
 
     @Test
@@ -50,7 +50,7 @@ class IdentityServiceApplicationTests {
         Integer permissions = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM permissions", Integer.class);
 
-        assertThat(permissions).isEqualTo(13);
+        assertThat(permissions).isEqualTo(15);
     }
 
     @Test
@@ -59,6 +59,16 @@ class IdentityServiceApplicationTests {
                 "SELECT COUNT(*) FROM role_permissions",
                 Integer.class);
 
-        assertThat(assignments).isEqualTo(17);
+        assertThat(assignments).isEqualTo(23);
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT r.name || ':' || p.code
+                FROM role_permissions rp
+                JOIN roles r ON r.id = rp.role_id
+                JOIN permissions p ON p.id = rp.permission_id
+                WHERE p.code IN ('PATIENT_APPOINTMENT_CONTEXT', 'APPOINTMENT_DOCTOR_VERIFY')
+                """, String.class)).containsExactlyInAnyOrder(
+                        "ADMIN:PATIENT_APPOINTMENT_CONTEXT", "ADMIN:APPOINTMENT_DOCTOR_VERIFY",
+                        "ASSISTANT:PATIENT_APPOINTMENT_CONTEXT", "ASSISTANT:APPOINTMENT_DOCTOR_VERIFY",
+                        "DOCTOR:PATIENT_APPOINTMENT_CONTEXT", "DOCTOR:APPOINTMENT_DOCTOR_VERIFY");
     }
 }

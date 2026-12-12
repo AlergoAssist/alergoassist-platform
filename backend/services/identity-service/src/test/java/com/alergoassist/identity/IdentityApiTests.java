@@ -164,7 +164,7 @@ class IdentityApiTests {
         JsonNode catalog = read(mvc.perform(authorized(get(roles), admin)).andExpect(status().isOk()).andReturn());
         mvc.perform(authorized(get(roles + "/" + catalog.get(0).get("id").asText()), admin)).andExpect(status().isOk());
         mvc.perform(authorized(get("/api/v1/permissions"), admin)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(13));
+                .andExpect(jsonPath("$.length()").value(15));
 
         JsonNode session = login("doctor-one", PASSWORD);
         mvc.perform(authorized(put(USERS + "/" + doctorId + "/roles").contentType(MediaType.APPLICATION_JSON)
@@ -180,6 +180,35 @@ class IdentityApiTests {
                 .andExpect(jsonPath("$.status").value("INACTIVE"));
         mvc.perform(authorized(get("/internal/v1/users/" + assistant.get("id").asText() + "/verification"),
                 assistantToken)).andExpect(status().isOk()).andExpect(jsonPath("$.roles").isEmpty());
+    }
+
+    @Test
+    void verifiesOnlyActiveDoctorsWithinAppointmentRoleScope() throws Exception {
+        String admin = login(ADMIN, PASSWORD).get("accessToken").asText();
+        String doctorId = create(admin, "appt-doctor", "DOCTOR").get("id").asText();
+        String otherDoctorId = create(admin, "appt-other-doctor", "DOCTOR").get("id").asText();
+        String assistantId = create(admin, "appt-assistant", "ASSISTANT").get("id").asText();
+        create(admin, "appt-nurse", "NURSE");
+        String doctor = login("appt-doctor", PASSWORD).get("accessToken").asText();
+        String assistant = login("appt-assistant", PASSWORD).get("accessToken").asText();
+        String nurse = login("appt-nurse", PASSWORD).get("accessToken").asText();
+
+        String path = "/internal/v1/appointments/doctors/{id}/verification";
+        for (String token : List.of(admin, assistant, doctor)) {
+            mvc.perform(authorized(get(path, doctorId), token)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.id").value(doctorId))
+                    .andExpect(jsonPath("$.status").value("ACTIVE"))
+                    .andExpect(jsonPath("$.roles[0]").value("DOCTOR"))
+                    .andExpect(jsonPath("$.email").doesNotExist());
+        }
+        mvc.perform(authorized(get(path, otherDoctorId), doctor)).andExpect(status().isForbidden());
+        mvc.perform(authorized(get(path, doctorId), nurse)).andExpect(status().isForbidden());
+        mvc.perform(get(path, doctorId).secure(true)).andExpect(status().isUnauthorized());
+        mvc.perform(authorized(get(path, assistantId), admin)).andExpect(status().isNotFound());
+        mvc.perform(authorized(get(path, UUID.randomUUID()), admin)).andExpect(status().isNotFound());
+        mvc.perform(authorized(patch(USERS + "/" + doctorId + "/status").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"INACTIVE\"}"), admin)).andExpect(status().isOk());
+        mvc.perform(authorized(get(path, doctorId), assistant)).andExpect(status().isNotFound());
     }
 
     @Test
@@ -213,7 +242,8 @@ class IdentityApiTests {
         JsonNode signedIn = login("clinic-ad-doctor", password);
         Jwt access = decoder.decode(signedIn.get("accessToken").asText());
         assertThat(access.getClaimAsStringList("roles")).containsExactly("DOCTOR");
-        assertThat(access.getClaimAsStringList("permissions")).containsExactly("PATIENT_READ");
+        assertThat(access.getClaimAsStringList("permissions")).containsExactlyInAnyOrder(
+                "PATIENT_READ", "PATIENT_APPOINTMENT_CONTEXT", "APPOINTMENT_DOCTOR_VERIFY");
         mvc.perform(authorized(post(route).contentType(MediaType.APPLICATION_JSON).content(body), access.getTokenValue()))
                 .andExpect(status().isForbidden());
         JsonNode rotated = read(refresh(signedIn.get("refreshToken").asText()).andExpect(status().isOk()).andReturn());

@@ -60,7 +60,7 @@ public class OpenApiConfiguration {
             Map.of("400", "Invalid request", "401", "Authentication failed", "403", "Access denied",
                     "500", "Unexpected service error").forEach((status, description) ->
                         operation.getResponses().putIfAbsent(status, problem(description)));
-            if (Set.of("user", "role", "update", "status", "roles", "verification").contains(method)
+            if (Set.of("user", "role", "update", "status", "roles", "verification", "appointmentVerification").contains(method)
                     && handler.getMethod().getParameterCount() > 0) {
                 operation.getResponses().putIfAbsent("404", problem("Resource not found"));
             }

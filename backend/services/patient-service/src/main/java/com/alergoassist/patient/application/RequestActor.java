@@ -17,4 +17,9 @@ public record RequestActor(UUID userId, Set<String> roles, Set<String> permissio
         return permissions.contains("PATIENT_READ")
                 && (roles.contains("ASSISTANT") || roles.contains("DOCTOR") || roles.contains("NURSE"));
     }
+
+    public boolean canReadAppointmentContext() {
+        return permissions.contains("PATIENT_APPOINTMENT_CONTEXT")
+                && (roles.contains("ADMIN") || roles.contains("ASSISTANT") || roles.contains("DOCTOR"));
+    }
 }

@@ -1,0 +1,86 @@
+spring:
+  application:
+    name: appointment-service
+  autoconfigure:
+    exclude: org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate.jdbc.time_zone: UTC
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      accept-float-as-int: false
+      fail-on-trailing-tokens: true
+    datatype:
+      enum:
+        fail-on-numbers-for-enums: true
+  flyway:
+    locations: classpath:db/migration
+  mvc:
+    problemdetails:
+      enabled: true
+  web:
+    error:
+      include-message: never
+      include-stacktrace: never
+
+server:
+  port: 8083
+  forward-headers-strategy: none
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    org.hibernate.SQL: "OFF"
+    org.hibernate.orm.jdbc.bind: "OFF"
+    org.hibernate.orm.jdbc.error: "OFF"
+
+springdoc:
+  paths-to-match: /api/v1/appointments,/api/v1/appointments/**
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+appointment:
+  messaging:
+    enabled: ${APPOINTMENT_MESSAGING_ENABLED:false}
+    poll-delay: ${APPOINTMENT_OUTBOX_POLL_DELAY:1s}
+    kafka-bootstrap: "${APPOINTMENT_KAFKA_BOOTSTRAP:}"
+    kafka-protocol: ${APPOINTMENT_KAFKA_PROTOCOL:PLAINTEXT}
+    kafka-topic: ${APPOINTMENT_KAFKA_TOPIC:appointment.events.v1}
+    rabbit-uri: "${APPOINTMENT_RABBIT_URI:}"
+    rabbit-exchange: "${APPOINTMENT_RABBIT_EXCHANGE:}"
+    rabbit-routing-key: ${APPOINTMENT_RABBIT_ROUTING_KEY:notification.appointment-reminders.v1}
+    declare-local-queue: ${APPOINTMENT_DECLARE_LOCAL_QUEUE:false}
+  schedule-zone: ${APPOINTMENT_SCHEDULE_ZONE:America/Guayaquil}
+  dependencies:
+    identity-origin: "${APPOINTMENT_IDENTITY_BASE_URL:}"
+    patient-origin: "${APPOINTMENT_PATIENT_BASE_URL:}"
+    allow-local-http: ${APPOINTMENT_ALLOW_LOCAL_HTTP:false}
+    connect-timeout: ${APPOINTMENT_CONNECT_TIMEOUT:1s}
+    request-timeout: ${APPOINTMENT_REQUEST_TIMEOUT:2s}
+  security:
+    public-key-path: "${APPOINTMENT_JWT_PUBLIC_KEY_PATH:}"
+    issuer: "${APPOINTMENT_JWT_ISSUER:urn:alergoassist:identity}"
+    audience: "${APPOINTMENT_JWT_AUDIENCE:alergoassist-api}"
