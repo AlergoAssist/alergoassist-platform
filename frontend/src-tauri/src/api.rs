@@ -13,10 +13,11 @@ pub struct Api {
     client: Client,
     identity: Url,
     patient: Url,
+    appointment: Option<Url>,
 }
 
 impl Api {
-    pub fn new(identity: Url, patient: Url) -> reqwest::Result<Self> {
+    pub fn new(identity: Url, patient: Url, appointment: Option<Url>) -> reqwest::Result<Self> {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(10))
@@ -29,6 +30,7 @@ impl Api {
             client,
             identity,
             patient,
+            appointment,
         })
     }
 }
@@ -40,6 +42,7 @@ pub struct Request {
     path: String,
     json: Option<Value>,
     access_token: Option<String>,
+    idempotency_key: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -55,6 +58,7 @@ enum Route {
     NativeAuth,
     Identity,
     Patient,
+    Appointment,
 }
 
 fn uuid(segment: &str) -> bool {
@@ -96,6 +100,15 @@ fn resolve_route<'a>(method: &str, target: &'a str) -> Option<(Route, &'a str, O
         {
             Route::Patient
         }
+        ("GET" | "POST", ["appointments"])
+        | ("GET", ["appointments", "availability" | "patients"]) => Route::Appointment,
+        ("GET" | "PUT", ["appointments", id])
+        | ("GET", ["appointments", id, "availability" | "history" | "patient"])
+        | ("PATCH", ["appointments", id, "status"])
+        | ("GET" | "PUT", ["appointments", "schedules", id])
+        | ("POST", ["appointments", "schedules", id, "exceptions"]) if uuid(id) => Route::Appointment,
+        ("PUT" | "DELETE", ["appointments", "schedules", id, "exceptions", exception])
+            if uuid(id) && uuid(exception) => Route::Appointment,
         _ => return None,
     };
     Some((route, path, query))
@@ -105,10 +118,10 @@ impl Api {
     async fn send(&self, request: Request) -> Result<Response, &'static str> {
         let (route, path, query) =
             resolve_route(&request.method, &request.path).ok_or(API_ERROR)?;
-        let mut url = if route == Route::Patient {
-            &self.patient
-        } else {
-            &self.identity
+        let mut url = match route {
+            Route::Patient => &self.patient,
+            Route::Appointment => self.appointment.as_ref().ok_or(API_ERROR)?,
+            _ => &self.identity,
         }
         .clone();
         url.set_path(&format!("{}{path}", url.path().trim_end_matches('/')));
@@ -123,8 +136,14 @@ impl Api {
             .request(method, url)
             .header(header::ACCEPT, "application/json, application/problem+json")
             .header(header::CACHE_CONTROL, "no-store");
-        if route != Route::Patient {
+        if matches!(route, Route::Identity | Route::NativeAuth) {
             call = call.header("X-Identity-Client", "native");
+        }
+        if route == Route::Appointment && path == "/api/v1/appointments" && request.method == "POST" {
+            let key = request.idempotency_key
+                .filter(|key| !key.is_empty() && key.len() <= 128 && key.bytes().all(|b| b.is_ascii_graphic()))
+                .ok_or(API_ERROR)?;
+            call = call.header("Idempotency-Key", key);
         }
         if route != Route::NativeAuth {
             let token = request
@@ -210,8 +229,15 @@ mod tests {
                 .0,
             Route::Patient
         );
+        assert_eq!(
+            resolve_route("DELETE", &format!("/api/v1/appointments/schedules/{id}/exceptions/{id}"))
+                .unwrap()
+                .0,
+            Route::Appointment
+        );
         for (method, target) in [
             ("DELETE", "/api/v1/users"),
+            ("GET", "/internal/v1/appointments/patients"),
             ("GET", "/api/v1/patients/invalid"),
             ("GET", "/api/v1/patients/%2e%2e/actuator"),
             ("GET", "/api/v1/users?x=#fragment"),
@@ -260,12 +286,13 @@ mod tests {
             write!(socket, "HTTP/1.1 302 Found\r\nLocation: http://{redirect_address}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             headers
         });
-        let api = Api::new(endpoint.clone(), endpoint).unwrap();
+        let api = Api::new(endpoint.clone(), endpoint, None).unwrap();
         let response = tauri::async_runtime::block_on(api.send(Request {
             method: "GET".into(),
             path: "/api/v1/auth/me".into(),
             json: None,
             access_token: Some("fixture-bearer".into()),
+            idempotency_key: None,
         }));
         assert!(response.is_err());
         let headers = upstream.join().unwrap().join("\n").to_ascii_lowercase();

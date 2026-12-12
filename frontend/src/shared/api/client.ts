@@ -1,10 +1,12 @@
 import { resolveApiRoute } from './routes'
+import { isAppointmentReservation } from '../../features/appointments/data-access/routes'
 
 export type ApiRequest = {
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   json?: unknown
   accessToken?: string
   csrfToken?: string
+  idempotencyKey?: string
   signal?: AbortSignal
 }
 
@@ -24,13 +26,15 @@ function webApiOrigin() {
 }
 
 export async function requestApi(path: string, options: ApiRequest = {}): Promise<Response> {
-  const { method = 'GET', json, accessToken, csrfToken, signal } = options
+  const { method = 'GET', json, accessToken, csrfToken, idempotencyKey, signal } = options
   const route = resolveApiRoute(method, path)
   if (!route) throw new TypeError('Invalid API route')
 
   const headers = new Headers({ Accept: 'application/json, application/problem+json' })
   if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
   if (csrfToken && route.csrf) headers.set('X-CSRF-Token', csrfToken)
+  if (idempotencyKey && isAppointmentReservation(method, path))
+    headers.set('Idempotency-Key', idempotencyKey)
   if (json !== undefined) headers.set('Content-Type', 'application/json')
 
   const origin = webApiOrigin()

@@ -35,6 +35,26 @@ const PatientDetailPage = lazy(() =>
     default: route.PatientDetailPage,
   })),
 )
+const AppointmentsPage = lazy(() =>
+  import('@/features/appointments/presentation/appointments-page').then((route) => ({
+    default: route.AppointmentsPage,
+  })),
+)
+const AppointmentBookingPage = lazy(() =>
+  import('@/features/appointments/presentation/appointment-booking').then((route) => ({
+    default: route.AppointmentBookingPage,
+  })),
+)
+const AppointmentDetailPage = lazy(() =>
+  import('@/features/appointments/presentation/appointment-detail').then((route) => ({
+    default: route.AppointmentDetailPage,
+  })),
+)
+const AppointmentSchedulesPage = lazy(() =>
+  import('@/features/appointments/presentation/appointment-schedules').then((route) => ({
+    default: route.AppointmentSchedulesPage,
+  })),
+)
 
 export function AppRoutes() {
   return (
@@ -57,6 +77,12 @@ export function AppRoutes() {
           <Route element={<RequireCapability capability="patients" />}>
             <Route path={paths.patients} element={<PatientsPage />} />
             <Route path={paths.patientDetail} element={<PatientDetailPage />} />
+          </Route>
+          <Route element={<RequireCapability capability="appointments" />}>
+            <Route path={paths.appointments} element={<AppointmentsPage />} />
+            <Route path={paths.appointmentBooking} element={<AppointmentBookingPage />} />
+            <Route path={paths.appointmentDetail} element={<AppointmentDetailPage />} />
+            <Route path={paths.appointmentSchedules} element={<AppointmentSchedulesPage />} />
           </Route>
           <Route path="*" element={<NotFoundPage />} />
         </Route>

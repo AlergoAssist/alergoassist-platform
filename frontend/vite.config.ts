@@ -71,7 +71,12 @@ function publicApiOnly(): Plugin {
 }
 
 export default defineConfig(({ mode, command }) => {
-  const env = loadEnv(mode, frontendRoot, ['IDENTITY_DEV_PORT', 'PATIENT_DEV_PORT', 'QA_'])
+  const env = loadEnv(mode, frontendRoot, [
+    'IDENTITY_DEV_PORT',
+    'PATIENT_DEV_PORT',
+    'APPOINTMENT_DEV_PORT',
+    'QA_',
+  ])
   const qa = mode === 'qa-tunnel' && command === 'serve' ? qaTunnel(env) : undefined
   const plugins = [react(), tailwind(), publicApiOnly()]
   if (mode === 'pages-preview') {
@@ -81,7 +86,8 @@ export default defineConfig(({ mode, command }) => {
         order: 'pre',
         handler(html) {
           const entry = '/src/main.tsx'
-          if (!html.includes(entry)) throw new Error('The Pages preview requires the Web entry point.')
+          if (!html.includes(entry))
+            throw new Error('The Pages preview requires the Web entry point.')
           return {
             html: html.replace(entry, '/src/pages-preview.tsx'),
             tags: [{ tag: 'meta', attrs: { name: 'alergoassist-pages-preview', content: 'true' } }],
@@ -101,6 +107,10 @@ export default defineConfig(({ mode, command }) => {
           [proxyContexts.patient]: {
             ...proxyOptions,
             target: loopbackTarget('PATIENT_DEV_PORT', env.PATIENT_DEV_PORT, 8082),
+          },
+          [proxyContexts.appointment]: {
+            ...proxyOptions,
+            target: loopbackTarget('APPOINTMENT_DEV_PORT', env.APPOINTMENT_DEV_PORT, 8083),
           },
         })
   const logger = createLogger()

@@ -1,14 +1,16 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { isAppointmentReservation } from '../../features/appointments/data-access/routes'
 import { resolveApiRoute } from './routes'
 import type { ApiRequest } from './client'
 
 const requestTimeoutMs = 10_000
 
-function resolveBaseUrl(service: 'identity' | 'patient') {
-  const value =
-    service === 'identity'
-      ? import.meta.env.VITE_NATIVE_IDENTITY_URL
-      : import.meta.env.VITE_NATIVE_PATIENT_URL
+function resolveBaseUrl(service: 'identity' | 'patient' | 'appointment') {
+  const value = {
+    identity: import.meta.env.VITE_NATIVE_IDENTITY_URL,
+    patient: import.meta.env.VITE_NATIVE_PATIENT_URL,
+    appointment: import.meta.env.VITE_NATIVE_APPOINTMENT_URL,
+  }[service]
 
   if (!value) {
     throw new Error('Native API endpoint is not configured')
@@ -39,7 +41,7 @@ export async function requestNativeApi(path: string, options: ApiRequest = {}): 
     throw new Error('Android platform required')
   }
 
-  const { method = 'GET', json, accessToken, signal } = options
+  const { method = 'GET', json, accessToken, idempotencyKey, signal } = options
 
   const route = resolveApiRoute(method, path)
 
@@ -59,6 +61,9 @@ export async function requestNativeApi(path: string, options: ApiRequest = {}): 
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`
   }
+
+  if (idempotencyKey && isAppointmentReservation(method, path))
+    headers['Idempotency-Key'] = idempotencyKey
 
   if (json !== undefined) {
     headers['Content-Type'] = 'application/json'

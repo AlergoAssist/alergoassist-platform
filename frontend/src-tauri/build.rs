@@ -6,12 +6,15 @@ fn main() {
         "ALERGOASSIST_DESKTOP_ENV",
         "ALERGOASSIST_DESKTOP_IDENTITY_URL",
         "ALERGOASSIST_DESKTOP_PATIENT_URL",
+        "ALERGOASSIST_DESKTOP_APPOINTMENT_URL",
     ];
     for name in settings {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    let [profile, identity, patient] = settings.map(|name| std::env::var(name).ok());
+    let [profile, identity, patient, appointment] = settings.map(|name| std::env::var(name).ok());
     endpoints::parse(profile.as_deref(), identity.as_deref(), patient.as_deref())
+        .unwrap_or_else(|message| panic!("{message}"));
+    endpoints::appointment(profile.as_deref().unwrap_or_default(), appointment.as_deref())
         .unwrap_or_else(|message| panic!("{message}"));
 
     let commands = &[

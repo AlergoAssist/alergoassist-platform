@@ -1,4 +1,4 @@
-export type Capabilities = { users: boolean; patients: boolean }
+export type Capabilities = { users: boolean; patients: boolean; appointments?: boolean }
 
 export function workspaceAccess(
   roles: readonly string[],
@@ -9,5 +9,9 @@ export function workspaceAccess(
     patients:
       permissions.includes('PATIENT_READ') &&
       roles.some((role) => role === 'ASSISTANT' || role === 'DOCTOR' || role === 'NURSE'),
+    ...(permissions.includes('PATIENT_APPOINTMENT_CONTEXT') &&
+      roles.some((role) => role === 'ADMIN' || role === 'ASSISTANT' || role === 'DOCTOR') && {
+        appointments: true,
+      }),
   }
 }

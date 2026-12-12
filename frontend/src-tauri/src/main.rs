@@ -14,6 +14,8 @@ fn main() {
         option_env!("ALERGOASSIST_DESKTOP_PATIENT_URL"),
     )
     .expect("Desktop endpoint configuration was invalid");
+    let appointment = endpoints::appointment(profile, option_env!("ALERGOASSIST_DESKTOP_APPOINTMENT_URL"))
+        .expect("Desktop appointment endpoint configuration was invalid");
     let vault = credentials::Vault::new(&format!("com.alergoassist.desktop/{profile}/{identity}"));
 
     tauri::Builder::default()
@@ -24,7 +26,7 @@ fn main() {
             }
         }))
         .manage(
-            api::Api::new(identity, patient).expect("Could not initialize the desktop HTTP client"),
+            api::Api::new(identity, patient, appointment).expect("Could not initialize the desktop HTTP client"),
         )
         .manage(vault)
         .setup(|app| {

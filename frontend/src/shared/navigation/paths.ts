@@ -5,5 +5,9 @@ export const paths = {
   userDetail: '/usuarios/:id',
   patients: '/pacientes',
   patientDetail: '/pacientes/:id',
+  appointments: '/citas',
+  appointmentBooking: '/citas/nueva',
+  appointmentDetail: '/citas/:id',
+  appointmentSchedules: '/citas/agendas',
   account: '/mi-cuenta',
 } as const
