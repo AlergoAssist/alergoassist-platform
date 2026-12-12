@@ -1,8 +1,17 @@
 import { readFileSync } from 'node:fs'
 
 const planPath = process.argv[2]
-if (!planPath) throw new Error('Usage: summarize-qa-plan.mjs <plan.json>')
+if (!planPath) throw new Error('Usage: summarize-qa-plan.mjs <plan.json> [validated-ecs-changes.json]')
 const plan = JSON.parse(readFileSync(planPath, 'utf8'))
+const validatedChangesPath = process.argv[3]
+let validatedAddresses = null
+if (validatedChangesPath) {
+  const validatedChanges = JSON.parse(readFileSync(validatedChangesPath, 'utf8'))
+  if (!Array.isArray(validatedChanges) || validatedChanges.some((change) => typeof change.address !== 'string')) {
+    throw new Error('The validated ECS change list is invalid.')
+  }
+  validatedAddresses = new Set(validatedChanges.map((change) => change.address))
+}
 
 function sanitize(value, sensitive, unknown) {
   if (sensitive === true) return '[SENSITIVE]'
@@ -30,7 +39,9 @@ const changes = (plan.resource_changes ?? [])
   .filter((resource) => resource.mode === 'managed' && !['no-op', 'read'].includes(resource.change.actions.join(',')))
   .map((resource) => {
     const actions = resource.change.actions
-    const safe = actions.every((action) => ['create', 'update'].includes(action))
+    const safe = validatedAddresses
+      ? validatedAddresses.has(resource.address)
+      : actions.every((action) => ['create', 'update'].includes(action))
     return {
       address: resource.address,
       type: resource.type,

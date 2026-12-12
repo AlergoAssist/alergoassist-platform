@@ -64,12 +64,30 @@ function validPlan() {
   }
 }
 
-test('accepts an image-only task definition and service update', () => {
+test('accepts an image-only task definition and a known new service revision', () => {
   const result = runValidator(validPlan())
   assert.equal(result.status, 0, result.stderr)
   const summary = JSON.parse(result.stdout)
   assert.equal(summary.length, 2)
   assert.equal(summary[0].service, 'identity')
+})
+
+test('accepts an unknown service revision when Terraform marks task_definition after_unknown', () => {
+  const plan = validPlan()
+  plan.resource_changes[1].change.after.task_definition = null
+  plan.resource_changes[1].change.after_unknown = { task_definition: true }
+  const result = runValidator(plan)
+
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('rejects an ECS service whose task definition reference does not change', () => {
+  const plan = validPlan()
+  plan.resource_changes[1].change.after.task_definition = plan.resource_changes[1].change.before.task_definition
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /does not advance to a new revision/)
 })
 
 test('rejects a changed runtime environment in a task definition', () => {
@@ -96,4 +114,91 @@ test('rejects a service update that changes desired capacity', () => {
   const result = runValidator(plan)
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /ECS service settings changed beyond task definition/)
+})
+
+test('rejects a task definition replacement when the image did not change', () => {
+  const plan = validPlan()
+  plan.resource_changes[0].change.before.container_definitions =
+    plan.resource_changes[0].change.after.container_definitions
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /does not change an image/)
+})
+
+test('rejects task definition creation without a prior revision', () => {
+  const plan = validPlan()
+  plan.resource_changes[0].change.actions = ['create']
+  plan.resource_changes[0].change.before = null
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Unexpected or unsafe task definition change/)
+})
+
+test('requires the corresponding ECS service update for a task definition replacement', () => {
+  const plan = validPlan()
+  plan.resource_changes.pop()
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /must be paired/)
+})
+
+test('rejects infrastructure deletion', () => {
+  const plan = validPlan()
+  plan.resource_changes.push({
+    address: 'aws_security_group_rule.unexpected',
+    type: 'aws_security_group_rule',
+    mode: 'managed',
+    change: { actions: ['delete'], before: {}, after: null },
+  })
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Unexpected Terraform resource change/)
+})
+
+test('rejects changes to a service that was not selected', () => {
+  const plan = validPlan()
+  const patientAddress = serviceAddress.replace('identity', 'patient')
+  plan.resource_changes.push({
+    address: patientAddress,
+    type: 'aws_ecs_service',
+    mode: 'managed',
+    change: { actions: ['update'], before: {}, after: {} },
+  })
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Unexpected or unsafe ECS service change/)
+})
+
+test('rejects a task definition whose planned image digest differs from the approved digest', () => {
+  const plan = validPlan()
+  const after = JSON.parse(plan.resource_changes[0].change.after.container_definitions)
+  after[1].image = after[1].image.replace(imageMap.identity.digest, `sha256:${'c'.repeat(64)}`)
+  plan.resource_changes[0].change.after.container_definitions = JSON.stringify(after)
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /does not match its published digest/)
+})
+
+test('rejects sensitive task definition changes', () => {
+  const plan = validPlan()
+  plan.resource_changes[0].change.after_sensitive = { container_definitions: true }
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Sensitive resource changes are not allowed/)
+})
+
+test('rejects unknown task definition settings outside computed metadata', () => {
+  const plan = validPlan()
+  plan.resource_changes[0].change.after_unknown = { memory: true, arn: true }
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /unknown non-image settings/)
 })
