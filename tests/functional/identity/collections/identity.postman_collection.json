@@ -1,0 +1,3481 @@
+{
+  "info": {
+    "name": "AlergoAssist Identity Service Functional Tests",
+    "description": "KAN-16. Use a disposable loopback environment and choose Local or LiveAD as documented.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Require a disposable loopback target in both Postman and Newman.",
+          "const target = pm.environment.get(\"baseUrl\");",
+          "if (pm.environment.get(\"allowDisposableWrites\") !== \"true\" ||",
+          "    pm.variables.get(\"baseUrl\") !== target ||",
+          "    !/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?$/.test(target || \"\") ||",
+          "    pm.environment.get(\"identityClient\") !== \"native\") {",
+          "    pm.execution.skipRequest();",
+          "}",
+          "if (!pm.variables.get(\"ft_runId\")) {",
+          "    const id = pm.variables.replaceIn(\"{{$guid}}\").replace(/-/g, \"\");",
+          "    pm.variables.set(\"ft_runId\", id);",
+          "    [\"doctor\", \"assistant\", \"nurse\", \"unknown\", \"duplicate\"].forEach(role => {",
+          "        pm.variables.set(\"ft_\" + role + \"Username\", \"ft-\" + role + \"-\" + id);",
+          "    });",
+          "    pm.variables.set(\"ft_syntheticPassword\", \"Functional-\" + id + \"!\");",
+          "    pm.variables.set(\"ft_replacementPassword\", \"Changed-\" + id + \"!\");",
+          "    pm.variables.set(\"ft_invalidDirectoryPassword\", \"Invalid-Directory-\" + id + \"!\");",
+          "    const schemas = {",
+          "        \"health\": {",
+          "            \"type\": \"object\",",
+          "            \"required\": [",
+          "                \"status\"",
+          "            ],",
+          "            \"properties\": {",
+          "                \"status\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                }",
+          "            }",
+          "        },",
+          "        \"tokens\": {",
+          "            \"type\": \"object\",",
+          "            \"required\": [",
+          "                \"accessToken\",",
+          "                \"tokenType\",",
+          "                \"accessExpiresAt\",",
+          "                \"sessionExpiresAt\",",
+          "                \"refreshToken\"",
+          "            ],",
+          "            \"properties\": {",
+          "                \"accessToken\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                },",
+          "                \"tokenType\": {",
+          "                    \"enum\": [",
+          "                        \"Bearer\"",
+          "                    ]",
+          "                },",
+          "                \"accessExpiresAt\": {",
+          "                    \"type\": \"string\",",
+          "                    \"format\": \"date-time\"",
+          "                },",
+          "                \"sessionExpiresAt\": {",
+          "                    \"type\": \"string\",",
+          "                    \"format\": \"date-time\"",
+          "                },",
+          "                \"refreshToken\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                }",
+          "            }",
+          "        },",
+          "        \"user\": {",
+          "            \"type\": \"object\",",
+          "            \"required\": [",
+          "                \"id\",",
+          "                \"firstName\",",
+          "                \"lastName\",",
+          "                \"email\",",
+          "                \"username\",",
+          "                \"authProvider\",",
+          "                \"status\",",
+          "                \"roles\",",
+          "                \"createdAt\",",
+          "                \"updatedAt\"",
+          "            ],",
+          "            \"properties\": {",
+          "                \"id\": {",
+          "                    \"type\": \"string\",",
+          "                    \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"",
+          "                },",
+          "                \"firstName\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                },",
+          "                \"lastName\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                },",
+          "                \"email\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                },",
+          "                \"username\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                },",
+          "                \"authProvider\": {",
+          "                    \"enum\": [",
+          "                        \"LOCAL\",",
+          "                        \"ACTIVE_DIRECTORY\"",
+          "                    ]",
+          "                },",
+          "                \"status\": {",
+          "                    \"enum\": [",
+          "                        \"ACTIVE\",",
+          "                        \"INACTIVE\"",
+          "                    ]",
+          "                },",
+          "                \"roles\": {",
+          "                    \"type\": \"array\",",
+          "                    \"items\": {",
+          "                        \"type\": \"string\",",
+          "                        \"minLength\": 1",
+          "                    },",
+          "                    \"uniqueItems\": true",
+          "                },",
+          "                \"createdAt\": {",
+          "                    \"type\": \"string\",",
+          "                    \"format\": \"date-time\"",
+          "                },",
+          "                \"updatedAt\": {",
+          "                    \"type\": \"string\",",
+          "                    \"format\": \"date-time\"",
+          "                }",
+          "            },",
+          "            \"not\": {",
+          "                \"anyOf\": [",
+          "                    {",
+          "                        \"required\": [",
+          "                            \"password\"",
+          "                        ]",
+          "                    },",
+          "                    {",
+          "                        \"required\": [",
+          "                            \"passwordHash\"",
+          "                        ]",
+          "                    },",
+          "                    {",
+          "                        \"required\": [",
+          "                            \"externalId\"",
+          "                        ]",
+          "                    }",
+          "                ]",
+          "            }",
+          "        },",
+          "        \"userPage\": {",
+          "            \"type\": \"object\",",
+          "            \"required\": [",
+          "                \"page\",",
+          "                \"size\",",
+          "                \"totalElements\",",
+          "                \"content\"",
+          "            ],",
+          "            \"properties\": {",
+          "                \"page\": {",
+          "                    \"type\": \"integer\",",
+          "                    \"minimum\": 0",
+          "                },",
+          "                \"size\": {",
+          "                    \"type\": \"integer\",",
+          "                    \"minimum\": 1",
+          "                },",
+          "                \"totalElements\": {",
+          "                    \"type\": \"integer\",",
+          "                    \"minimum\": 0",
+          "                },",
+          "                \"content\": {",
+          "                    \"type\": \"array\",",
+          "                    \"items\": {",
+          "                        \"type\": \"object\",",
+          "                        \"required\": [",
+          "                            \"id\",",
+          "                            \"firstName\",",
+          "                            \"lastName\",",
+          "                            \"email\",",
+          "                            \"username\",",
+          "                            \"authProvider\",",
+          "                            \"status\",",
+          "                            \"roles\",",
+          "                            \"createdAt\",",
+          "                            \"updatedAt\"",
+          "                        ],",
+          "                        \"properties\": {",
+          "                            \"id\": {",
+          "                                \"type\": \"string\",",
+          "                                \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"",
+          "                            },",
+          "                            \"firstName\": {",
+          "                                \"type\": \"string\",",
+          "                                \"minLength\": 1",
+          "                            },",
+          "                            \"lastName\": {",
+          "                                \"type\": \"string\",",
+          "                                \"minLength\": 1",
+          "                            },",
+          "                            \"email\": {",
+          "                                \"type\": \"string\",",
+          "                                \"minLength\": 1",
+          "                            },",
+          "                            \"username\": {",
+          "                                \"type\": \"string\",",
+          "                                \"minLength\": 1",
+          "                            },",
+          "                            \"authProvider\": {",
+          "                                \"enum\": [",
+          "                                    \"LOCAL\",",
+          "                                    \"ACTIVE_DIRECTORY\"",
+          "                                ]",
+          "                            },",
+          "                            \"status\": {",
+          "                                \"enum\": [",
+          "                                    \"ACTIVE\",",
+          "                                    \"INACTIVE\"",
+          "                                ]",
+          "                            },",
+          "                            \"roles\": {",
+          "                                \"type\": \"array\",",
+          "                                \"items\": {",
+          "                                    \"type\": \"string\",",
+          "                                    \"minLength\": 1",
+          "                                },",
+          "                                \"uniqueItems\": true",
+          "                            },",
+          "                            \"createdAt\": {",
+          "                                \"type\": \"string\",",
+          "                                \"format\": \"date-time\"",
+          "                            },",
+          "                            \"updatedAt\": {",
+          "                                \"type\": \"string\",",
+          "                                \"format\": \"date-time\"",
+          "                            }",
+          "                        },",
+          "                        \"not\": {",
+          "                            \"anyOf\": [",
+          "                                {",
+          "                                    \"required\": [",
+          "                                        \"password\"",
+          "                                    ]",
+          "                                },",
+          "                                {",
+          "                                    \"required\": [",
+          "                                        \"passwordHash\"",
+          "                                    ]",
+          "                                },",
+          "                                {",
+          "                                    \"required\": [",
+          "                                        \"externalId\"",
+          "                                    ]",
+          "                                }",
+          "                            ]",
+          "                        }",
+          "                    }",
+          "                }",
+          "            }",
+          "        },",
+          "        \"doctorPage\": {",
+          "            \"type\": \"object\",",
+          "            \"required\": [",
+          "                \"page\",",
+          "                \"size\",",
+          "                \"totalElements\",",
+          "                \"content\"",
+          "            ],",
+          "            \"properties\": {",
+          "                \"page\": {",
+          "                    \"type\": \"integer\",",
+          "                    \"minimum\": 0",
+          "                },",
+          "                \"size\": {",
+          "                    \"type\": \"integer\",",
+          "                    \"minimum\": 1",
+          "                },",
+          "                \"totalElements\": {",
+          "                    \"type\": \"integer\",",
+          "                    \"minimum\": 0",
+          "                },",
+          "                \"content\": {",
+          "                    \"type\": \"array\",",
+          "                    \"items\": {",
+          "                        \"type\": \"object\",",
+          "                        \"required\": [",
+          "                            \"id\",",
+          "                            \"firstName\",",
+          "                            \"lastName\"",
+          "                        ],",
+          "                        \"properties\": {",
+          "                            \"id\": {",
+          "                                \"type\": \"string\",",
+          "                                \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"",
+          "                            },",
+          "                            \"firstName\": {",
+          "                                \"type\": \"string\",",
+          "                                \"minLength\": 1",
+          "                            },",
+          "                            \"lastName\": {",
+          "                                \"type\": \"string\",",
+          "                                \"minLength\": 1",
+          "                            }",
+          "                        },",
+          "                        \"additionalProperties\": false",
+          "                    }",
+          "                }",
+          "            }",
+          "        },",
+          "        \"role\": {",
+          "            \"type\": \"object\",",
+          "            \"required\": [",
+          "                \"id\",",
+          "                \"name\",",
+          "                \"description\",",
+          "                \"permissions\"",
+          "            ],",
+          "            \"properties\": {",
+          "                \"id\": {",
+          "                    \"type\": \"string\",",
+          "                    \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"",
+          "                },",
+          "                \"name\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                },",
+          "                \"description\": {",
+          "                    \"type\": \"string\",",
+          "                    \"minLength\": 1",
+          "                },",
+          "                \"permissions\": {",
+          "                    \"type\": \"array\",",
+          "                    \"items\": {",
+          "                        \"type\": \"string\",",
+          "                        \"minLength\": 1",
+          "                    },",
+          "                    \"uniqueItems\": true",
+          "                }",
+          "            }",
+          "        },",
+          "        \"roles\": {",
+          "            \"type\": \"array\",",
+          "            \"minItems\": 4,",
+          "            \"items\": {",
+          "                \"type\": \"object\",",
+          "                \"required\": [",
+          "                    \"id\",",
+          "                    \"name\",",
+          "                    \"description\",",
+          "                    \"permissions\"",
+          "                ],",
+          "                \"properties\": {",
+          "                    \"id\": {",
+          "                        \"type\": \"string\",",
+          "                        \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"",
+          "                    },",
+          "                    \"name\": {",
+          "                        \"type\": \"string\",",
+          "                        \"minLength\": 1",
+          "                    },",
+          "                    \"description\": {",
+          "                        \"type\": \"string\",",
+          "                        \"minLength\": 1",
+          "                    },",
+          "                    \"permissions\": {",
+          "                        \"type\": \"array\",",
+          "                        \"items\": {",
+          "                            \"type\": \"string\",",
+          "                            \"minLength\": 1",
+          "                        },",
+          "                        \"uniqueItems\": true",
+          "                    }",
+          "                }",
+          "            }",
+          "        },",
+          "        \"permissions\": {",
+          "            \"type\": \"array\",",
+          "            \"minItems\": 1,",
+          "            \"items\": {",
+          "                \"type\": \"object\",",
+          "                \"required\": [",
+          "                    \"id\",",
+          "                    \"code\",",
+          "                    \"description\"",
+          "                ],",
+          "                \"properties\": {",
+          "                    \"id\": {",
+          "                        \"type\": \"string\",",
+          "                        \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"",
+          "                    },",
+          "                    \"code\": {",
+          "                        \"type\": \"string\",",
+          "                        \"minLength\": 1",
+          "                    },",
+          "                    \"description\": {",
+          "                        \"type\": \"string\",",
+          "                        \"minLength\": 1",
+          "                    }",
+          "                }",
+          "            }",
+          "        },",
+          "        \"verification\": {",
+          "            \"type\": \"object\",",
+          "            \"required\": [",
+          "                \"id\",",
+          "                \"status\",",
+          "                \"roles\"",
+          "            ],",
+          "            \"properties\": {",
+          "                \"id\": {",
+          "                    \"type\": \"string\",",
+          "                    \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"",
+          "                },",
+          "                \"status\": {",
+          "                    \"enum\": [",
+          "                        \"ACTIVE\",",
+          "                        \"INACTIVE\"",
+          "                    ]",
+          "                },",
+          "                \"roles\": {",
+          "                    \"type\": \"array\",",
+          "                    \"items\": {",
+          "                        \"type\": \"string\",",
+          "                        \"minLength\": 1",
+          "                    },",
+          "                    \"uniqueItems\": true",
+          "                }",
+          "            },",
+          "            \"additionalProperties\": false",
+          "        }",
+          "    };",
+          "    pm.variables.set(\"ft_schemas\", JSON.stringify(schemas));",
+          "}",
+          "const raw = pm.request.body && pm.request.body.raw || \"\";",
+          "[\"admin\", \"ad\"].forEach(kind => {",
+          "    if (!raw.includes(\"{{ft_\" + kind + \"PasswordJson}}\")) return;",
+          "    const password = pm.environment.get(kind + \"Password\");",
+          "    if (typeof password !== \"string\" || !password.trim()) {",
+          "        pm.execution.skipRequest();",
+          "    }",
+          "    // Preserve JSON syntax and prevent Postman from expanding braces inside a password.",
+          "    const encoded = JSON.stringify(password).replace(/\\{/g, \"\\\\u007b\").replace(/\\}/g, \"\\\\u007d\");",
+          "    pm.variables.set(\"ft_\" + kind + \"PasswordJson\", encoded);",
+          "});",
+          "const supplied = pm.request.headers.get(\"X-Correlation-ID\");",
+          "const correlation = supplied || pm.variables.replaceIn(\"{{$guid}}\");",
+          "pm.variables.set(\"ft_expectedCorrelation\", supplied ? \"\" : correlation);",
+          "pm.request.headers.upsert({ key: \"X-Correlation-ID\", value: correlation });"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const returned = pm.response.headers.get(\"X-Correlation-ID\");",
+          "const expected = pm.variables.get(\"ft_expectedCorrelation\");",
+          "pm.test(\"Response carries the expected correlation UUID\", () => {",
+          "    pm.expect(Boolean(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(returned || \"\") &&",
+          "        (!expected || returned === expected))).to.equal(true);",
+          "});",
+          "pm.test(\"Error responses use the Identity Problem Details contract\", () => {",
+          "    if (pm.response.code < 400) return;",
+          "    pm.expect((pm.response.headers.get(\"Content-Type\") || \"\").split(\";\")[0]).to.equal(\"application/problem+json\");",
+          "    const problem = pm.response.json();",
+          "    pm.expect(Boolean(problem.type === \"about:blank\" && typeof problem.title === \"string\" && problem.title.length &&",
+          "        problem.status === pm.response.code && typeof problem.detail === \"string\" && problem.detail.length &&",
+          "        problem.correlationId === returned)).to.equal(true);",
+          "});"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "Health and readiness",
+      "item": [
+        {
+          "name": "Application health",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"health response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"health\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Health status is UP\", () => pm.expect(Boolean(identityPayload.status === 'UP')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Liveness",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/health/liveness",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health",
+                "liveness"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"health response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"health\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Health status is UP\", () => pm.expect(Boolean(identityPayload.status === 'UP')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Readiness",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/health/readiness",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "health",
+                "readiness"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"health response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"health\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Health status is UP\", () => pm.expect(Boolean(identityPayload.status === 'UP')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Local authentication",
+      "item": [
+        {
+          "name": "Sign in as the local administrator",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{adminUsername}}\",\n  \"password\": {{ft_adminPasswordJson}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_adminAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_adminRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_adminExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject invalid local credentials",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_unknownUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject an invalid login payload",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"\",\n  \"password\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Request validation failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Read the local administrator profile",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Local administrator is active\", () => pm.expect(Boolean(identityPayload.username === pm.environment.get('adminUsername') && identityPayload.authProvider === 'LOCAL' && identityPayload.status === 'ACTIVE' && identityPayload.roles.includes('ADMIN'))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject profile access without a token",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject profile access with a malformed bearer token",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer invalid-functional-test-token"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "User management and RBAC",
+      "item": [
+        {
+          "name": "Create a synthetic doctor",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Functional\",\n  \"lastName\": \"DOCTOR\",\n  \"username\": \"{{ft_doctorUsername}}\",\n  \"email\": \"{{ft_doctorUsername}}@example.test\",\n  \"password\": \"{{ft_syntheticPassword}}\",\n  \"roles\": [\n    \"DOCTOR\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Expected local user, status and roles\", () => pm.expect(Boolean(identityPayload.username === pm.variables.get(\"ft_doctorUsername\") && identityPayload.authProvider === 'LOCAL' && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 1 && [\"DOCTOR\"].every(role => identityPayload.roles.includes(role))))).to.equal(true));",
+                  "pm.test(\"Location points to the created user\", () => pm.expect(Boolean((pm.response.headers.get('Location') || '').endsWith(\"/api/v1/users/\" + identityPayload.id))).to.equal(true));",
+                  "if (pm.response.code === 201) { pm.variables.set(\"ft_doctorId\", identityPayload.id); }"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Create a synthetic assistant",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Functional\",\n  \"lastName\": \"ASSISTANT\",\n  \"username\": \"{{ft_assistantUsername}}\",\n  \"email\": \"{{ft_assistantUsername}}@example.test\",\n  \"password\": \"{{ft_syntheticPassword}}\",\n  \"roles\": [\n    \"ASSISTANT\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Expected local user, status and roles\", () => pm.expect(Boolean(identityPayload.username === pm.variables.get(\"ft_assistantUsername\") && identityPayload.authProvider === 'LOCAL' && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 1 && [\"ASSISTANT\"].every(role => identityPayload.roles.includes(role))))).to.equal(true));",
+                  "pm.test(\"Location points to the created user\", () => pm.expect(Boolean((pm.response.headers.get('Location') || '').endsWith(\"/api/v1/users/\" + identityPayload.id))).to.equal(true));",
+                  "if (pm.response.code === 201) { pm.variables.set(\"ft_assistantId\", identityPayload.id); }"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Create a synthetic nurse",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Functional\",\n  \"lastName\": \"NURSE\",\n  \"username\": \"{{ft_nurseUsername}}\",\n  \"email\": \"{{ft_nurseUsername}}@example.test\",\n  \"password\": \"{{ft_syntheticPassword}}\",\n  \"roles\": [\n    \"NURSE\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Expected local user, status and roles\", () => pm.expect(Boolean(identityPayload.username === pm.variables.get(\"ft_nurseUsername\") && identityPayload.authProvider === 'LOCAL' && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 1 && [\"NURSE\"].every(role => identityPayload.roles.includes(role))))).to.equal(true));",
+                  "pm.test(\"Location points to the created user\", () => pm.expect(Boolean((pm.response.headers.get('Location') || '').endsWith(\"/api/v1/users/\" + identityPayload.id))).to.equal(true));",
+                  "if (pm.response.code === 201) { pm.variables.set(\"ft_nurseId\", identityPayload.id); }"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Retrieve the doctor by ID",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/{{ft_doctorId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users",
+                "{{ft_doctorId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Expected local user, status and roles\", () => pm.expect(Boolean(identityPayload.username === pm.variables.get(\"ft_doctorUsername\") && identityPayload.authProvider === 'LOCAL' && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 1 && [\"DOCTOR\"].every(role => identityPayload.roles.includes(role))))).to.equal(true));",
+                  "pm.test(\"The ID matches the provisioned doctor\", () => pm.expect(Boolean(identityPayload.id === pm.variables.get(\"ft_doctorId\"))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Search users with the doctor filter",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users?role=DOCTOR&status=ACTIVE&size=10&search={{ft_doctorUsername}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "role",
+                  "value": "DOCTOR"
+                },
+                {
+                  "key": "status",
+                  "value": "ACTIVE"
+                },
+                {
+                  "key": "size",
+                  "value": "10"
+                },
+                {
+                  "key": "search",
+                  "value": "{{ft_doctorUsername}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"userPage response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"userPage\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Filtered page contains just the synthetic doctor\", () => pm.expect(Boolean(identityPayload.totalElements === 1 && identityPayload.content.length === 1 && identityPayload.content[0].id === pm.variables.get(\"ft_doctorId\"))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Update the synthetic doctor profile",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Functional\",\n  \"lastName\": \"Updated\",\n  \"username\": \"{{ft_doctorUsername}}\",\n  \"email\": \"{{ft_doctorUsername}}@example.test\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/{{ft_doctorId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users",
+                "{{ft_doctorId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Expected local user, status and roles\", () => pm.expect(Boolean(identityPayload.username === pm.variables.get(\"ft_doctorUsername\") && identityPayload.authProvider === 'LOCAL' && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 1 && [\"DOCTOR\"].every(role => identityPayload.roles.includes(role))))).to.equal(true));",
+                  "pm.test(\"Updated profile retains the account ID\", () => pm.expect(Boolean(identityPayload.lastName === 'Updated' && identityPayload.id === pm.variables.get(\"ft_doctorId\"))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Assign the doctor an additional nursing role",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roles\": [\n    \"DOCTOR\",\n    \"NURSE\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/{{ft_doctorId}}/roles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users",
+                "{{ft_doctorId}}",
+                "roles"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Expected local user, status and roles\", () => pm.expect(Boolean(identityPayload.username === pm.variables.get(\"ft_doctorUsername\") && identityPayload.authProvider === 'LOCAL' && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 2 && [\"DOCTOR\",\"NURSE\"].every(role => identityPayload.roles.includes(role))))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List the application roles",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/roles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "roles"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"roles response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"roles\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "const assistant = identityPayload.find(role => role.name === 'ASSISTANT');",
+                  "pm.test(\"Seeded roles and assistant verification permissions are present\", () => pm.expect(Boolean(['ADMIN','ASSISTANT','DOCTOR','NURSE'].every(name => identityPayload.some(role => role.name === name)) && assistant && ['DOCTOR_LIST','DOCTOR_VERIFY','PATIENT_ASSIGN'].every(code => assistant.permissions.includes(code)))).to.equal(true));",
+                  "if (assistant) { pm.variables.set(\"ft_assistantRoleId\", assistant.id); }"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Retrieve the assistant role by ID",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/roles/{{ft_assistantRoleId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "roles",
+                "{{ft_assistantRoleId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"role response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"role\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Assistant grants both verification authorities\", () => pm.expect(Boolean(identityPayload.name === 'ASSISTANT' && identityPayload.permissions.includes('DOCTOR_VERIFY') && identityPayload.permissions.includes('PATIENT_ASSIGN'))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List the application permissions",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/permissions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "permissions"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"permissions response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"permissions\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"User and verification permissions are present\", () => pm.expect(Boolean(['USER_CREATE','ROLE_ASSIGN','DOCTOR_VERIFY','PATIENT_ASSIGN'].every(code => identityPayload.some(permission => permission.code === code)))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Sign in as the synthetic assistant",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_assistantUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_assistantAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_assistantRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_assistantExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List active doctors as an assistant",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_assistantAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/doctors?size=100",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users",
+                "doctors"
+              ],
+              "query": [
+                {
+                  "key": "size",
+                  "value": "100"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"doctorPage response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"doctorPage\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"The active doctors page includes the synthetic doctor\", () => pm.expect(Boolean(identityPayload.content.some(doctor => doctor.id === pm.variables.get(\"ft_doctorId\")))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Deny user listing to the assistant",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_assistantAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Access denied.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify the doctor with both permissions",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_assistantAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/internal/v1/users/{{ft_doctorId}}/verification",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "internal",
+                "v1",
+                "users",
+                "{{ft_doctorId}}",
+                "verification"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"verification response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"verification\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Doctor verification returns the expected ID, status and role\", () => pm.expect(Boolean(identityPayload.id === pm.variables.get(\"ft_doctorId\") && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 1 && [\"DOCTOR\"].every(role => identityPayload.roles.includes(role))) && !('email' in identityPayload))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Deny internal verification to an administrator without patient assignment",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/internal/v1/users/{{ft_doctorId}}/verification",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "internal",
+                "v1",
+                "users",
+                "{{ft_doctorId}}",
+                "verification"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Access denied.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Deactivate the synthetic doctor",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"INACTIVE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/{{ft_doctorId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users",
+                "{{ft_doctorId}}",
+                "status"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Expected local user, status and roles\", () => pm.expect(Boolean(identityPayload.username === pm.variables.get(\"ft_doctorUsername\") && identityPayload.authProvider === 'LOCAL' && identityPayload.status === \"INACTIVE\" && (identityPayload.roles.length === 2 && [\"DOCTOR\",\"NURSE\"].every(role => identityPayload.roles.includes(role))))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject sign-in for the inactive synthetic doctor",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_doctorUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Verify inactive status for the doctor record",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_assistantAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/internal/v1/users/{{ft_doctorId}}/verification",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "internal",
+                "v1",
+                "users",
+                "{{ft_doctorId}}",
+                "verification"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"verification response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"verification\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Doctor verification returns the expected ID, status and role\", () => pm.expect(Boolean(identityPayload.id === pm.variables.get(\"ft_doctorId\") && identityPayload.status === \"INACTIVE\" && (identityPayload.roles.length === 1 && [\"DOCTOR\"].every(role => identityPayload.roles.includes(role))) && !('email' in identityPayload))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.environment.get(\"runMode\") !== \"Local\") pm.execution.skipRequest();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Session lifecycle",
+      "item": [
+        {
+          "name": "Open a session for refresh rotation",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_nurseUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_rotationAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_rotationRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_rotationExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Rotate the refresh token",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ft_rotationRefresh}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "pm.test(\"Both credentials rotate and the original session deadline remains\", () => pm.expect(Boolean(identityPayload.refreshToken !== pm.variables.get(\"ft_rotationRefresh\") && identityPayload.accessToken !== pm.variables.get(\"ft_rotationAccess\") && identityPayload.sessionExpiresAt === pm.variables.get(\"ft_rotationExpiry\"))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_rotationNextAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_rotationNextRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_rotationNextExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject reuse of the consumed refresh token",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ft_rotationRefresh}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject the replacement token after reuse revokes the session",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ft_rotationNextRefresh}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Open a new session for single logout",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_nurseUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_logoutAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_logoutRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_logoutExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Log out of the current session",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_logoutAccess}}"
+              },
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "logout"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 204\", () => pm.response.to.have.status(204));",
+                  "pm.test(\"Empty response body\", () => pm.expect(Boolean(pm.response.text() === '')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject the logged-out session refresh token",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ft_logoutRefresh}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Open the first session for logout-all",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_nurseUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_logoutAllFirstAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_logoutAllFirstRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_logoutAllFirstExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Open the second session for logout-all",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_nurseUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_logoutAllSecondAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_logoutAllSecondRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_logoutAllSecondExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Log out from all sessions of the synthetic nurse",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_logoutAllFirstAccess}}"
+              },
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/logout-all",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "logout-all"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 204\", () => pm.response.to.have.status(204));",
+                  "pm.test(\"Empty response body\", () => pm.expect(Boolean(pm.response.text() === '')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject the first session after logout-all",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ft_logoutAllFirstRefresh}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject the second session after logout-all",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ft_logoutAllSecondRefresh}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Open a session before changing the local password",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_nurseUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_beforePasswordAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_beforePasswordRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_beforePasswordExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Change the synthetic nurse password",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_beforePasswordAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"{{ft_syntheticPassword}}\",\n  \"newPassword\": \"{{ft_replacementPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/me/password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users",
+                "me",
+                "password"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 204\", () => pm.response.to.have.status(204));",
+                  "pm.test(\"Empty response body\", () => pm.expect(Boolean(pm.response.text() === '')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject the session revoked by a password change",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ft_beforePasswordRefresh}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject the old synthetic password",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_nurseUsername}}\",\n  \"password\": \"{{ft_syntheticPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Sign in with the replacement password",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{ft_nurseUsername}}\",\n  \"password\": \"{{ft_replacementPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_afterPasswordAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_afterPasswordRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_afterPasswordExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Close the synthetic nurse session",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_afterPasswordAccess}}"
+              },
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "logout"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 204\", () => pm.response.to.have.status(204));",
+                  "pm.test(\"Empty response body\", () => pm.expect(Boolean(pm.response.text() === '')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.environment.get(\"runMode\") !== \"Local\") pm.execution.skipRequest();"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Active Directory authentication",
+      "item": [
+        {
+          "name": "Provision the directory user or accept an existing link",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Functional\",\n  \"lastName\": \"Directory Doctor\",\n  \"email\": \"{{adAppUsername}}@example.test\",\n  \"username\": \"{{adAppUsername}}\",\n  \"directoryAccount\": \"{{adDirectoryAccount}}\",\n  \"roles\": [\n    \"DOCTOR\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/active-directory",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users",
+                "active-directory"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 201 or 409\", () => pm.expect([201,409]).to.include(pm.response.code));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"New links return the directory doctor and its Location\", () => {",
+                  "    if (pm.response.code !== 201) return;",
+                  "    pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]);",
+                  "    pm.expect(Boolean(identityPayload.username === pm.environment.get(\"adAppUsername\") && identityPayload.authProvider === \"ACTIVE_DIRECTORY\" && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 1 && [\"DOCTOR\"].every(role => identityPayload.roles.includes(role))) && (pm.response.headers.get(\"Location\") || \"\").endsWith(\"/api/v1/users/\" + identityPayload.id))).to.equal(true);",
+                  "});",
+                  "if (pm.response.code === 201) { pm.variables.set(\"ft_newAdId\", identityPayload.id); }"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Resolve the exact active directory doctor profile",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users?size=100&search={{adAppUsername}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "size",
+                  "value": "100"
+                },
+                {
+                  "key": "search",
+                  "value": "{{adAppUsername}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"userPage response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"userPage\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "const matching = identityPayload.content.filter(user => user.username === pm.environment.get(\"adAppUsername\"));",
+                  "const user = matching[0];",
+                  "pm.test(\"The exact application account is an active directory doctor\", () => pm.expect(Boolean(matching.length === 1 && user.authProvider === \"ACTIVE_DIRECTORY\" && user.status === \"ACTIVE\" && user.roles.length === 1 && user.roles.includes(\"DOCTOR\"))).to.equal(true));",
+                  "pm.test(\"A newly created profile keeps the same ID\", () => pm.expect(Boolean(!pm.variables.get(\"ft_newAdId\") || (user && user.id === pm.variables.get(\"ft_newAdId\")))).to.equal(true));",
+                  "if (user) { pm.variables.set(\"ft_adId\", user.id); }"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject a duplicate directory link under a fresh username",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"firstName\": \"Functional\",\n  \"lastName\": \"Directory Duplicate\",\n  \"email\": \"{{ft_duplicateUsername}}@example.test\",\n  \"username\": \"{{ft_duplicateUsername}}\",\n  \"directoryAccount\": \"{{adDirectoryAccount}}\",\n  \"roles\": [\n    \"DOCTOR\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/active-directory",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users",
+                "active-directory"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 409\", () => pm.response.to.have.status(409));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Directory account is already linked.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Sign in as the linked directory doctor",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{adAppUsername}}\",\n  \"password\": {{ft_adPasswordJson}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_adAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_adRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_adExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Read the authenticated directory doctor profile",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Authenticated profile has the resolved ID, directory provider and doctor role\", () => pm.expect(Boolean(identityPayload.id === pm.variables.get(\"ft_adId\") && identityPayload.username === pm.environment.get(\"adAppUsername\") && identityPayload.authProvider === \"ACTIVE_DIRECTORY\" && identityPayload.status === \"ACTIVE\" && (identityPayload.roles.length === 1 && [\"DOCTOR\"].every(role => identityPayload.roles.includes(role))))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Deny directory doctor access to the user catalog",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "users"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Access denied.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Rotate the directory session refresh token",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{ft_adRefresh}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"tokens response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"tokens\"]); });",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"JWT and opaque refresh token are present\", () => pm.expect(Boolean(/^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(identityPayload.accessToken) && /^[A-Za-z0-9_-]{43}$/.test(identityPayload.refreshToken))).to.equal(true));",
+                  "pm.test(\"Access lifetime is bounded by session expiry\", () => pm.expect(Boolean(Number.isFinite(Date.parse(identityPayload.accessExpiresAt)) && Date.parse(identityPayload.accessExpiresAt) <= Date.parse(identityPayload.sessionExpiresAt))).to.equal(true));",
+                  "pm.test(\"Both credentials rotate and the original session deadline remains\", () => pm.expect(Boolean(identityPayload.refreshToken !== pm.variables.get(\"ft_adRefresh\") && identityPayload.accessToken !== pm.variables.get(\"ft_adAccess\") && identityPayload.sessionExpiresAt === pm.variables.get(\"ft_adExpiry\"))).to.equal(true));",
+                  "if (pm.response.code === 200) {",
+                  "    pm.variables.set(\"ft_adAccess\", identityPayload.accessToken);",
+                  "    pm.variables.set(\"ft_adRefresh\", identityPayload.refreshToken);",
+                  "    pm.variables.set(\"ft_adExpiry\", identityPayload.sessionExpiresAt);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Reject one invalid directory password",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{adAppUsername}}\",\n  \"password\": \"{{ft_invalidDirectoryPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Close the directory test session",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adAccess}}"
+              },
+              {
+                "key": "X-Identity-Client",
+                "value": "{{identityClient}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "logout"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 204\", () => pm.response.to.have.status(204));",
+                  "pm.test(\"Empty response body\", () => pm.expect(Boolean(pm.response.text() === '')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.environment.get(\"runMode\") !== \"LiveAD\") pm.execution.skipRequest();",
+              "if (pm.info.requestName === \"Reject one invalid directory password\") {",
+              "    if (!pm.variables.get(\"ft_adRefresh\") || pm.variables.get(\"ft_adWrongAttempted\")) {",
+              "        pm.execution.skipRequest();",
+              "    }",
+              "    pm.variables.set(\"ft_adWrongAttempted\", true);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Observability",
+      "item": [
+        {
+          "name": "Reject anonymous access to metrics",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/prometheus",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "prometheus"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Scrape the authorized Prometheus metrics",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{ft_adminAccess}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/actuator/prometheus",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "actuator",
+                "prometheus"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "const metrics = pm.response.text();",
+                  "pm.test(\"Identity rejection and audit counters are exposed\", () => pm.expect(Boolean(metrics.includes('identity_security_rejections_total') && metrics.includes('identity_security_audit_suppressed_total'))).to.equal(true));",
+                  "pm.test(\"Live runs expose successful directory operation counts and durations\", () => pm.expect(Boolean(pm.environment.get(\"runMode\") !== \"LiveAD\" || [\"login\", \"provision\", \"refresh\"].every(operation => [\"count\",\"sum\"].every(series => metrics.split(\"\\n\").some(line => line.startsWith(\"identity_directory_operation_seconds_\" + series + \"{\") && line.includes('operation=\"' + operation + '\"') && line.includes('outcome=\"success\"')))))).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Replace an invalid correlation ID with a UUID",
+          "protocolProfileBehavior": {
+            "disableCookies": true,
+            "followRedirects": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Correlation-ID",
+                "value": "invalid-functional-correlation-id"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "me"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));",
+                  "const identityPayload = pm.response.json();",
+                  "pm.test(\"Safe problem detail\", () => pm.expect(Boolean(identityPayload.detail === \"Authentication failed.\")).to.equal(true));",
+                  "pm.test(\"Malformed correlation ID is replaced\", () => pm.expect(Boolean(pm.response.headers.get('X-Correlation-ID') !== 'invalid-functional-correlation-id')).to.equal(true));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    }
+  ]
+}

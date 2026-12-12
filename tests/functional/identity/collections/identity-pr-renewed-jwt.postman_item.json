@@ -1,0 +1,43 @@
+{
+  "name": "Read the synthetic nurse profile with the renewed JWT",
+  "protocolProfileBehavior": {
+    "disableCookies": true,
+    "followRedirects": false
+  },
+  "request": {
+    "method": "GET",
+    "header": [
+      {
+        "key": "Authorization",
+        "value": "Bearer {{ft_rotationNextAccess}}"
+      }
+    ],
+    "url": {
+      "raw": "{{baseUrl}}/api/v1/auth/me",
+      "host": [
+        "{{baseUrl}}"
+      ],
+      "path": [
+        "api",
+        "v1",
+        "auth",
+        "me"
+      ]
+    }
+  },
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+          "pm.test(\"user response schema\", () => { pm.response.to.have.jsonSchema(JSON.parse(pm.variables.get('ft_schemas'))[\"user\"]); });",
+          "const identityPayload = pm.response.json();",
+          "pm.test(\"Renewed JWT resolves the synthetic nurse\", () => pm.expect(identityPayload.username).to.equal(pm.variables.get('ft_nurseUsername')));"
+        ]
+      }
+    }
+  ],
+  "response": []
+}

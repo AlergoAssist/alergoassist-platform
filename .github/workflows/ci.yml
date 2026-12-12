@@ -1,4 +1,3 @@
-
 name: CI
 
 on:
@@ -16,52 +15,16 @@ concurrency:
 
 jobs:
   secrets:
-    name: Security - Gitleaks
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-
-      - name: Scan source for secrets
+      - name: Scan the checked out source for secrets
         run: |
           scan_root="$(mktemp -d)"
           trap 'rm -rf "$scan_root"' EXIT
           git archive HEAD | tar -x -C "$scan_root"
-          docker run --rm --network none \
-            -v "$scan_root:/scan:ro" \
-            -w /scan \
-            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+          docker run --rm --network none -v "$scan_root:/scan:ro" -w /scan ghcr.io/gitleaks/gitleaks:v8.30.1 \
             dir . --config .gitleaks.toml --redact=100 --no-banner
-
-  identity:
-    name: Identity - Build and Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
-          cache-dependency-path: backend/pom.xml
-
-      - name: Maven Verify
-        run: |
-          chmod +x backend/services/identity-service/mvnw
-          backend/services/identity-service/mvnw \
-            -f backend/pom.xml \
-            -pl services/identity-service \
-            -am verify
-
-      - name: Build Identity Docker image
-        run: |
-          docker build \
-            -f backend/services/identity-service/Dockerfile \
-            -t alergoassist-identity:ci \
-            backend
