@@ -1,0 +1,94 @@
+variable "name" {
+  type = string
+}
+
+variable "account_id" {
+  type = string
+}
+
+variable "cidr" {
+  type = string
+}
+
+variable "deployment" {
+  description = "Optional database, peering, workload, scaling and ingress settings."
+  type = object({
+    az_ids          = optional(list(string), ["use1-az1", "use1-az2"])
+    request_peering = optional(bool, false)
+    route_peering   = optional(bool, false)
+    bastion_ip      = optional(string)
+    ad = optional(object({
+      hostname         = string
+      ip               = string
+      base_dn          = string
+      user_search_base = optional(string, "")
+    }))
+    databases          = optional(bool, false)
+    database_isolation = optional(string)
+    database_class     = optional(string, "db.t4g.micro")
+    database_multi_az  = optional(bool, false)
+    runtime            = optional(string, "none")
+    start_fargate      = optional(bool, false)
+    fargate_scaling = optional(object({
+      min_capacity  = optional(number)
+      max_capacity  = optional(number)
+      cpu_target    = optional(number, 60)
+      memory_target = optional(number, 70)
+    }), {})
+    load_balancer = optional(object({
+      certificate_arn = optional(string)
+      tls_server_name = optional(string)
+      qa_pages = optional(object({
+        discovery_certificate_arns = map(string)
+        use_alb_discovery          = optional(bool, false)
+        enable_execute_api         = optional(bool, false)
+      }))
+    }))
+    http_api = optional(object({
+      throttling_rate_limit  = optional(number, 25)
+      throttling_burst_limit = optional(number, 50)
+      nlb_tls_server_names   = optional(map(string), {})
+    }))
+    custom_domain = optional(object({
+      domain_name        = string
+      certificate_arn    = string
+      truststore_uri     = string
+      truststore_version = string
+    }))
+    cors_allowed_origins        = optional(list(string), [])
+    prepare_http_api_endpoint   = optional(bool, false)
+    private_endpoints           = optional(bool, false)
+    flow_log_role_arn           = optional(string)
+    log_kms_key_arn             = optional(string)
+    secret_kms_key_arn          = optional(string)
+    dns_suffix                  = optional(string)
+    patient_identity_private_ca = optional(bool, false)
+    private_nlb_discovery       = optional(bool, false)
+    private_nlb_state           = optional(string, "attached")
+    endpoint_az_count           = optional(number, 1)
+    images = optional(map(object({
+      repository = string
+      digest     = string
+    })), {})
+    execution_role_arns         = optional(map(string), {})
+    allow_shared_execution_role = optional(bool, false)
+    ec2 = optional(object({
+      ami_id            = string
+      instance_type     = optional(string, "t3.small")
+      instance_profiles = map(string)
+    }))
+  })
+  default = {}
+}
+
+variable "qa_pages_origin_secret" {
+  description = "QA Pages origin header value. Pass through a protected environment variable."
+  type        = string
+  sensitive   = true
+  default     = null
+
+  validation {
+    condition     = var.qa_pages_origin_secret == null || can(regex("^[0-9a-f]{64}$", var.qa_pages_origin_secret))
+    error_message = "Use a 32-byte random QA origin secret encoded as lowercase hexadecimal."
+  }
+}

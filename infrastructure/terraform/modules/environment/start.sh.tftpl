@@ -1,0 +1,63 @@
+umask 077
+runtime_dir=$(mktemp -d /tmp/alergoassist.XXXXXX)
+mkdir "$runtime_dir/config"
+%{ if ec2 ~}
+
+for name in ${join(" ", fields)}; do
+  value=$(cat "/run/alergoassist-injected/$name")
+  export "$name=$value"
+done
+unset value
+%{ endif ~}
+
+printf '%s\n' "$${JWT_PUBLIC_PEM:?}" > "$runtime_dir/jwt-public.pem"
+printf '%s\n' "$${RDS_CA_PEM:?}" > "$runtime_dir/rds-ca.pem"
+printf '%s' "$${SERVER_KEYSTORE_B64:?}" | base64 -d > "$runtime_dir/server.p12"
+printf '%s' "$${SPRING_DATASOURCE_PASSWORD:?}" > "$runtime_dir/config/spring.datasource.password"
+%{ if gateway_tls ~}
+# Keep the private certificate as the default and use a separate chain for API Gateway SNI.
+printf '%s' "$${GATEWAY_KEYSTORE_B64:?}" | base64 -d > "$runtime_dir/gateway.p12"
+printf '%s' "$${GATEWAY_KEYSTORE_PASSWORD:?}" > "$runtime_dir/config/spring.ssl.bundle.jks.gateway.keystore.password"
+printf '%s' "$${SERVER_SSL_KEY_STORE_PASSWORD:?}" > "$runtime_dir/config/spring.ssl.bundle.jks.private.keystore.password"
+printf '%s' "file:$runtime_dir/server.p12" > "$runtime_dir/config/spring.ssl.bundle.jks.private.keystore.location"
+printf '%s' "file:$runtime_dir/gateway.p12" > "$runtime_dir/config/spring.ssl.bundle.jks.gateway.keystore.location"
+printf '%s' PKCS12 > "$runtime_dir/config/spring.ssl.bundle.jks.private.keystore.type"
+printf '%s' PKCS12 > "$runtime_dir/config/spring.ssl.bundle.jks.gateway.keystore.type"
+printf '%s' private > "$runtime_dir/config/server.ssl.bundle"
+printf '%s' gateway > "$runtime_dir/config/server.ssl.server-name-bundles[0].bundle"
+printf '%s' "$${GATEWAY_TLS_SERVER_NAME:?}" > "$runtime_dir/config/server.ssl.server-name-bundles[0].server-name"
+unset GATEWAY_KEYSTORE_B64 GATEWAY_KEYSTORE_PASSWORD SERVER_SSL_KEY_STORE_TYPE
+%{ else ~}
+printf '%s' "$${SERVER_SSL_KEY_STORE_PASSWORD:?}" > "$runtime_dir/config/server.ssl.key-store-password"
+%{ endif ~}
+
+export SPRING_CONFIG_IMPORT="configtree:$runtime_dir/config/"
+%{ if !gateway_tls ~}
+export SERVER_SSL_KEY_STORE="file:$runtime_dir/server.p12"
+%{ endif ~}
+export SPRING_DATASOURCE_URL="$${DB_JDBC_URL:?}&sslrootcert=$runtime_dir/rds-ca.pem"
+unset JWT_PUBLIC_PEM RDS_CA_PEM SERVER_KEYSTORE_B64 DB_JDBC_URL
+unset SPRING_DATASOURCE_PASSWORD SERVER_SSL_KEY_STORE_PASSWORD
+%{ if identity ~}
+printf '%s\n' "$${JWT_PRIVATE_PEM:?}" > "$runtime_dir/jwt-private.pem"
+export IDENTITY_JWT_PRIVATE_KEY_PATH="$runtime_dir/jwt-private.pem"
+export IDENTITY_JWT_PUBLIC_KEY_PATH="$runtime_dir/jwt-public.pem"
+unset JWT_PRIVATE_PEM
+%{ else ~}
+export PATIENT_JWT_PUBLIC_KEY_PATH="$runtime_dir/jwt-public.pem"
+%{ endif ~}
+%{ if ad ~}
+printf '%s' "$${AD_TRUSTSTORE_B64:?}" | base64 -d > "$runtime_dir/ad-trust.p12"
+printf '%s' "$${AD_BIND_PASSWORD:?}" > "$runtime_dir/ad-password"
+printf '%s' "$${IDENTITY_AD_TRUST_STORE_PASSWORD:?}" > "$runtime_dir/config/identity.active-directory.trust-store-password"
+export IDENTITY_AD_TRUST_STORE_PATH="$runtime_dir/ad-trust.p12"
+export IDENTITY_AD_SERVICE_PASSWORD_FILE="$runtime_dir/ad-password"
+unset AD_TRUSTSTORE_B64 AD_BIND_PASSWORD IDENTITY_AD_TRUST_STORE_PASSWORD
+%{ endif ~}
+%{ if patient_identity_private_ca ~}
+printf '%s' "$${PATIENT_TLS_TRUSTSTORE_B64:?}" | base64 -d > "$runtime_dir/identity-trust.p12"
+unset PATIENT_TLS_TRUSTSTORE_B64
+exec java "-Djavax.net.ssl.trustStore=$runtime_dir/identity-trust.p12" -Djavax.net.ssl.trustStoreType=PKCS12 -jar /app/service.jar
+%{ else ~}
+exec java -jar /app/service.jar
+%{ endif ~}

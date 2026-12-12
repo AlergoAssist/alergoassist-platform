@@ -1,0 +1,284 @@
+mock_provider "aws" {
+  mock_resource "aws_ecs_task_definition" {
+    defaults = { arn = "arn:aws:ecs:us-east-1:533267218013:task-definition/mock:1" }
+  }
+
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = { arn = "arn:aws:logs:us-east-1:533267218013:log-group:/alergoassist/qa/mock" }
+  }
+
+  mock_resource "aws_lb" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:loadbalancer/net/mock/0000000000000000" }
+  }
+
+  mock_resource "aws_lb_listener" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:listener/app/mock/1111111111111111/2222222222222222" }
+  }
+
+  mock_resource "aws_lb_target_group" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:targetgroup/mock-nlb/0000000000000000" }
+  }
+
+  mock_resource "aws_db_instance" {
+    defaults = {
+      master_user_secret = [{
+        secret_arn    = "arn:aws:secretsmanager:us-east-1:533267218013:secret:mock-rds-admin"
+        secret_status = "active"
+      }]
+    }
+  }
+}
+
+override_resource {
+  target = aws_lb_target_group.app["identity"]
+  values = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:targetgroup/mock-identity/1111111111111111" }
+}
+
+override_resource {
+  target = aws_lb_target_group.app["patient"]
+  values = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:targetgroup/mock-patient/2222222222222222" }
+}
+
+variables {
+  name       = "qa"
+  account_id = "533267218013"
+  cidr       = "10.10.0.0/16"
+  deployment = {
+    request_peering             = true
+    route_peering               = true
+    bastion_ip                  = "172.31.0.10"
+    databases                   = true
+    runtime                     = "fargate"
+    start_fargate               = true
+    private_endpoints           = true
+    dns_suffix                  = "alergoassist.internal"
+    patient_identity_private_ca = true
+    prepare_http_api_endpoint   = true
+    private_nlb_discovery       = true
+    execution_role_arns = {
+      identity = "arn:aws:iam::533267218013:role/MockIdentityExecutionRole"
+      patient  = "arn:aws:iam::533267218013:role/MockPatientExecutionRole"
+    }
+  }
+}
+
+run "detach_private_discovery_at_zero" {
+  command = plan
+
+  variables {
+    deployment = merge(var.deployment, {
+      start_fargate     = false
+      private_endpoints = false
+      private_nlb_state = "detached"
+    })
+  }
+
+  assert {
+    condition = (
+      alltrue([for service in aws_ecs_service.app : length(service.load_balancer) == 0]) &&
+      length(aws_route53_record.discovery) == 0 &&
+      length(aws_route53_zone.discovery) == 1 &&
+      length(aws_lb.discovery) == 1 &&
+      length(aws_lb_listener.discovery) == 2 &&
+      length(aws_lb_target_group.discovery) == 2 &&
+      length(aws_vpc_endpoint.interface) == 0
+    )
+    error_message = "Detach the service targets and aliases before removing the NLB."
+  }
+}
+
+run "remove_idle_nlb_and_retain_state" {
+  command = apply
+
+  variables {
+    deployment = merge(var.deployment, {
+      start_fargate     = false
+      private_endpoints = false
+      private_nlb_state = "removed"
+    })
+  }
+
+  assert {
+    condition = (
+      length(aws_lb.discovery) == 0 &&
+      length(aws_route53_record.discovery) == 0 &&
+      length(aws_route53_zone.discovery) == 1 &&
+      length(aws_service_discovery_private_dns_namespace.app) == 0 &&
+      length(aws_ecs_service.app) == 2 &&
+      length(aws_ecs_task_definition.app) == 2 &&
+      alltrue([for target in aws_appautoscaling_target.app : target.min_capacity == 0 && target.max_capacity == 0]) &&
+      length(aws_vpc_endpoint.s3) == 1 &&
+      length(module.database[0].instance_ids) == 1 &&
+      aws_apigatewayv2_api.app[0].disable_execute_api_endpoint
+    )
+    error_message = "Paid resource removal must retain private workload state, the service zone, and the disabled API."
+  }
+}
+
+run "restore_dependencies_at_zero" {
+  command = plan
+
+  variables {
+    deployment = merge(var.deployment, { start_fargate = false })
+  }
+
+  assert {
+    condition = (
+      length(aws_lb.discovery) == 1 &&
+      length(aws_route53_record.discovery) == 2 &&
+      alltrue([for service in aws_ecs_service.app : length(service.load_balancer) == 1 &&
+      service.desired_count == 0 && !service.network_configuration[0].assign_public_ip]) &&
+      length(aws_vpc_endpoint.interface) == 4 &&
+      length(aws_service_discovery_private_dns_namespace.app) == 0
+    )
+    error_message = "The working private dependencies must be restorable in Terraform while tasks stay at zero."
+  }
+}
+
+run "reject_running_qa_with_removed_nlb" {
+  command = plan
+
+  variables {
+    deployment = merge(var.deployment, { private_nlb_state = "removed" })
+  }
+
+  expect_failures = [terraform_data.guardrails]
+}
+
+run "prepare_qa_pages_with_private_nlb_and_closed_endpoint" {
+  command = apply
+
+  variables {
+    qa_pages_origin_secret = format("%064x", 0)
+    deployment = merge(var.deployment, {
+      http_api             = {}
+      cors_allowed_origins = ["https://alergoassist-qa.pages.dev"]
+      start_fargate        = false
+      load_balancer = {
+        qa_pages = {
+          discovery_certificate_arns = {
+            identity = "arn:aws:acm:us-east-1:533267218013:certificate/11111111-1111-1111-1111-111111111111"
+            patient  = "arn:aws:acm:us-east-1:533267218013:certificate/22222222-2222-2222-2222-222222222222"
+          }
+        }
+      }
+    })
+  }
+
+  assert {
+    condition = (
+      aws_apigatewayv2_api.app[0].disable_execute_api_endpoint &&
+      aws_apigatewayv2_stage.app[0].name == "$default" &&
+      length(aws_apigatewayv2_integration.alb[0].tls_config) == 0 &&
+      aws_apigatewayv2_integration.alb[0].integration_uri == aws_lb_listener.qa_pages[0].arn &&
+      aws_apigatewayv2_integration.alb[0].request_parameters == tomap({ "overwrite:path" = "$request.path" }) &&
+      length(aws_apigatewayv2_integration.nlb) == 0 &&
+      length(aws_lb_listener.https) == 0 &&
+      aws_lb.app[0].internal &&
+      aws_lb.app[0].desync_mitigation_mode == "defensive" &&
+      one(aws_lb_listener.qa_pages[0].default_action).fixed_response[0].status_code == "403" &&
+      aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].from_port == 80 &&
+      aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].referenced_security_group_id == aws_security_group.vpc_link[0].id
+    )
+    error_message = "Prepare the closed QA endpoint and grant only its VPC link the HTTP listener port."
+  }
+
+  assert {
+    condition = (
+      length(aws_lb_listener_rule.api) == length(local.api_paths) &&
+      length(aws_apigatewayv2_route.app) == 24 &&
+      alltrue([for rule in aws_lb_listener_rule.api : (
+        rule.listener_arn == aws_lb_listener.qa_pages[0].arn &&
+        !contains(flatten([for condition in rule.condition : [for method in condition.http_request_method : tolist(method.values)]]), "OPTIONS") &&
+        flatten([for condition in rule.condition : [for header in condition.http_header : header.http_header_name]]) == ["X-Alergoassist-Origin"] &&
+        nonsensitive(contains(flatten([for condition in rule.condition : [for header in condition.http_header : tolist(header.values)]]), var.qa_pages_origin_secret))
+      )]) &&
+      alltrue([for route in aws_apigatewayv2_route.app : (
+        !startswith(route.route_key, "OPTIONS ") &&
+        !can(regex("(^|/)(internal|actuator|swagger|admin)(/|$)", route.route_key))
+      )]) &&
+      alltrue([for key, listener in aws_lb_listener.qa_discovery : (
+        listener.port == local.ports[key] && listener.protocol == "HTTPS" &&
+        one(listener.default_action).target_group_arn == aws_lb_target_group.app[key].arn &&
+        aws_vpc_security_group_ingress_rule.alb_from_bastion[key].from_port == local.ports[key]
+      )]) &&
+      aws_vpc_security_group_ingress_rule.alb_from_patient[0].from_port == local.ports.identity &&
+      alltrue([for record in aws_route53_record.discovery : record.alias[0].name == aws_lb.discovery[0].dns_name]) &&
+      alltrue([for service in aws_ecs_service.app : length(service.load_balancer) == 2])
+    )
+    error_message = "Require the origin header on every web route and keep NLB discovery while preparing the private HTTPS listeners."
+  }
+
+  assert {
+    condition = (
+      length(aws_appautoscaling_policy.app) == 4 &&
+      length(aws_appautoscaling_target.app) == 2 &&
+      alltrue([for target in aws_appautoscaling_target.app : (
+        target.min_capacity == 0 && target.max_capacity == 0 &&
+        one(target.suspended_state).dynamic_scaling_in_suspended &&
+        one(target.suspended_state).dynamic_scaling_out_suspended &&
+        one(target.suspended_state).scheduled_scaling_suspended
+      )])
+    )
+    error_message = "Keep both scaling policies per service while QA capacity and scaling remain suspended."
+  }
+}
+
+run "cut_over_qa_pages_and_keep_private_state" {
+  command = apply
+
+  variables {
+    qa_pages_origin_secret = format("%064x", 0)
+    deployment = merge(var.deployment, {
+      http_api             = {}
+      cors_allowed_origins = ["https://alergoassist-qa.pages.dev"]
+      private_nlb_state    = "removed"
+      load_balancer = {
+        qa_pages = {
+          discovery_certificate_arns = {
+            identity = "arn:aws:acm:us-east-1:533267218013:certificate/11111111-1111-1111-1111-111111111111"
+            patient  = "arn:aws:acm:us-east-1:533267218013:certificate/22222222-2222-2222-2222-222222222222"
+          }
+          use_alb_discovery  = true
+          enable_execute_api = true
+        }
+      }
+    })
+  }
+
+  assert {
+    condition = (
+      !aws_apigatewayv2_api.app[0].disable_execute_api_endpoint &&
+      length(aws_lb.discovery) == 0 &&
+      length(aws_route53_zone.discovery) == 1 &&
+      length(aws_route53_record.discovery) == 2 &&
+      alltrue([for record in aws_route53_record.discovery : record.alias[0].name == aws_lb.app[0].dns_name]) &&
+      alltrue([for key, service in aws_ecs_service.app : one(service.load_balancer).target_group_arn == aws_lb_target_group.app[key].arn]) &&
+      length(module.database[0].instance_ids) == 1 &&
+      length(aws_vpc_endpoint.s3) == 1
+    )
+    error_message = "After approval, open the QA endpoint and switch the existing private zone to the ALB without removing data resources."
+  }
+}
+
+run "reject_qa_pages_without_origin_secret" {
+  command = plan
+
+  variables {
+    deployment = merge(var.deployment, {
+      http_api             = {}
+      cors_allowed_origins = ["https://alergoassist-qa.pages.dev"]
+      load_balancer = {
+        qa_pages = {
+          discovery_certificate_arns = {
+            identity = "arn:aws:acm:us-east-1:533267218013:certificate/11111111-1111-1111-1111-111111111111"
+            patient  = "arn:aws:acm:us-east-1:533267218013:certificate/22222222-2222-2222-2222-222222222222"
+          }
+          enable_execute_api = true
+        }
+      }
+    })
+  }
+
+  expect_failures = [terraform_data.guardrails]
+}
