@@ -1,0 +1,231 @@
+name: Identity PR Evidence
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: identity-pr-evidence-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect Identity changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      relevant: ${{ steps.detect.outputs.relevant }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compare the PR head with its merge base
+        id: detect
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! merge_base=$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA"); then
+            echo "::error::Could not find the merge base for the pull request."
+            exit 1
+          fi
+
+          # An out-of-scope rename becomes a deletion and an addition so either path can match.
+          if git diff --quiet --no-renames "$merge_base" "$PR_HEAD_SHA" -- \
+            backend/pom.xml \
+            backend/services/identity-service/ \
+            tests/functional/identity/ \
+            scripts/testing/run-identity-pr-evidence.ps1 \
+            scripts/testing/run-identity-functional-tests.ps1 \
+            .github/performance/identity-pr-evidence.js \
+            .github/workflows/identity-pr-evidence.yml; then
+            echo "relevant=false" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ "$status" -ne 1 ]]; then
+              echo "::error::Could not compare Identity paths in the pull request."
+              exit "$status"
+            fi
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  identity:
+    name: Identity - Build and Tests
+    needs: changes
+    if: ${{ needs.changes.outputs.relevant == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      jar_ready: ${{ steps.identity_jar.outcome }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Maven Verify
+        id: maven
+        run: |
+          chmod +x backend/services/identity-service/mvnw
+          backend/services/identity-service/mvnw \
+            -f backend/pom.xml \
+            -pl services/identity-service \
+            -am verify
+
+      - name: Publish Identity JUnit reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: identity-junit
+          path: backend/services/identity-service/target/surefire-reports/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Share verified Identity JAR with the load job
+        id: identity_jar
+        if: ${{ !cancelled() && steps.maven.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: identity-ci-jar
+          path: backend/services/identity-service/target/identity-service-*.jar
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build Identity Docker image
+        if: ${{ !cancelled() && steps.maven.outcome == 'success' }}
+        run: |
+          docker build \
+            -f backend/services/identity-service/Dockerfile \
+            -t alergoassist-identity:ci \
+            backend
+
+      - name: Set up Node.js 24
+        id: node
+        if: ${{ !cancelled() && steps.maven.outcome == 'success' }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: tests/functional/identity/package-lock.json
+
+      - name: Install locked Newman dependencies
+        id: newman_install
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        working-directory: tests/functional/identity
+        run: npm ci --ignore-scripts
+
+      - name: Run Identity functional and E2E tests
+        if: ${{ !cancelled() && steps.newman_install.outcome == 'success' }}
+        shell: pwsh
+        run: ./scripts/testing/run-identity-pr-evidence.ps1
+
+      - name: Publish Identity Newman report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: identity-newman
+          path: test-results/identity-ci/**/identity-local-*.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  identity-load:
+    name: Identity - Load Tests
+    needs: identity
+    if: ${{ !cancelled() && needs.identity.outputs.jar_ready == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Set up k6
+        uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: '2.4.0'
+
+      - name: Download verified Identity JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: identity-ci-jar
+          path: backend/services/identity-service/target
+
+      - name: Run Identity load test on a separate fixture
+        shell: pwsh
+        run: ./scripts/testing/run-identity-pr-evidence.ps1 -Mode Load
+
+      - name: Publish Identity k6 summary
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: identity-k6
+          path: test-results/identity-load/**/k6-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  identity-evidence:
+    name: Identity Evidence
+    needs: [changes, identity, identity-load]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+
+    steps:
+      - name: Verify required Identity evidence
+        shell: bash
+        env:
+          DETECTION_RESULT: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          BUILD_RESULT: ${{ needs.identity.result }}
+          LOAD_RESULT: ${{ needs.identity-load.result }}
+        run: |
+          if [[ "$DETECTION_RESULT" != success ]]; then
+            echo "::error::Identity change detection did not succeed."
+            exit 1
+          fi
+
+          case "$RELEVANT" in
+            false)
+              echo "No Identity changes in this pull request."
+              ;;
+            true)
+              if [[ "$BUILD_RESULT" != success || "$LOAD_RESULT" != success ]]; then
+                echo "::error::Identity build and tests: $BUILD_RESULT. Identity load tests: $LOAD_RESULT."
+                exit 1
+              fi
+              echo "Identity build, tests, and load tests succeeded."
+              ;;
+            *)
+              echo "::error::Identity change detection did not produce a valid result."
+              exit 1
+              ;;
+          esac
