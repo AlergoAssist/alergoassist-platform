@@ -21,7 +21,7 @@ function taskDefinition(image) {
   ])
 }
 
-function runValidator(plan) {
+function runValidator(plan, services = ['identity']) {
   const directory = mkdtempSync(join(tmpdir(), 'qa-plan-test-'))
   const planPath = join(directory, 'plan.json')
   const imagesPath = join(directory, 'images.json')
@@ -29,7 +29,7 @@ function runValidator(plan) {
   try {
     writeFileSync(planPath, JSON.stringify(plan))
     writeFileSync(imagesPath, JSON.stringify(imageMap))
-    writeFileSync(servicesPath, JSON.stringify(['identity']))
+    writeFileSync(servicesPath, JSON.stringify(services))
     return spawnSync(process.execPath, [script, planPath, imagesPath, servicesPath], { encoding: 'utf8' })
   } finally {
     rmSync(directory, { recursive: true, force: true })
@@ -70,6 +70,26 @@ test('accepts an image-only task definition and a known new service revision', (
   const summary = JSON.parse(result.stdout)
   assert.equal(summary.length, 2)
   assert.equal(summary[0].service, 'identity')
+})
+
+test('accepts a preflight with no selected services and no managed changes', () => {
+  const result = runValidator({ resource_changes: [] }, [])
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [])
+})
+
+test('rejects ECS or infrastructure changes in a preflight with no selected services', () => {
+  const infrastructurePlan = {
+    resource_changes: [
+      { address: 'aws_db_instance.patient', mode: 'managed', change: { actions: ['update'] } },
+    ],
+  }
+
+  for (const plan of [validPlan(), infrastructurePlan]) {
+    const result = runValidator(plan, [])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /requires a no-op Terraform plan/)
+  }
 })
 
 test('accepts an unknown service revision when Terraform marks task_definition after_unknown', () => {
