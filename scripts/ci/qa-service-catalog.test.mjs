@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { detectComponents, validateCatalog } from './qa-service-catalog.mjs'
+import { detectComponents, validateCatalog, validationMatrix } from './qa-service-catalog.mjs'
 
 const catalog = validateCatalog(JSON.parse(readFileSync('.github/qa-services.json', 'utf8')))
 const catalogPath = fileURLToPath(new URL('../../.github/qa-services.json', import.meta.url))
@@ -19,6 +19,16 @@ test('service source changes deploy only the affected backend service', () => {
 
 test('shared Maven configuration rebuilds every backend service', () => {
   assert.deepEqual(detectComponents(['backend/pom.xml'], catalog).services, ['identity', 'patient'])
+})
+
+test('Appointment runs in CI while its changes do not select an undeployed QA service', () => {
+  assert.deepEqual(validationMatrix(catalog).find((service) => service.service === 'appointment'), {
+    service: 'appointment', module: 'appointment-service',
+    dockerfile: 'backend/services/appointment-service/Dockerfile',
+    functionalSuite: 'none', functionalPrerequisites: [],
+  })
+  assert.deepEqual(detectComponents(['backend/services/appointment-service/src/main/App.java'], catalog).services, [])
+  assert.deepEqual(catalog.services.map((service) => service.key), ['identity', 'patient'])
 })
 
 test('frontend and Terraform changes are detected independently', () => {

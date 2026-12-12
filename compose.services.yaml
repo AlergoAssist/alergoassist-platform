@@ -82,8 +82,107 @@ services:
       - patient-data
       - alergoassist-network
 
+  appointment-db:
+    ports: !reset []
+    networks: !override
+      - appointment-data
+
+  appointment-service:
+    profiles: [appointment]
+    build:
+      context: ./backend
+      dockerfile: services/appointment-service/Dockerfile
+    depends_on:
+      appointment-db:
+        condition: service_healthy
+      appointment-kafka:
+        condition: service_healthy
+      appointment-rabbitmq:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_DATASOURCE_URL: jdbc:postgresql://appointment-db:5432/${APPOINTMENT_DB_NAME:-appointment_db}
+      SPRING_DATASOURCE_USERNAME: ${APPOINTMENT_DB_USER:-appointment_user}
+      SPRING_DATASOURCE_PASSWORD: ${APPOINTMENT_DB_PASSWORD:-}
+      APPOINTMENT_JWT_PUBLIC_KEY_PATH: /run/alergoassist/jwt-public.pem
+      APPOINTMENT_JWT_ISSUER: ${IDENTITY_JWT_ISSUER:-urn:alergoassist:identity}
+      APPOINTMENT_JWT_AUDIENCE: ${IDENTITY_JWT_AUDIENCE:-alergoassist-api}
+      APPOINTMENT_SCHEDULE_ZONE: ${APPOINTMENT_SCHEDULE_ZONE:-America/Guayaquil}
+      APPOINTMENT_SWAGGER_ENABLED: ${APPOINTMENT_SWAGGER_ENABLED:-false}
+      APPOINTMENT_IDENTITY_BASE_URL: http://identity-service:8081
+      APPOINTMENT_PATIENT_BASE_URL: http://patient-service:8082
+      APPOINTMENT_ALLOW_LOCAL_HTTP: "true"
+      APPOINTMENT_MESSAGING_ENABLED: "true"
+      APPOINTMENT_KAFKA_BOOTSTRAP: appointment-kafka:9092
+      APPOINTMENT_RABBIT_URI: ${APPOINTMENT_RABBIT_URI:-}
+      APPOINTMENT_DECLARE_LOCAL_QUEUE: "true"
+    ports:
+      - "127.0.0.1:${APPOINTMENT_HTTP_PORT:-8083}:8083"
+    volumes:
+      - type: bind
+        source: ${COMPOSE_JWT_PUBLIC_KEY_FILE:-../alergoassist-secrets/jwt-public.pem}
+        target: /run/alergoassist/jwt-public.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - appointment-data
+      - alergoassist-network
+      - appointment-messaging
+
+  appointment-kafka:
+    image: apache/kafka:4.2.2
+    profiles: [appointment]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://appointment-kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@appointment-kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - appointment-kafka-data:/var/lib/kafka/data
+    networks: [appointment-messaging]
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 20s
+
+  appointment-rabbitmq:
+    image: rabbitmq:4.2.9
+    profiles: [appointment]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${APPOINTMENT_RABBIT_USER:-appointment}
+      RABBITMQ_DEFAULT_PASS: ${APPOINTMENT_RABBIT_PASSWORD:-}
+    volumes:
+      - appointment-rabbitmq-data:/var/lib/rabbitmq
+    networks: [appointment-messaging]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 15s
+
+volumes:
+  appointment-kafka-data:
+  appointment-rabbitmq-data:
+
 networks:
   identity-data:
     internal: true
   patient-data:
+    internal: true
+  appointment-data:
+    internal: true
+  appointment-messaging:
     internal: true

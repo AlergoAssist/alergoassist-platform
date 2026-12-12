@@ -64,7 +64,16 @@ jobs:
           cache-dependency-path: backend/**/pom.xml
       - name: Run JUnit and package service
         run: mvn -B -ntp -f backend/pom.xml -pl services/${{ matrix.module }} -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z clean verify
+      - name: Validate the Appointment runtime image
+        if: matrix.service == 'appointment'
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          mkdir -p backend/ci-artifact
+          cp backend/services/appointment-service/target/appointment-service-*.jar backend/ci-artifact/service.jar
+          docker build --target ci --tag alergoassist-appointment-ci --file "$DOCKERFILE" backend
       - uses: actions/setup-node@v7
+        if: matrix.functionalSuite != 'none'
         with:
           node-version: "24"
           cache: npm

@@ -23,6 +23,11 @@ export function validateCatalog(catalog) {
     throw new Error('QA service catalog contains invalid path metadata.')
   }
 
+  const validationServices = catalog.validationServices ?? []
+  if (!Array.isArray(validationServices)) {
+    throw new Error('CI-only services must be an array.')
+  }
+
   for (const service of catalog.services) {
     if (!/^[a-z][a-z0-9-]*$/.test(service.key) || keys.has(service.key)) {
       throw new Error(`Invalid or duplicate service key: ${service.key}`)
@@ -55,7 +60,29 @@ export function validateCatalog(catalog) {
     modules.add(service.module)
     repositories.add(service.repository)
   }
+  for (const service of validationServices) {
+    if (!/^[a-z][a-z0-9-]*$/.test(service.key) || keys.has(service.key)
+      || !/^[a-z][a-z0-9-]*$/.test(service.module) || modules.has(service.module)
+      || service.dockerfile !== `backend/services/${service.module}/Dockerfile`) {
+      throw new Error('Invalid or duplicate CI-only service.')
+    }
+    keys.add(service.key)
+    modules.add(service.module)
+  }
   return catalog
+}
+
+export function validationMatrix(catalog) {
+  validateCatalog(catalog)
+  return [...catalog.services, ...(catalog.validationServices ?? [])].map(
+    ({ key, module, dockerfile, functionalSuite = 'none', functionalPrerequisites = [] }) => ({
+      service: key,
+      module,
+      dockerfile,
+      functionalSuite,
+      functionalPrerequisites,
+    }),
+  )
 }
 
 export function detectComponents(changedPaths, catalog) {
@@ -85,12 +112,7 @@ export function detectComponents(changedPaths, catalog) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const catalog = validateCatalog(JSON.parse(readFileSync(catalogPath, 'utf8')))
   if (process.argv[3] === '--matrix') {
-    process.stdout.write(`${JSON.stringify(catalog.services.map(({ key, module, functionalSuite, functionalPrerequisites }) => ({
-      service: key,
-      module,
-      functionalSuite,
-      functionalPrerequisites,
-    })))}\n`)
+    process.stdout.write(`${JSON.stringify(validationMatrix(catalog))}\n`)
   } else if (process.argv[3] === '--detect') {
     const { execFileSync } = await import('node:child_process')
     const base = process.argv[4]

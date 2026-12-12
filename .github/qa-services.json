@@ -4,6 +4,13 @@
   "sharedBackendPaths": ["backend/pom.xml"],
   "frontendPaths": ["frontend"],
   "infrastructurePaths": ["infrastructure/terraform"],
+  "validationServices": [
+    {
+      "key": "appointment",
+      "module": "appointment-service",
+      "dockerfile": "backend/services/appointment-service/Dockerfile"
+    }
+  ],
   "services": [
     {
       "key": "identity",
