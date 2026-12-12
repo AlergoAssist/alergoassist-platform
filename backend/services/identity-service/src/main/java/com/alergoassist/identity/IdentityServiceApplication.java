@@ -7,6 +7,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class IdentityServiceApplication {
 
 	public static void main(String[] args) {
+		// QA delivery verification marker (no runtime behavior change).
 		SpringApplication.run(IdentityServiceApplication.class, args);
 	}
 
