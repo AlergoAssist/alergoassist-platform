@@ -33,8 +33,8 @@ function parseContainers(value, address) {
     const containers = JSON.parse(value)
     if (!Array.isArray(containers) || containers.length === 0) throw new Error('empty container list')
     return containers
-  } catch (error) {
-    throw new Error(`Cannot validate container definitions for ${address}: ${error.message}`)
+  } catch {
+    throw new Error(`Cannot validate container definitions for ${address}.`)
   }
 }
 
@@ -58,6 +58,17 @@ function containsTrue(mask) {
   if (Array.isArray(mask)) return mask.some(containsTrue)
   if (mask && typeof mask === 'object') return Object.values(mask).some(containsTrue)
   return false
+}
+
+function unknownAttributeNames(beforeMask, afterMask, ignoredAfter) {
+  const names = new Set()
+  for (const mask of [beforeMask, afterMask === true ? true : withoutKeys(afterMask, ignoredAfter)]) {
+    if (mask === true) names.add('<entire resource>')
+    for (const [name, value] of Object.entries(mask ?? {})) {
+      if (containsTrue(value)) names.add(name)
+    }
+  }
+  return [...names].sort()
 }
 
 function canonical(value) {
@@ -90,9 +101,10 @@ for (const change of actionable) {
     const before = change.change.before
     const after = change.change.after
     if (!before || !after) throw new Error(`Task definition must be updated in place for ${service}.`)
-    const ignored = new Set(['container_definitions', 'arn', 'arn_prefix', 'id', 'revision'])
-    if (containsTrue(change.change.before_unknown) || containsTrue(withoutKeys(change.change.after_unknown, ignored))) {
-      throw new Error(`Task definition contains unknown non-image settings for ${service}.`)
+    const ignored = new Set(['container_definitions', 'arn', 'arn_without_revision', 'id', 'revision'])
+    const unknown = unknownAttributeNames(change.change.before_unknown, change.change.after_unknown, ignored)
+    if (unknown.length > 0) {
+      throw new Error(`Task definition contains unknown non-image settings for ${service}: ${unknown.join(', ')}.`)
     }
     if (!equal(withoutKeys(before, ignored), withoutKeys(after, ignored))) {
       throw new Error(`Task definition settings changed beyond container images for ${service}.`)
@@ -122,8 +134,9 @@ for (const change of actionable) {
     }
     if (byService.get(service).service) throw new Error(`Duplicate ECS service change for ${service}.`)
     const ignored = new Set(['task_definition'])
-    if (containsTrue(change.change.before_unknown) || containsTrue(withoutKeys(change.change.after_unknown, ignored))) {
-      throw new Error(`ECS service contains unknown settings beyond its task definition for ${service}.`)
+    const unknown = unknownAttributeNames(change.change.before_unknown, change.change.after_unknown, ignored)
+    if (unknown.length > 0) {
+      throw new Error(`ECS service contains unknown settings beyond its task definition for ${service}: ${unknown.join(', ')}.`)
     }
     const previousTaskDefinition = change.change.before?.task_definition
     const nextTaskDefinition = change.change.after?.task_definition

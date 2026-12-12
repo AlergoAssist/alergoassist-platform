@@ -14,10 +14,10 @@ const imageMap = {
 const taskAddress = 'module.environment.aws_ecs_task_definition.app["identity"]'
 const serviceAddress = 'module.environment.aws_ecs_service.app["identity"]'
 
-function taskDefinition(image) {
+function taskDefinition(image, service) {
   return JSON.stringify([
     { name: 'prepare-scratch', image, essential: false, environment: [], secrets: [] },
-    { name: 'identity', image, essential: true, environment: [{ name: 'SERVER_ADDRESS', value: '0.0.0.0' }], secrets: [] },
+    { name: service, image, essential: true, environment: [{ name: 'SERVER_ADDRESS', value: '0.0.0.0' }], secrets: [] },
   ])
 }
 
@@ -36,40 +36,61 @@ function runValidator(plan, services = ['identity']) {
   }
 }
 
-function validPlan() {
-  const image = `${'763348635102'}.dkr.ecr.us-east-1.amazonaws.com/${imageMap.identity.repository}@${imageMap.identity.digest}`
+function validPlan(service = 'identity') {
+  const { repository, digest } = imageMap[service]
+  const image = `763348635102.dkr.ecr.us-east-1.amazonaws.com/${repository}@${digest}`
+  const family = `alergoassist-qa-${service}`
   return {
     resource_changes: [
       {
-        address: taskAddress,
+        address: taskAddress.replace('identity', service),
         type: 'aws_ecs_task_definition',
         mode: 'managed',
         change: {
           actions: ['delete', 'create'],
-          before: { family: 'alergoassist-qa-identity', revision: 1, container_definitions: taskDefinition('old') },
-          after: { family: 'alergoassist-qa-identity', revision: 2, container_definitions: taskDefinition(image) },
+          before: { family, revision: 1, container_definitions: taskDefinition('old', service) },
+          after: { family, revision: 2, container_definitions: taskDefinition(image, service) },
         },
       },
       {
-        address: serviceAddress,
+        address: serviceAddress.replace('identity', service),
         type: 'aws_ecs_service',
         mode: 'managed',
         change: {
           actions: ['update'],
-          before: { name: 'identity', desired_count: 1, task_definition: 'old' },
-          after: { name: 'identity', desired_count: 1, task_definition: 'new' },
+          before: { name: service, desired_count: 1, task_definition: 'old' },
+          after: { name: service, desired_count: 1, task_definition: 'new' },
         },
       },
     ],
   }
 }
 
-test('accepts an image-only task definition and a known new service revision', () => {
-  const result = runValidator(validPlan())
+for (const service of ['identity', 'patient']) {
+  test(`accepts an image-only task definition and a known new service revision for ${service}`, () => {
+    const result = runValidator(validPlan(service), [service])
+    assert.equal(result.status, 0, result.stderr)
+    const summary = JSON.parse(result.stdout)
+    assert.deepEqual(summary.map(({ service }) => service), [service, service])
+  })
+}
+
+test('accepts the computed metadata and empty tags_all mask from an AWS provider replacement plan', () => {
+  const plan = validPlan()
+  const { change } = plan.resource_changes[0]
+  const arnWithoutRevision = 'arn:aws:ecs:us-east-1:000000000000:task-definition/alergoassist-qa-identity'
+  Object.assign(change.before, {
+    arn: `${arnWithoutRevision}:1`,
+    arn_without_revision: arnWithoutRevision,
+    id: change.before.family,
+    tags_all: { Environment: 'qa' },
+  })
+  delete change.after.revision
+  change.after.tags_all = { Environment: 'qa' }
+  change.after_unknown = { arn: true, arn_without_revision: true, id: true, revision: true, tags_all: {} }
+
+  const result = runValidator(plan)
   assert.equal(result.status, 0, result.stderr)
-  const summary = JSON.parse(result.stdout)
-  assert.equal(summary.length, 2)
-  assert.equal(summary[0].service, 'identity')
 })
 
 test('accepts a preflight with no selected services and no managed changes', () => {
@@ -120,6 +141,30 @@ test('rejects a changed runtime environment in a task definition', () => {
   assert.match(result.stderr, /Container settings changed beyond image references/)
 })
 
+test('rejects a changed secret reference without printing it', () => {
+  const plan = validPlan('patient')
+  const { change } = plan.resource_changes[0]
+  const after = JSON.parse(change.after.container_definitions)
+  const secretReference = 'synthetic-secret-reference'
+  after[1].secrets = [{ name: 'TOKEN', valueFrom: secretReference }]
+  change.after.container_definitions = JSON.stringify(after)
+
+  const result = runValidator(plan, ['patient'])
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Container settings changed beyond image references/)
+  assert.ok(!result.stderr.includes(secretReference))
+})
+
+test('rejects malformed container definitions without printing their contents', () => {
+  const plan = validPlan()
+  const privateMarker = 'synthetic-private-value'
+  plan.resource_changes[0].change.after.container_definitions = `[{${privateMarker}}]`
+  const result = runValidator(plan)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Cannot validate container definitions/)
+  assert.ok(!result.stderr.includes(privateMarker))
+})
+
 test('rejects a non-ECS infrastructure change', () => {
   const plan = validPlan()
   plan.resource_changes.push({ address: 'aws_db_instance.patient', type: 'aws_db_instance', mode: 'managed', change: { actions: ['update'] } })
@@ -134,6 +179,14 @@ test('rejects a service update that changes desired capacity', () => {
   const result = runValidator(plan)
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /ECS service settings changed beyond task definition/)
+})
+
+test('rejects an unknown ECS service setting and names it', () => {
+  const plan = validPlan()
+  plan.resource_changes[1].change.after_unknown = { task_definition: true, network_configuration: [{ subnets: true }] }
+  const result = runValidator(plan)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /unknown settings beyond its task definition for identity: network_configuration\./)
 })
 
 test('rejects a task definition replacement when the image did not change', () => {
@@ -214,11 +267,34 @@ test('rejects sensitive task definition changes', () => {
   assert.match(result.stderr, /Sensitive resource changes are not allowed/)
 })
 
-test('rejects unknown task definition settings outside computed metadata', () => {
+test('reports only the names of unknown CPU and memory settings', () => {
   const plan = validPlan()
-  plan.resource_changes[0].change.after_unknown = { memory: true, arn: true }
+  const { change } = plan.resource_changes[0]
+  const plannedValue = 'synthetic-value-not-for-diagnostics'
+  change.after.memory = plannedValue
+  change.before_unknown = { cpu: true }
+  change.after_unknown = { memory: true, arn: true, arn_without_revision: true }
   const result = runValidator(plan)
 
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /unknown non-image settings/)
+  assert.match(result.stderr, /unknown non-image settings for identity: cpu, memory\./)
+  assert.ok(!result.stderr.includes(plannedValue))
+})
+
+test('rejects unknown tags and attributes absent from the provider schema', () => {
+  const plan = validPlan()
+  plan.resource_changes[0].change.after_unknown = { tags_all: { Environment: true }, arn_prefix: true }
+  const result = runValidator(plan)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /unknown non-image settings for identity: arn_prefix, tags_all\./)
+})
+
+test('rejects changes to known tags_all values', () => {
+  const plan = validPlan()
+  const { change } = plan.resource_changes[0]
+  change.before.tags_all = { Environment: 'qa' }
+  change.after.tags_all = { Environment: 'changed' }
+  const result = runValidator(plan)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Task definition settings changed beyond container images/)
 })
