@@ -142,7 +142,13 @@ class AuthenticationServiceTests {
         stubRefresh(user);
         when(directory.isActive(user.externalId())).thenThrow(new DirectoryAuthentication.Unavailable());
 
-        assertRefreshRejected(service());
+        assertThatExceptionOfType(IdentityException.class)
+                .isThrownBy(() -> service().refresh("current", WEB, request))
+                .satisfies(error -> assertThat(error.kind())
+                        .isEqualTo(IdentityException.Kind.DIRECTORY_UNAVAILABLE));
+        verify(sessions, never()).rotateSession(any(), anyString(), any());
+        verify(tokens, never()).newRefreshToken();
+        verify(rejections, never()).record(any(), any(), any(), any(), any());
         verifyNoInteractions(lifecycle);
     }
 

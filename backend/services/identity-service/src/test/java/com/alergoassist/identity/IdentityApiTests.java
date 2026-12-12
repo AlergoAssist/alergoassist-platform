@@ -226,6 +226,39 @@ class IdentityApiTests {
                 .contains("LOGIN_SUCCESS", "TOKEN_REFRESHED", "SESSION_REVOKED");
     }
 
+    @Test
+    void directoryOutageDuringRefreshReturns503WithoutConsumingOrRevokingSession() throws Exception {
+        String admin = login(ADMIN, PASSWORD).get("accessToken").asText();
+        UUID guid = UUID.randomUUID();
+        String password = UUID.randomUUID().toString();
+        String username = "ad-refresh-" + UUID.randomUUID().toString().substring(0, 8);
+        when(directory.findActiveIdentity("sample.ad@example.test")).thenReturn(Optional.of(guid));
+        when(directory.authenticate(guid.toString(), password)).thenReturn(true);
+
+        mvc.perform(authorized(post(USERS + "/active-directory").contentType(MediaType.APPLICATION_JSON)
+                .content(directoryUserBody(username)), admin)).andExpect(status().isCreated());
+        JsonNode signedIn = login(username, password);
+        UUID session = sessionId(signedIn);
+        String refreshToken = signedIn.get("refreshToken").asText();
+        String originalHash = jdbc.queryForObject("SELECT refresh_token_hash FROM sessions WHERE id = ?",
+                String.class, session);
+        when(directory.isActive(guid.toString()))
+                .thenThrow(new DirectoryAuthentication.Unavailable())
+                .thenReturn(true);
+
+        refresh(refreshToken).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.detail").value("Directory service is unavailable."));
+
+        assertThat(jdbc.queryForObject("SELECT refresh_token_hash FROM sessions WHERE id = ?", String.class, session))
+                .isEqualTo(originalHash);
+        assertThat(jdbc.queryForObject("SELECT revoked_at IS NOT NULL FROM sessions WHERE id = ?", Boolean.class,
+                session)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM consumed_refresh_tokens WHERE session_id = ?",
+                Long.class, session)).isZero();
+
+        refresh(refreshToken).andExpect(status().isOk());
+    }
+
     private String directoryUserBody(String username) {
         return json.writeValueAsString(Map.of("firstName", "Test", "lastName", "Directory Doctor",
                 "email", username + "@example.test", "username", username,

@@ -127,7 +127,7 @@ public class AuthenticationService implements AuthenticationUseCase {
         try {
             active = adapter.isActive(user.externalId());
         } catch (DirectoryAuthentication.Unavailable exception) {
-            throw failedRefresh(request);
+            throw IdentityException.directoryUnavailable();
         }
         if (!active) {
             lifecycle.revoke(user.id(), session.id(), user.id(), now(), "Directory account inactive or missing", request);
