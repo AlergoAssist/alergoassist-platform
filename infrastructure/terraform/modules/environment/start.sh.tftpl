@@ -43,6 +43,8 @@ printf '%s\n' "$${JWT_PRIVATE_PEM:?}" > "$runtime_dir/jwt-private.pem"
 export IDENTITY_JWT_PRIVATE_KEY_PATH="$runtime_dir/jwt-private.pem"
 export IDENTITY_JWT_PUBLIC_KEY_PATH="$runtime_dir/jwt-public.pem"
 unset JWT_PRIVATE_PEM
+%{ elseif appointment ~}
+export APPOINTMENT_JWT_PUBLIC_KEY_PATH="$runtime_dir/jwt-public.pem"
 %{ else ~}
 export PATIENT_JWT_PUBLIC_KEY_PATH="$runtime_dir/jwt-public.pem"
 %{ endif ~}

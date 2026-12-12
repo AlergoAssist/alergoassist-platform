@@ -26,7 +26,7 @@ jobs:
       - id: catalog
         name: Validate the explicit QA service catalog
         run: |
-          node --test scripts/ci/qa-service-catalog.test.mjs scripts/ci/validate-qa-ecs-plan.test.mjs scripts/ci/summarize-qa-plan.test.mjs scripts/ci/qa-release-freshness.test.mjs
+          node --test scripts/ci/qa-service-catalog.test.mjs scripts/ci/validate-qa-ecs-plan.test.mjs scripts/ci/summarize-qa-plan.test.mjs scripts/ci/qa-release-freshness.test.mjs scripts/ci/terraform-qa-workflow.test.mjs scripts/ci/verify-qa-ecs-tasks.test.mjs
           echo "matrix=$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --matrix)" >> "$GITHUB_OUTPUT"
 
   secrets:

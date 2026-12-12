@@ -16,7 +16,10 @@ locals {
   shared_account = "763348635102"
   shared_vpc     = "vpc-08123a133190500c0"
   shared_cidr    = "172.31.0.0/16"
-  services       = toset(["identity", "patient"])
+  appointment_enabled = var.name == "qa" && (
+    local.settings.appointment_enabled || contains(keys(local.settings.images), "appointment")
+  )
+  services       = toset(concat(["identity", "patient"], local.appointment_enabled ? ["appointment"] : []))
   active_runtime = local.settings.runtime != "none"
   fargate        = local.settings.runtime == "fargate"
   ec2            = local.settings.runtime == "ec2"
@@ -81,7 +84,7 @@ resource "terraform_data" "guardrails" {
       condition = !local.settings.database_multi_az || (
         local.settings.databases && (var.name != "prod" || local.isolation == "physical")
       )
-      error_message = "Multi-AZ requires databases. Use dedicated Identity and Patient instances for Multi-AZ PROD."
+      error_message = "Multi-AZ requires databases. Use dedicated instances for each enabled service in PROD."
     }
     precondition {
       condition = local.scaling_min >= local.task_baseline && local.scaling_max >= local.scaling_min && (
@@ -108,7 +111,7 @@ resource "terraform_data" "guardrails" {
           can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", arn))
         ]), false
       )
-      error_message = "QA Pages requires private CA discovery in QA, the Bastion address, HTTP API, the Pages browser origin, an origin secret and same-account ACM certificates for both private aliases."
+      error_message = "QA Pages requires private CA discovery in QA, the Bastion address, HTTP API, the Pages browser origin, an origin secret and same-account ACM certificates for every enabled service."
     }
     precondition {
       condition = !local.gateway || try(
@@ -128,7 +131,7 @@ resource "terraform_data" "guardrails" {
           false
         )])
       )
-      error_message = "QA NLB ingress requires a distinct publicly certifiable TLS server name for Identity and Patient."
+      error_message = "QA NLB ingress requires a distinct publicly certifiable TLS server name for every enabled service."
     }
     precondition {
       condition = (var.name == "qa" || length(local.settings.cors_allowed_origins) == 0) && alltrue([
@@ -166,9 +169,9 @@ resource "terraform_data" "guardrails" {
         toset(keys(local.images)) == local.services &&
         alltrue([for image in values(local.images) :
           can(regex("^[a-z0-9]+([._/-][a-z0-9]+)*$", image.repository)) && can(regex("^sha256:[a-f0-9]{64}$", image.digest))
-        ]) && length(distinct([for image in values(local.images) : image.repository])) == 2
+        ]) && length(distinct([for image in values(local.images) : image.repository])) == length(local.services)
       )
-      error_message = "A runtime requires databases, a valid DNS suffix and two distinct Shared ECR repositories with pinned SHA-256 digests."
+      error_message = "A runtime requires databases, a valid DNS suffix and one distinct Shared ECR repository with a pinned SHA-256 digest per enabled service."
     }
     precondition {
       condition     = !local.settings.patient_identity_private_ca || (var.name == "qa" && local.fargate)
@@ -198,17 +201,17 @@ resource "terraform_data" "guardrails" {
     }
     precondition {
       condition = (!local.settings.allow_shared_execution_role || (var.name == "qa" && local.fargate)) && (
-        !local.fargate || length(distinct(values(local.settings.execution_role_arns))) == 2 || local.settings.allow_shared_execution_role
+        !local.fargate || length(distinct(values(local.settings.execution_role_arns))) == length(local.services) || local.settings.allow_shared_execution_role
       )
-      error_message = "Use separate execution roles. A shared execution role can only be explicitly accepted for QA Fargate."
+      error_message = "Use separate execution roles for each enabled service. A shared execution role can only be explicitly accepted for QA Fargate."
     }
     precondition {
       condition = local.ec2 ? try(
         can(regex("^ami-[a-f0-9]{17}$", local.settings.ec2.ami_id)) &&
         toset(keys(local.settings.ec2.instance_profiles)) == local.services &&
-        length(distinct(values(local.settings.ec2.instance_profiles))) == 2, false
+        length(distinct(values(local.settings.ec2.instance_profiles))) == length(local.services), false
       ) : local.settings.ec2 == null
-      error_message = "EC2 requires an approved x86-64 AMI and two distinct existing instance profiles."
+      error_message = "EC2 requires an approved x86-64 AMI and distinct existing instance profiles for every enabled service."
     }
   }
 }

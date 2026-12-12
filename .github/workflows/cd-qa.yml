@@ -7,7 +7,7 @@ on:
       service:
         description: Application to build and deploy
         type: choice
-        options: [none, both, identity, patient]
+        options: [none, both, identity, patient, appointment]
         default: none
       publish_pages:
         description: Publish the QA Pages site and Functions
@@ -89,6 +89,7 @@ jobs:
               both) services='["identity","patient"]' ;;
               identity) services='["identity"]' ;;
               patient) services='["patient"]' ;;
+              appointment) services='["appointment"]' ;;
               *) exit 1 ;;
             esac
             frontend="$REQUESTED_PAGES"
@@ -102,7 +103,7 @@ jobs:
                 break
               fi
             done
-            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || [[ "$(jq -r 'keys | length' <<< "$baseline_images")" != 2 ]]; then
+            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! jq -e '((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"])' <<< "$baseline_images" >/dev/null; then
               if [[ "$REQUESTED_SERVICE" == both && "$REQUESTED_PAGES" == true ]]; then
                 baseline_sha=''
                 baseline_images='{}'
@@ -134,7 +135,7 @@ jobs:
                 break
               fi
             done
-            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || [[ "$(jq -r 'keys | length' <<< "$baseline_images")" != 2 ]]; then
+            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! jq -e '((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"])' <<< "$baseline_images" >/dev/null; then
               if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]]; then
                 echo 'No QA release baseline exists and the push event has no usable previous SHA.' >&2
                 exit 1
@@ -302,10 +303,10 @@ jobs:
             --argjson services "$BACKEND_SERVICES" '
             select(($published | keys) == ($services | sort))
             | ($baseline * $published)
-            | select(keys == ["identity", "patient"] and all(.[];
+            | select((keys == ["identity", "patient"] or keys == ["appointment", "identity", "patient"]) and all(.[];
                 (.repository | test("^[a-z0-9]+([._/-][a-z0-9]+)*$")) and
                 (.digest | test("^sha256:[a-f0-9]{64}$"))))
-          ')" || { echo 'QA requires immutable image digests for Identity and Patient.' >&2; exit 1; }
+          ')" || { echo 'QA requires immutable image digests for Identity, Patient and Appointment.' >&2; exit 1; }
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
   terraform-preflight-and-deploy:

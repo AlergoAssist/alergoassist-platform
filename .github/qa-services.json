@@ -4,13 +4,7 @@
   "sharedBackendPaths": ["backend/pom.xml"],
   "frontendPaths": ["frontend"],
   "infrastructurePaths": ["infrastructure/terraform"],
-  "validationServices": [
-    {
-      "key": "appointment",
-      "module": "appointment-service",
-      "dockerfile": "backend/services/appointment-service/Dockerfile"
-    }
-  ],
+  "validationServices": [],
   "services": [
     {
       "key": "identity",
@@ -33,6 +27,17 @@
       "healthCheck": "/actuator/health/readiness",
       "functionalSuite": "patient",
       "functionalPrerequisites": ["identity-service"]
+    },
+    {
+      "key": "appointment",
+      "module": "appointment-service",
+      "sourcePaths": ["backend/services/appointment-service"],
+      "dockerfile": "backend/services/appointment-service/Dockerfile",
+      "repository": "alergoassist/appointment-service",
+      "port": 8083,
+      "healthCheck": "/actuator/health/readiness",
+      "functionalSuite": "none",
+      "functionalPrerequisites": ["identity-service", "patient-service"]
     }
   ]
 }

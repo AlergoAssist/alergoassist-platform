@@ -18,17 +18,17 @@ test('service source changes deploy only the affected backend service', () => {
 })
 
 test('shared Maven configuration rebuilds every backend service', () => {
-  assert.deepEqual(detectComponents(['backend/pom.xml'], catalog).services, ['identity', 'patient'])
+  assert.deepEqual(detectComponents(['backend/pom.xml'], catalog).services, ['appointment', 'identity', 'patient'])
 })
 
-test('Appointment runs in CI while its changes do not select an undeployed QA service', () => {
+test('Appointment is selected for CI and QA deployment', () => {
   assert.deepEqual(validationMatrix(catalog).find((service) => service.service === 'appointment'), {
     service: 'appointment', module: 'appointment-service',
     dockerfile: 'backend/services/appointment-service/Dockerfile',
-    functionalSuite: 'none', functionalPrerequisites: [],
+    functionalSuite: 'none', functionalPrerequisites: ['identity-service', 'patient-service'],
   })
-  assert.deepEqual(detectComponents(['backend/services/appointment-service/src/main/App.java'], catalog).services, [])
-  assert.deepEqual(catalog.services.map((service) => service.key), ['identity', 'patient'])
+  assert.deepEqual(detectComponents(['backend/services/appointment-service/src/main/App.java'], catalog).services, ['appointment'])
+  assert.deepEqual(catalog.services.map((service) => service.key), ['identity', 'patient', 'appointment'])
 })
 
 test('frontend and Terraform changes are detected independently', () => {

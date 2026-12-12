@@ -1,11 +1,13 @@
 locals {
   ports = {
-    identity = 8081
-    patient  = 8082
+    identity    = 8081
+    patient     = 8082
+    appointment = 8083
   }
   health_paths = {
-    identity = "/actuator/health"
-    patient  = "/actuator/health/readiness"
+    identity    = "/actuator/health"
+    patient     = "/actuator/health/readiness"
+    appointment = "/actuator/health/readiness"
   }
   env = {
     for service in local.active_runtime ? local.services : toset([]) : service => merge({
@@ -20,11 +22,18 @@ locals {
       }, service == "identity" ? {
       IDENTITY_JWT_ISSUER   = "urn:alergoassist:identity:${var.name}"
       IDENTITY_JWT_AUDIENCE = "alergoassist-api-${var.name}"
-      } : {
+      } : service == "patient" ? {
       PATIENT_JWT_ISSUER                = "urn:alergoassist:identity:${var.name}"
       PATIENT_JWT_AUDIENCE              = "alergoassist-api-${var.name}"
       PATIENT_IDENTITY_BASE_URL         = "https://identity.${local.namespace}:8081"
       PATIENT_IDENTITY_ALLOW_LOCAL_HTTP = "false"
+      } : {
+      APPOINTMENT_JWT_ISSUER        = "urn:alergoassist:identity:${var.name}"
+      APPOINTMENT_JWT_AUDIENCE      = "alergoassist-api-${var.name}"
+      APPOINTMENT_IDENTITY_BASE_URL = "https://identity.${local.namespace}:8081"
+      APPOINTMENT_PATIENT_BASE_URL  = "https://patient.${local.namespace}:8082"
+      APPOINTMENT_ALLOW_LOCAL_HTTP  = "false"
+      APPOINTMENT_SCHEDULE_ZONE     = "America/Guayaquil"
       }, length(local.settings.cors_allowed_origins) > 0 ? {
       "${upper(service)}_ALLOWED_ORIGINS" = join(",", local.settings.cors_allowed_origins)
       } : {}, contains(keys(local.gateway_tls_server_names), service) ? {
@@ -77,6 +86,7 @@ locals {
           ad                          = service == "identity" && local.settings.ad != null
           ec2                         = local.ec2
           patient_identity_private_ca = service == "patient" && local.settings.patient_identity_private_ca
+          appointment                 = service == "appointment"
           gateway_tls                 = contains(keys(local.gateway_tls_server_names), service)
           fields                      = keys(local.service_secret_fields[service])
         }),
