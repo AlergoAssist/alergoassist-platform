@@ -291,9 +291,21 @@ jobs:
         env:
           BASELINE_IMAGES: ${{ needs.prepare.outputs.baseline_images }}
           PUBLISHED_IMAGES: ${{ needs.publish-ecr.outputs.images }}
+          PUBLISH_RESULT: ${{ needs.publish-ecr.result }}
+          BACKEND_SERVICES: ${{ needs.prepare.outputs.backend_services }}
         run: |
           set -euo pipefail
-          images="$(jq -cn --argjson baseline "$BASELINE_IMAGES" --argjson published "$PUBLISHED_IMAGES" '$baseline * $published')"
+          if [[ "$PUBLISH_RESULT" == skipped && "$BACKEND_SERVICES" == '[]' ]]; then
+            PUBLISHED_IMAGES='{}'
+          fi
+          images="$(jq -cen --argjson baseline "$BASELINE_IMAGES" --argjson published "$PUBLISHED_IMAGES" \
+            --argjson services "$BACKEND_SERVICES" '
+            select(($published | keys) == ($services | sort))
+            | ($baseline * $published)
+            | select(keys == ["identity", "patient"] and all(.[];
+                (.repository | test("^[a-z0-9]+([._/-][a-z0-9]+)*$")) and
+                (.digest | test("^sha256:[a-f0-9]{64}$"))))
+          ')" || { echo 'QA requires immutable image digests for Identity and Patient.' >&2; exit 1; }
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
   terraform-preflight-and-deploy:

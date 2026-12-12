@@ -104,6 +104,31 @@ test('manual plan and apply run the strict ECS validator before summarizing chan
   assert.match(workflow, /node scripts\/ci\/validate-qa-ecs-plan\.mjs "\$work\/plan\.json" <\(printf '%s' "\$IMAGE_MAP"\) <\(printf '%s' "\$CHANGED_SERVICES"\)/)
 })
 
+test('the automatic path validates the preflight plan and exits before apply when no services are selected', () => {
+  const automaticJob = workflow.slice(workflow.indexOf('\n  rollout-automatic:'), workflow.indexOf('\n  plan:'))
+  const validation = automaticJob.indexOf('node scripts/ci/validate-qa-ecs-plan.mjs')
+  const preflight = automaticJob.indexOf('if [[ "$(jq -r \'length\' <<< "$CHANGED_SERVICES")" == 0 ]]; then')
+  const apply = automaticJob.indexOf('apply -input=false -no-color -auto-approve')
+  assert.ok(validation >= 0 && preflight > validation && apply > preflight)
+  assert.match(automaticJob.slice(preflight, apply), /\r?\n\s+exit 0\r?\n\s+fi\r?\n/)
+})
+
+test('the workflow service filter accepts empty or unique known services and rejects duplicates or unknown services', () => {
+  const filter = workflow.match(/jq -e '([^'\r\n]+)' <<< "\$CHANGED_SERVICES"/)?.[1]
+  assert.ok(filter, 'Expected the workflow to validate CHANGED_SERVICES with jq')
+
+  for (const [services, accepted] of [
+    [[], true],
+    [['identity', 'patient'], true],
+    [['identity', 'identity'], false],
+    [['identity', 'unknown'], false],
+  ]) {
+    const result = spawnSync('jq', ['-e', filter], { input: JSON.stringify(services), encoding: 'utf8' })
+    assert.ifError(result.error)
+    assert.equal(result.status, accepted ? 0 : 1, `${JSON.stringify(services)}: ${result.stderr}`)
+  }
+})
+
 test('apply rejects a changed remote state and applies only the plan whose summary hash it recomputed', () => {
   assert.match(workflow, /state_meta="\$\(terraform .* state pull .*\)"[\s\S]{0,250}test "\$state_meta" = "\$expected_state"/)
   const planJob = workflow.slice(workflow.indexOf('\n  plan:'), workflow.indexOf('\n  apply:'))
