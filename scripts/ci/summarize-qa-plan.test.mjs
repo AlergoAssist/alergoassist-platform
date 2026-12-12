@@ -1,19 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const script = fileURLToPath(new URL('./summarize-qa-plan.mjs', import.meta.url))
+const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/terraform-qa.yml', import.meta.url)), 'utf8')
 
-function runSummary(plan) {
+function runSummary(plan, validatedChanges) {
   const directory = mkdtempSync(join(tmpdir(), 'qa-summary-test-'))
   const planPath = join(directory, 'plan.json')
+  const validatedChangesPath = join(directory, 'validated-changes.json')
   try {
     writeFileSync(planPath, JSON.stringify(plan))
-    return spawnSync(process.execPath, [script, planPath], { encoding: 'utf8' })
+    const args = [script, planPath]
+    if (validatedChanges !== undefined) {
+      writeFileSync(validatedChangesPath, JSON.stringify(validatedChanges))
+      args.push(validatedChangesPath)
+    }
+    return spawnSync(process.execPath, args, { encoding: 'utf8' })
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -54,4 +61,60 @@ test('marks deletion and replacement plans unsafe', () => {
   })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(JSON.parse(result.stdout).safe, false)
+})
+
+test('marks an ECS task definition replacement safe only when the strict validator approved it', () => {
+  const address = 'module.environment.aws_ecs_task_definition.app["identity"]'
+  const plan = {
+    resource_changes: [{
+      address,
+      type: 'aws_ecs_task_definition',
+      mode: 'managed',
+      change: { actions: ['delete', 'create'], before: {}, after: {} },
+    }],
+  }
+
+  const rejected = runSummary(plan, [])
+  assert.equal(rejected.status, 0, rejected.stderr)
+  assert.equal(JSON.parse(rejected.stdout).safe, false)
+
+  const approved = runSummary(plan, [{ address }])
+  assert.equal(approved.status, 0, approved.stderr)
+  assert.equal(JSON.parse(approved.stdout).safe, true)
+})
+
+test('requires every changed resource to be included in the strict validator result', () => {
+  const address = 'aws_security_group_rule.unexpected'
+  const result = runSummary({
+    resource_changes: [{
+      address,
+      type: 'aws_security_group_rule',
+      mode: 'managed',
+      change: { actions: ['update'], before: {}, after: {} },
+    }],
+  }, [])
+
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).safe, false)
+})
+
+test('manual plan and apply run the strict ECS validator before summarizing changes', () => {
+  const validatedManualPlans = workflow.match(/node scripts\/ci\/validate-qa-ecs-plan\.mjs "\$work\/plan\.json"[\s\S]{0,180}node scripts\/ci\/summarize-qa-plan\.mjs "\$work\/plan\.json" "\$work\/validated-ecs\.json"/g) ?? []
+  assert.equal(validatedManualPlans.length, 2)
+  assert.match(workflow, /node scripts\/ci\/validate-qa-ecs-plan\.mjs "\$work\/plan\.json" <\(printf '%s' "\$IMAGE_MAP"\) <\(printf '%s' "\$CHANGED_SERVICES"\)/)
+})
+
+test('apply rejects a changed remote state and applies only the plan whose summary hash it recomputed', () => {
+  assert.match(workflow, /state_meta="\$\(terraform .* state pull .*\)"[\s\S]{0,250}test "\$state_meta" = "\$expected_state"/)
+  const planJob = workflow.slice(workflow.indexOf('\n  plan:'), workflow.indexOf('\n  apply:'))
+  assert.match(planJob, /planned_state_meta="\$\(terraform .* state pull .*\)"[\s\S]{0,250}test "\$planned_state_meta" = "\$state_meta"/)
+  const applyJob = workflow.slice(workflow.indexOf('\n  apply:'))
+  const replanIndex = applyJob.indexOf('-out="$work/qa.tfplan"')
+  const stateAfterPlanIndex = applyJob.indexOf('test "$planned_state_meta" = "$expected_state"')
+  const hashCheckIndex = applyJob.indexOf('test "$(sha256sum "$work/summary.json"')
+  const applyIndex = applyJob.indexOf('apply -input=false -no-color -auto-approve "$work/qa.tfplan"')
+  assert.ok(replanIndex >= 0 && stateAfterPlanIndex > replanIndex && hashCheckIndex > stateAfterPlanIndex && applyIndex > hashCheckIndex)
+  assert.match(applyJob, /expected_state="\$\(jq -c '\.state'[^\n]+\)"[\s\S]{0,350}test "\$state_meta" = "\$expected_state"/)
+  assert.match(applyJob, /planned_state_meta="\$\(terraform .* state pull .*\)"[\s\S]{0,250}test "\$planned_state_meta" = "\$expected_state"/)
+  assert.match(applyJob, /jq -e '\.safe == true and \.sensitive_changes == false'/)
 })

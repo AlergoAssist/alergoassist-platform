@@ -16,7 +16,7 @@ if (!Array.isArray(services) || services.some((service) => !['identity', 'patien
   throw new Error('Changed services must be a unique subset of Identity and Patient.')
 }
 
-const allowedTaskActions = new Set(['["create"]', '["delete","create"]', '["create","delete"]'])
+const allowedTaskActions = new Set(['["delete","create"]', '["create","delete"]'])
 const byService = new Map(services.map((service) => [service, { task: null, service: null }]))
 const actionable = (plan.resource_changes ?? []).filter(
   (change) => change.mode === 'managed' && !['no-op', 'read'].includes(change.change.actions.join(',')),
@@ -38,14 +38,26 @@ function parseContainers(value, address) {
   }
 }
 
-function normalizedContainers(containers) {
+function sortedContainers(containers) {
   return containers
-    .map((container) => ({ ...container, image: '<image>' }))
+    .map((container) => ({ ...container }))
     .sort((left, right) => left.name.localeCompare(right.name))
+}
+
+function normalizedContainers(containers) {
+  return sortedContainers(containers)
+    .map((container) => ({ ...container, image: '<image>' }))
 }
 
 function withoutKeys(value, excluded) {
   return Object.fromEntries(Object.entries(value ?? {}).filter(([key]) => !excluded.has(key)))
+}
+
+function containsTrue(mask) {
+  if (mask === true) return true
+  if (Array.isArray(mask)) return mask.some(containsTrue)
+  if (mask && typeof mask === 'object') return Object.values(mask).some(containsTrue)
+  return false
 }
 
 function canonical(value) {
@@ -66,6 +78,9 @@ if (services.length === 0 && actionable.length > 0) {
 }
 for (const change of actionable) {
   const actionKey = JSON.stringify(change.change.actions)
+  if (containsTrue(change.change.before_sensitive) || containsTrue(change.change.after_sensitive)) {
+    throw new Error(`Sensitive resource changes are not allowed: ${change.address}.`)
+  }
   if (change.type === 'aws_ecs_task_definition') {
     const service = serviceFromAddress(change.address, change.type)
     if (!service || !byService.has(service) || !allowedTaskActions.has(actionKey)) {
@@ -76,13 +91,19 @@ for (const change of actionable) {
     const after = change.change.after
     if (!before || !after) throw new Error(`Task definition must be updated in place for ${service}.`)
     const ignored = new Set(['container_definitions', 'arn', 'arn_prefix', 'id', 'revision'])
+    if (containsTrue(change.change.before_unknown) || containsTrue(withoutKeys(change.change.after_unknown, ignored))) {
+      throw new Error(`Task definition contains unknown non-image settings for ${service}.`)
+    }
     if (!equal(withoutKeys(before, ignored), withoutKeys(after, ignored))) {
       throw new Error(`Task definition settings changed beyond container images for ${service}.`)
     }
-    const oldContainers = parseContainers(before.container_definitions, change.address)
-    const newContainers = parseContainers(after.container_definitions, change.address)
+    const oldContainers = sortedContainers(parseContainers(before.container_definitions, change.address))
+    const newContainers = sortedContainers(parseContainers(after.container_definitions, change.address))
     if (JSON.stringify(normalizedContainers(oldContainers)) !== JSON.stringify(normalizedContainers(newContainers))) {
       throw new Error(`Container settings changed beyond image references for ${service}.`)
+    }
+    if (!newContainers.some((container, index) => container.image !== oldContainers[index].image)) {
+      throw new Error(`Task definition replacement for ${service} does not change an image.`)
     }
     const expected = images[service]
     if (!expected || !/^[a-z0-9]+(?:[._/-][a-z0-9]+)*$/.test(expected.repository) || !/^sha256:[a-f0-9]{64}$/.test(expected.digest)) {
@@ -101,6 +122,17 @@ for (const change of actionable) {
     }
     if (byService.get(service).service) throw new Error(`Duplicate ECS service change for ${service}.`)
     const ignored = new Set(['task_definition'])
+    if (containsTrue(change.change.before_unknown) || containsTrue(withoutKeys(change.change.after_unknown, ignored))) {
+      throw new Error(`ECS service contains unknown settings beyond its task definition for ${service}.`)
+    }
+    const previousTaskDefinition = change.change.before?.task_definition
+    const nextTaskDefinition = change.change.after?.task_definition
+    const nextTaskDefinitionUnknown = change.change.after_unknown?.task_definition === true
+    if (typeof previousTaskDefinition !== 'string' || previousTaskDefinition.length === 0 ||
+      (!nextTaskDefinitionUnknown &&
+        (typeof nextTaskDefinition !== 'string' || nextTaskDefinition.length === 0 || nextTaskDefinition === previousTaskDefinition))) {
+      throw new Error(`ECS service task definition does not advance to a new revision for ${service}.`)
+    }
     if (!equal(withoutKeys(change.change.before, ignored), withoutKeys(change.change.after, ignored))) {
       throw new Error(`ECS service settings changed beyond task definition for ${service}.`)
     }
