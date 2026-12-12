@@ -1,0 +1,57 @@
+name: Terraform CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infrastructure/terraform/**'
+      - '.github/workflows/terraform-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infrastructure/terraform/**'
+      - '.github/workflows/terraform-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Terraform - Validate and Mock Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CHECKPOINT_DISABLE: '1'
+      TF_IN_AUTOMATION: 'true'
+      AWS_EC2_METADATA_DISABLED: 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - name: Format and validate without remote state
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive infrastructure/terraform
+          for root in shared qa qa-releases qa-web prod; do
+            directory="infrastructure/terraform/environments/$root"
+            terraform -chdir="$directory" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$directory" validate -no-color
+          done
+      - name: Run tests with mocked AWS
+        run: |
+          set -euo pipefail
+          terraform -chdir=infrastructure/terraform/environments/qa-releases test -no-color
+          module_tests="$(mktemp -d)"
+          cp -R infrastructure/terraform/modules/. "$module_tests/"
+          cp infrastructure/terraform/environments/qa/.terraform.lock.hcl "$module_tests/environment/"
+          cp infrastructure/terraform/environments/qa-web/.terraform.lock.hcl "$module_tests/web-hosting/"
+          for module in environment web-hosting; do
+            directory="$module_tests/$module"
+            terraform -chdir="$directory" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$directory" test -no-color
+          done
+          node --test infrastructure/terraform/modules/web-hosting/tests/viewer-request.test.mjs
