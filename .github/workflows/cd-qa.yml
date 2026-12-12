@@ -304,6 +304,7 @@ jobs:
       contents: read
       deployments: write
     uses: ./.github/workflows/terraform-qa.yml
+    secrets: inherit
     with:
       operation: automatic
       images: ${{ needs.compose-images.outputs.images }}
