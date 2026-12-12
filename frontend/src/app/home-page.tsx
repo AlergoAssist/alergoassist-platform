@@ -34,7 +34,7 @@ export function HomePage() {
   return (
     <div className="space-y-8 sm:space-y-9">
       <div>
-        <h1 className="text-[1.875rem] leading-tight font-semibold tracking-tight sm:text-4xl">
+        <h1 className="text-[1.875rem] leading-tight font-semibold tracking-tight text-primary sm:text-4xl">
           Administración clínica
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground sm:text-base">
