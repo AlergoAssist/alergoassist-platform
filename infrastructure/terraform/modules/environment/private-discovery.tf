@@ -4,6 +4,11 @@ locals {
   private_nlb_attached  = local.private_nlb_present && local.settings.private_nlb_state == "attached"
   cloud_map             = local.fargate && !local.private_nlb_discovery
   fargate_subnet_ids    = [for key, subnet in aws_subnet.app : subnet.id if var.name == "prod" || tonumber(key) < local.settings.endpoint_az_count]
+
+  enabled_service_ports = {
+    for service, port in local.ports : service => port
+    if contains(local.services, service)
+  }
 }
 
 resource "aws_security_group" "discovery" {
@@ -34,7 +39,7 @@ resource "aws_vpc_security_group_egress_rule" "patient_to_discovery" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "discovery_from_bastion" {
-  for_each          = local.private_nlb_present && local.settings.bastion_ip != null ? local.ports : {}
+  for_each          = local.private_nlb_present && local.settings.bastion_ip != null ? local.enabled_service_ports : {}
   description       = "HTTPS to ${each.key} from the approved Shared Bastion"
   security_group_id = aws_security_group.discovery[0].id
   cidr_ipv4         = "${local.settings.bastion_ip}/32"
@@ -64,7 +69,7 @@ resource "aws_vpc_security_group_egress_rule" "patient_to_alb" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_bastion" {
-  for_each          = local.qa_pages && local.settings.bastion_ip != null ? local.ports : {}
+  for_each          = local.qa_pages && local.settings.bastion_ip != null ? local.enabled_service_ports : {}
   description       = "HTTPS to the private ${each.key} listener from the Shared Bastion"
   security_group_id = aws_security_group.alb[0].id
   cidr_ipv4         = "${local.settings.bastion_ip}/32"
@@ -74,7 +79,7 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_bastion" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "discovery_to_app" {
-  for_each                     = local.private_nlb_present ? local.ports : {}
+  for_each                     = local.private_nlb_present ? local.enabled_service_ports : {}
   description                  = "TCP passthrough and health checks to ${each.key}"
   security_group_id            = aws_security_group.discovery[0].id
   referenced_security_group_id = aws_security_group.app[each.key].id
@@ -84,7 +89,7 @@ resource "aws_vpc_security_group_egress_rule" "discovery_to_app" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "app_from_discovery" {
-  for_each                     = local.private_nlb_present ? local.ports : {}
+  for_each                     = local.private_nlb_present ? local.enabled_service_ports : {}
   description                  = "TCP from the private NLB to ${each.key}"
   security_group_id            = aws_security_group.app[each.key].id
   referenced_security_group_id = aws_security_group.discovery[0].id
@@ -103,7 +108,7 @@ resource "aws_lb" "discovery" {
 }
 
 resource "aws_lb_target_group" "discovery" {
-  for_each             = local.private_nlb_present ? local.ports : {}
+  for_each             = local.private_nlb_present ? local.enabled_service_ports : {}
   name                 = "${local.name}-${each.key}-nlb"
   port                 = each.value
   protocol             = "TCP"
@@ -119,7 +124,7 @@ resource "aws_lb_target_group" "discovery" {
 }
 
 resource "aws_lb_listener" "discovery" {
-  for_each          = local.private_nlb_present ? local.ports : {}
+  for_each          = local.private_nlb_present ? local.enabled_service_ports : {}
   load_balancer_arn = aws_lb.discovery[0].arn
   port              = each.value
   protocol          = "TCP"
