@@ -65,7 +65,7 @@ resource "aws_security_group" "alb" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
-  for_each                     = local.load_balancer ? local.ports : {}
+  for_each                     = local.load_balancer ? local.enabled_service_ports : {}
   description                  = "ALB HTTPS and health checks to ${each.key}"
   security_group_id            = aws_security_group.alb[0].id
   referenced_security_group_id = aws_security_group.app[each.key].id
@@ -75,7 +75,7 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "app_from_alb" {
-  for_each                     = local.load_balancer ? local.ports : {}
+  for_each                     = local.load_balancer ? local.enabled_service_ports : {}
   description                  = "HTTPS from the internal ALB to ${each.key}"
   security_group_id            = aws_security_group.app[each.key].id
   referenced_security_group_id = aws_security_group.alb[0].id
@@ -96,7 +96,7 @@ resource "aws_lb" "app" {
 }
 
 resource "aws_lb_target_group" "app" {
-  for_each             = local.load_balancer ? local.ports : {}
+  for_each             = local.load_balancer ? local.enabled_service_ports : {}
   name                 = "${local.name}-${each.key}"
   port                 = each.value
   protocol             = "HTTPS"
@@ -149,7 +149,7 @@ resource "aws_lb_listener" "qa_pages" {
 }
 
 resource "aws_lb_listener" "qa_discovery" {
-  for_each          = local.qa_pages ? local.ports : {}
+  for_each          = local.qa_pages ? local.enabled_service_ports : {}
   load_balancer_arn = aws_lb.app[0].arn
   port              = each.value
   protocol          = "HTTPS"
