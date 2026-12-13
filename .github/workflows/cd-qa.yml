@@ -148,14 +148,13 @@ jobs:
             services="$(jq -c '.services' <<< "$detected")"
             frontend="$(jq -r '.frontend' <<< "$detected")"
             infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
-            if [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
-              echo 'Application changes are held because Terraform source changed since the last release. Review and apply the infrastructure change through its controlled path first.' >&2
-              exit 1
-            fi
             if [[ "$bootstrap" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
               services="$(jq -c '[.services[].key]' .github/qa-services.json)"
               frontend=true
               echo 'No release marker exists; initializing all catalogued services and Pages from this validated QA commit.' >> "$GITHUB_STEP_SUMMARY"
+            elif [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
+              echo 'Application changes are held because Terraform source changed since the last release. Review and apply the infrastructure change through its controlled path first.' >&2
+              exit 1
             fi
             if [[ "$(jq -r 'length' <<< "$services")" != 0 && ( "$QA_PUBLISH_ENABLED" != true || "$QA_RELEASE_ENABLED" != true ) ]]; then
               echo 'Automatic ECR/ECS delivery is safely skipped: QA_PUBLISH_ENABLED and QA_RELEASE_ENABLED must both be true.' >> "$GITHUB_STEP_SUMMARY"
