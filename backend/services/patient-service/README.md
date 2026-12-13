@@ -70,6 +70,16 @@ Patient Service verifies the doctor through Identity's `GET /internal/v1/users/{
 
 Verification completes before the write transaction starts. Assignment, deactivation, and demographic writes lock the patient row and recheck its version. Assignment closes the previous row before inserting a new open row. Patient metadata, assignment history, audit, and the `PatientAssigned` v1 event commit together. A doctor's Identity status can change after verification.
 
+## Appointment context
+
+Use `GET /internal/v1/appointments/patients` to search by name and `GET /internal/v1/appointments/patients/{id}` to look up a single eligible patient. Both require an Identity bearer token with `PATIENT_APPOINTMENT_CONTEXT`. Administrators and assistants can read eligible patients. A caller acting only as a doctor can read patients currently assigned to their token subject. Nurses with only the nursing role have no access.
+
+An eligible patient is active and has an assignment with no end timestamp. The response contains only `patientId`, `firstName`, `lastName`, `patientStatus`, `doctorId` and `assignmentId`. Detail returns 404 for missing, ineligible or out-of-scope patients. Search accepts `search` (up to 100 characters), `page` (0–10000) and `size` (1–100), sorts by last name then patient ID, and counts only eligible rows in scope. The server derives doctor scope from the token.
+
+`GET /internal/v1/appointments/patients/{id}/rescheduling-eligibility` verifies activity for an existing appointment without resolving or returning the current assignment. It returns 204 with an empty body for an eligible patient. A doctor must have a current or historical assignment to the patient. Inactive, missing and out-of-scope patients return 404. The same appointment context permission applies.
+
+These reads use Patient's own database. Consumers forward the caller's access token and correlation ID to Patient and Identity with bounded connect and response timeouts. The default timeouts are 1 second for connection and 2 seconds for response. A timeout, unavailable dependency or invalid response prevents verification.
+
 ## Outbox delivery
 
 The [PatientAssigned schema](../../../docs/events/patient-assigned.schema.json) defines the persisted event. It contains event metadata and UUID references. The outbox ID is the event ID. Delivery uses a separate `X-Patient-Webhook-Secret` header. Store the secret outside Git and use a different secret for each environment.

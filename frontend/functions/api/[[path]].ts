@@ -1,4 +1,5 @@
 import { resolveApiRoute } from '../../src/shared/api/routes.ts'
+import { isAppointmentReservation } from '../../src/features/appointments/data-access/routes.ts'
 
 type ProxyContext = {
   request: Request
@@ -101,6 +102,9 @@ export async function onRequest({ request, env }: ProxyContext): Promise<Respons
 
   const headers = new Headers()
   copyHeaders(request.headers, headers, ['Accept', 'Authorization', 'Content-Type', 'Origin'])
+  if (isAppointmentReservation(method, url.pathname)) {
+    copyHeaders(request.headers, headers, ['Idempotency-Key'])
+  }
   if (qa) headers.set(originHeader, originSecret)
   if (route.csrf) copyHeaders(request.headers, headers, ['X-CSRF-Token'])
   if (route.cookies) {

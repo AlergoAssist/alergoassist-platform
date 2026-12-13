@@ -7,7 +7,7 @@ import type { ApiTransport } from '../shared/api/client'
 import { resolveApiRoute } from '../shared/api/routes'
 
 const requestDesktopApi: ApiTransport = async (path, options = {}) => {
-  const { method = 'GET', json, accessToken, signal } = options
+  const { method = 'GET', json, accessToken, idempotencyKey, signal } = options
   if (!resolveApiRoute(method, path)) throw new TypeError('Invalid API route')
   signal?.throwIfAborted()
 
@@ -15,7 +15,9 @@ const requestDesktopApi: ApiTransport = async (path, options = {}) => {
     status: number
     contentType: string | null
     body: string | null
-  }>('request_api', { request: { method, path, json, accessToken } })
+  }>('request_api', {
+    request: { method, path, json, accessToken, ...(idempotencyKey && { idempotencyKey }) },
+  })
 
   signal?.throwIfAborted()
   return new Response(body, {

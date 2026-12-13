@@ -8,6 +8,7 @@ locals {
   gateway_subnets          = local.gateway_nlb ? local.fargate_subnet_ids : [for subnet in aws_subnet.app : subnet.id]
   gateway_az_ids           = local.gateway_nlb ? [for key, subnet in local.subnets : subnet.az if tonumber(key) < local.settings.endpoint_az_count] : local.settings.az_ids
   gateway_tls_server_names = local.gateway_nlb ? local.settings.http_api.nlb_tls_server_names : {}
+  gateway_service_ports    = local.gateway_nlb ? { for service, port in local.enabled_service_ports : service => port if contains(keys(local.gateway_tls_server_names), service) } : {}
   credential_routes        = toset(["POST /api/v1/auth/login", "POST /api/v1/auth/refresh"])
   api_route_services = merge([
     for path, config in local.api_paths : {
@@ -45,7 +46,7 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_vpc_link" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "vpc_link_to_nlb" {
-  for_each                     = local.gateway_nlb ? local.ports : {}
+  for_each                     = local.gateway_service_ports
   description                  = "HTTPS passthrough from the VPC link to ${each.key}"
   security_group_id            = aws_security_group.vpc_link[0].id
   referenced_security_group_id = aws_security_group.discovery[0].id
@@ -55,7 +56,7 @@ resource "aws_vpc_security_group_egress_rule" "vpc_link_to_nlb" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "nlb_from_vpc_link" {
-  for_each                     = local.gateway_nlb ? local.ports : {}
+  for_each                     = local.gateway_service_ports
   description                  = "HTTPS passthrough to the private NLB from API Gateway"
   security_group_id            = aws_security_group.discovery[0].id
   referenced_security_group_id = aws_security_group.vpc_link[0].id
@@ -113,7 +114,7 @@ resource "aws_apigatewayv2_integration" "alb" {
 }
 
 resource "aws_apigatewayv2_integration" "nlb" {
-  for_each               = local.gateway_nlb ? local.ports : {}
+  for_each               = local.gateway_service_ports
   api_id                 = aws_apigatewayv2_api.app[0].id
   integration_type       = "HTTP_PROXY"
   integration_method     = "ANY"

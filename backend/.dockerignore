@@ -3,6 +3,7 @@
 !ci-artifact/service.jar
 !services/identity-service/pom.xml
 !services/patient-service/pom.xml
+!services/appointment-service/pom.xml
 !services/identity-service/src/main/java/**/*.java
 !services/identity-service/src/main/resources/application.yaml
 !services/identity-service/src/main/resources/application-local.yaml
@@ -11,3 +12,7 @@
 !services/patient-service/src/main/resources/application.yaml
 !services/patient-service/src/main/resources/application-local.yaml
 !services/patient-service/src/main/resources/db/migration/*.sql
+!services/appointment-service/src/main/java/**/*.java
+!services/appointment-service/src/main/resources/application.yaml
+!services/appointment-service/src/main/resources/application-local.yaml
+!services/appointment-service/src/main/resources/db/migration/*.sql

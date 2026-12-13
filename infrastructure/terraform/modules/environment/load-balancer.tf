@@ -7,15 +7,21 @@ locals {
 
   # The probes use the existing HTTPS API ports. ECS separately checks application health on loopback.
   alb_probe_paths = {
-    identity = "/api/v1/permissions"
-    patient  = "/api/v1/patients"
+    identity    = "/api/v1/permissions"
+    patient     = "/api/v1/patients"
+    appointment = "/actuator/health/readiness"
+  }
+  alb_probe_matchers = {
+    identity    = "401"
+    patient     = "401"
+    appointment = "200"
   }
 
   # QA Pages uses same-origin requests. The other profiles leave preflight to Spring.
   api_preflight_methods = local.qa_pages ? [] : ["OPTIONS"]
 
   # One allowlist for both layers.
-  api_paths = {
+  api_paths = merge({
     "/api/v1/auth/login"                = { service = "identity", methods = ["POST"] }
     "/api/v1/auth/refresh"              = { service = "identity", methods = ["POST"] }
     "/api/v1/auth/logout"               = { service = "identity", methods = ["POST"] }
@@ -36,7 +42,19 @@ locals {
     "/api/v1/patients/{id}/status"      = { service = "patient", methods = ["PATCH"] }
     "/api/v1/patients/{id}/assignment"  = { service = "patient", methods = ["PUT"] }
     "/api/v1/patients/{id}/assignments" = { service = "patient", methods = ["GET"] }
-  }
+    }, local.appointment_enabled ? {
+    "/api/v1/appointments"                                               = { service = "appointment", methods = ["GET", "POST"] }
+    "/api/v1/appointments/{appointmentId}"                               = { service = "appointment", methods = ["GET", "PUT"] }
+    "/api/v1/appointments/{appointmentId}/availability"                  = { service = "appointment", methods = ["GET"] }
+    "/api/v1/appointments/{appointmentId}/patient"                       = { service = "appointment", methods = ["GET"] }
+    "/api/v1/appointments/{appointmentId}/history"                       = { service = "appointment", methods = ["GET"] }
+    "/api/v1/appointments/{appointmentId}/status"                        = { service = "appointment", methods = ["PATCH"] }
+    "/api/v1/appointments/availability"                                  = { service = "appointment", methods = ["GET"] }
+    "/api/v1/appointments/patients"                                      = { service = "appointment", methods = ["GET"] }
+    "/api/v1/appointments/schedules/{doctorId}"                          = { service = "appointment", methods = ["GET", "PUT"] }
+    "/api/v1/appointments/schedules/{doctorId}/exceptions"               = { service = "appointment", methods = ["POST"] }
+    "/api/v1/appointments/schedules/{doctorId}/exceptions/{exceptionId}" = { service = "appointment", methods = ["PUT"] }
+  } : {})
 }
 
 resource "aws_security_group" "alb" {
@@ -47,7 +65,7 @@ resource "aws_security_group" "alb" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
-  for_each                     = local.load_balancer ? local.ports : {}
+  for_each                     = local.load_balancer ? local.enabled_service_ports : {}
   description                  = "ALB HTTPS and health checks to ${each.key}"
   security_group_id            = aws_security_group.alb[0].id
   referenced_security_group_id = aws_security_group.app[each.key].id
@@ -57,7 +75,7 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "app_from_alb" {
-  for_each                     = local.load_balancer ? local.ports : {}
+  for_each                     = local.load_balancer ? local.enabled_service_ports : {}
   description                  = "HTTPS from the internal ALB to ${each.key}"
   security_group_id            = aws_security_group.app[each.key].id
   referenced_security_group_id = aws_security_group.alb[0].id
@@ -78,7 +96,7 @@ resource "aws_lb" "app" {
 }
 
 resource "aws_lb_target_group" "app" {
-  for_each             = local.load_balancer ? local.ports : {}
+  for_each             = local.load_balancer ? local.enabled_service_ports : {}
   name                 = "${local.name}-${each.key}"
   port                 = each.value
   protocol             = "HTTPS"
@@ -89,7 +107,7 @@ resource "aws_lb_target_group" "app" {
   health_check {
     protocol            = "HTTPS"
     path                = local.alb_probe_paths[each.key]
-    matcher             = "401"
+    matcher             = local.alb_probe_matchers[each.key]
     interval            = var.name == "qa" && each.key == "identity" ? 15 : 60
     timeout             = 5
     healthy_threshold   = 2
@@ -131,7 +149,7 @@ resource "aws_lb_listener" "qa_pages" {
 }
 
 resource "aws_lb_listener" "qa_discovery" {
-  for_each          = local.qa_pages ? local.ports : {}
+  for_each          = local.qa_pages ? local.enabled_service_ports : {}
   load_balancer_arn = aws_lb.app[0].arn
   port              = each.value
   protocol          = "HTTPS"
@@ -161,7 +179,7 @@ resource "aws_lb_listener_rule" "api" {
 
   condition {
     path_pattern {
-      regex_values = ["^${replace(each.key, "{id}", local.api_id_pattern)}$"]
+      regex_values = ["^${replace(replace(replace(replace(each.key, "{id}", local.api_id_pattern), "{appointmentId}", local.api_id_pattern), "{doctorId}", local.api_id_pattern), "{exceptionId}", local.api_id_pattern)}$"]
     }
   }
 

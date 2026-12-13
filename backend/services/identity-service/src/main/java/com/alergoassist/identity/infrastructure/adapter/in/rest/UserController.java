@@ -2,6 +2,7 @@ package com.alergoassist.identity.infrastructure.adapter.in.rest;
 
 import com.alergoassist.identity.application.port.in.UserManagementUseCase;
 import com.alergoassist.identity.application.port.in.UserManagementUseCase.UserFilter;
+import com.alergoassist.identity.domain.exception.IdentityException;
 import com.alergoassist.identity.domain.model.User;
 import com.alergoassist.identity.domain.model.UserStatus;
 import io.swagger.v3.oas.annotations.Operation;
@@ -117,5 +118,20 @@ public class UserController {
         User user = identity.user(id);
         List<String> roles = user.roles().contains("DOCTOR") ? List.of("DOCTOR") : List.of();
         return new DoctorVerification(user.id(), user.status(), roles);
+    }
+
+    @GetMapping("/internal/v1/appointments/doctors/{id}/verification")
+    @Operation(summary = "Verify an active doctor for an appointment")
+    DoctorVerification appointmentVerification(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        List<String> roles = jwt.getClaimAsStringList("roles");
+        boolean staff = roles.contains("ADMIN") || roles.contains("ASSISTANT");
+        if (!staff && !(roles.contains("DOCTOR") && id.toString().equals(jwt.getSubject()))) {
+            throw IdentityException.forbidden();
+        }
+        DoctorVerification doctor = verification(id);
+        if (doctor.status() != UserStatus.ACTIVE || doctor.roles().isEmpty()) {
+            throw IdentityException.notFound();
+        }
+        return doctor;
     }
 }

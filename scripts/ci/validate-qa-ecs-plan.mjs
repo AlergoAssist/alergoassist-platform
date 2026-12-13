@@ -9,11 +9,14 @@ const plan = JSON.parse(readFileSync(planPath, 'utf8'))
 const images = JSON.parse(readFileSync(imagesPath, 'utf8'))
 const services = JSON.parse(readFileSync(servicesPath, 'utf8'))
 
-if (JSON.stringify(Object.keys(images).sort()) !== JSON.stringify(['identity', 'patient'])) {
-  throw new Error('The image map must contain exactly Identity and Patient digests.')
+const supportedServices = ['appointment', 'identity', 'patient']
+const imageKeys = Object.keys(images).sort()
+if (JSON.stringify(imageKeys) !== JSON.stringify(['identity', 'patient'])
+  && JSON.stringify(imageKeys) !== JSON.stringify(supportedServices)) {
+  throw new Error('The image map must contain Identity and Patient, with Appointment when deployed.')
 }
-if (!Array.isArray(services) || services.some((service) => !['identity', 'patient'].includes(service)) || new Set(services).size !== services.length) {
-  throw new Error('Changed services must be a unique subset of Identity and Patient.')
+if (!Array.isArray(services) || services.some((service) => !supportedServices.includes(service)) || new Set(services).size !== services.length) {
+  throw new Error('Changed services must be a unique subset of Identity, Patient and Appointment.')
 }
 
 const allowedTaskActions = new Set(['["delete","create"]', '["create","delete"]'])

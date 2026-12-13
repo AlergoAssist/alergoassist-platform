@@ -75,7 +75,7 @@ logging:
       console: ecs
 
 springdoc:
-  paths-to-match: /api/v1/patients,/api/v1/patients/**
+  paths-to-match: /api/v1/patients,/api/v1/patients/**,/internal/v1/appointments/patients,/internal/v1/appointments/patients/**
   override-with-generic-response: false
   api-docs:
     enabled: ${PATIENT_SWAGGER_ENABLED:false}

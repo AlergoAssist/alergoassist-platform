@@ -10,6 +10,119 @@ servers:
 security:
 - bearerAuth: []
 paths:
+  /internal/v1/appointments/patients/{id}/display-name:
+    get:
+      operationId: getAppointmentPatientName
+      summary: Read the name of a patient for appointment display
+      description: ADMIN and ASSISTANT may verify any patient. DOCTOR needs a current or historical assignment.
+      x-required-permission: PATIENT_APPOINTMENT_CONTEXT
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Minimal patient name
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [patientId, firstName, lastName]
+                properties:
+                  patientId: {type: string, format: uuid}
+                  firstName: {type: string}
+                  lastName: {type: string}
+        '401':
+          description: Invalid access token
+        '403':
+          description: Insufficient authorization
+        '404':
+          description: Patient absent or out of scope
+  /internal/v1/appointments/patients/{id}/rescheduling-eligibility:
+    get:
+      operationId: verifyActivePatientForRescheduling
+      summary: Verify that a patient is active for rescheduling
+      description: ADMIN and ASSISTANT may verify any active patient. DOCTOR needs a current or historical assignment. Returns no patient fields.
+      x-required-permission: PATIENT_APPOINTMENT_CONTEXT
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '204':
+          description: The patient is eligible. The response has no body.
+        '401':
+          description: Invalid access token
+        '403':
+          description: Insufficient authorization
+        '404':
+          description: Patient absent, inactive or out of scope
+  /internal/v1/appointments/patients:
+    get:
+      operationId: searchAppointmentPatientContexts
+      summary: Search active patients with a current assignment
+      description: ADMIN and ASSISTANT can search eligible patients. A doctor acting alone sees only their own assignments.
+      x-required-permission: PATIENT_APPOINTMENT_CONTEXT
+      parameters:
+      - name: search
+        in: query
+        schema: {type: string, maxLength: 100}
+        description: Case-insensitive literal substring of the patient's full name.
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      - name: size
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      responses:
+        '200':
+          description: Scoped page ordered by last name and patient ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentContextPage'
+        '400':
+          description: Invalid search parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Invalid access token
+        '403':
+          description: Insufficient authorization
+  /internal/v1/appointments/patients/{id}:
+    get:
+      operationId: getAppointmentPatientContext
+      summary: Read an active patient's current assignment context
+      x-required-permission: PATIENT_APPOINTMENT_CONTEXT
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Eligible patient context
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentContext'
+        '400':
+          description: Invalid request
+        '401':
+          description: Invalid access token
+        '403':
+          description: Insufficient authorization
+        '404':
+          description: Patient absent, ineligible or out of scope
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/patients:
     post:
       operationId: createPatient
@@ -436,6 +549,29 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    AppointmentContext:
+      type: object
+      additionalProperties: false
+      required: [patientId, firstName, lastName, patientStatus, doctorId, assignmentId]
+      properties:
+        patientId: {type: string, format: uuid}
+        firstName: {type: string}
+        lastName: {type: string}
+        patientStatus: {type: string, enum: [ACTIVE]}
+        doctorId: {type: string, format: uuid}
+        assignmentId: {type: string, format: uuid}
+    AppointmentContextPage:
+      type: object
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/AppointmentContext'
+        page: {type: integer, minimum: 0}
+        size: {type: integer, minimum: 1}
+        totalElements: {type: integer, minimum: 0}
+        totalPages: {type: integer, minimum: 0}
     PatientSex:
       type: string
       enum:

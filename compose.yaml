@@ -53,9 +53,31 @@ services:
       retries: 5
       start_period: 10s
 
+  appointment-db:
+    image: postgres:16.16
+    profiles: [appointment]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${APPOINTMENT_DB_NAME:-appointment_db}
+      POSTGRES_USER: ${APPOINTMENT_DB_USER:-appointment_user}
+      POSTGRES_PASSWORD: ${APPOINTMENT_DB_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${APPOINTMENT_DB_PORT:-5435}:5432"
+    volumes:
+      - appointment-db-data:/var/lib/postgresql/data
+    networks:
+      - alergoassist-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 volumes:
   identity-db-data:
   patient-db-data:
+  appointment-db-data:
 
 networks:
   alergoassist-network:

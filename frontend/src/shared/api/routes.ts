@@ -1,10 +1,12 @@
 import { authRoutes } from '../../features/auth/data-access/routes.ts'
+import { appointmentRoutes } from '../../features/appointments/data-access/routes.ts'
 import { patientRoutes } from '../../features/patients/data-access/routes.ts'
 import { userRoutes } from '../../features/users/data-access/routes.ts'
 
 export const proxyContexts = {
   identity: '^/api/v1/(?:auth|users|roles|permissions)(?=/|\\?|$)',
   patient: '^/api/v1/patients(?=/|\\?|$)',
+  appointment: '^/api/v1/appointments(?=/|\\?|$)',
 } as const
 
 export function resolveApiRoute(method: string, requestTarget: string) {
@@ -29,5 +31,9 @@ export function resolveApiRoute(method: string, requestTarget: string) {
 
   if (patientRoutes.some(matches)) {
     return { service: 'patient', cookies: false, csrf: false } as const
+  }
+
+  if (appointmentRoutes.some(matches)) {
+    return { service: 'appointment', cookies: false, csrf: false } as const
   }
 }

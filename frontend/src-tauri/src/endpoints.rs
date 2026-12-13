@@ -50,6 +50,16 @@ fn endpoint(value: Option<&str>, local: bool, default: &str) -> Option<Url> {
     Some(url)
 }
 
+pub fn appointment(profile: &str, value: Option<&str>) -> Result<Option<Url>, &'static str> {
+    let local = profile == "local";
+    if !local && value.is_none() {
+        return Ok(None);
+    }
+    endpoint(value, local, "http://127.0.0.1:8083")
+        .map(Some)
+        .ok_or("Invalid ALERGOASSIST_DESKTOP_APPOINTMENT_URL")
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse;

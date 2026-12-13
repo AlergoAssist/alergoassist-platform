@@ -96,8 +96,8 @@ test('rejects a scratch initializer that has not stopped successfully', () => {
   }
 })
 
-test('passes every replica ARN as a separate argument for both services', () => {
-  const services = [fixture('identity'), fixture('patient')]
+test('passes every replica ARN as a separate argument for all supported services', () => {
+  const services = [fixture('identity'), fixture('patient'), fixture('appointment')]
   const responses = services.flatMap(({ service, revision, arns, definitions, response }) => [
     `    describe-services+${service}) printf '%s\\n' $'ACTIVE\\t2\\t2\\t0\\t${revision}' ;;`,
     `    describe-task-definition+${revision}) printf '%s\\n' '${JSON.stringify(definitions)}' ;;`,
@@ -119,7 +119,7 @@ test('passes every replica ARN as a separate argument for both services', () => 
     'source scripts/ci/verify-qa-ecs.sh "$@"',
   ].join('\n')
 
-  const result = spawnSync(process.env.QA_TEST_BASH || 'bash', ['-s', '--', ...services.map(({ image }) => image)], {
+  const result = spawnSync(process.env.QA_TEST_BASH || 'bash', ['-s', '--', ...services.map(({ service, image }) => service + '=' + image)], {
     cwd: root,
     input: bashMock + '\n',
     encoding: 'utf8',
@@ -128,4 +128,5 @@ test('passes every replica ARN as a separate argument for both services', () => 
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /identity: ACTIVE, 2\/2 healthy tasks/)
   assert.match(result.stdout, /patient: ACTIVE, 2\/2 healthy tasks/)
+  assert.match(result.stdout, /appointment: ACTIVE, 2\/2 healthy tasks/)
 })

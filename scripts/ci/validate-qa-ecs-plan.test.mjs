@@ -10,6 +10,7 @@ const script = fileURLToPath(new URL('./validate-qa-ecs-plan.mjs', import.meta.u
 const imageMap = {
   identity: { repository: 'alergoassist/identity-service', digest: `sha256:${'a'.repeat(64)}` },
   patient: { repository: 'alergoassist/patient-service', digest: `sha256:${'b'.repeat(64)}` },
+  appointment: { repository: 'alergoassist/appointment-service', digest: `sha256:${'c'.repeat(64)}` },
 }
 const taskAddress = 'module.environment.aws_ecs_task_definition.app["identity"]'
 const serviceAddress = 'module.environment.aws_ecs_service.app["identity"]'
@@ -66,7 +67,7 @@ function validPlan(service = 'identity') {
   }
 }
 
-for (const service of ['identity', 'patient']) {
+for (const service of ['identity', 'patient', 'appointment']) {
   test(`accepts an image-only task definition and a known new service revision for ${service}`, () => {
     const result = runValidator(validPlan(service), [service])
     assert.equal(result.status, 0, result.stderr)

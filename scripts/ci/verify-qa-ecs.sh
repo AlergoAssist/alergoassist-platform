@@ -2,12 +2,24 @@
 set -euo pipefail
 
 cluster=alergoassist-qa
-services=(identity patient)
-images=("${1:?Identity image is required}" "${2:?Patient image is required}")
+declare -A images=()
+for pair in "$@"; do
+  service="${pair%%=*}"
+  image="${pair#*=}"
+  if [[ "$service" != identity && "$service" != patient && "$service" != appointment ]] || [[ "$image" == "$pair" || -z "$image" ]]; then
+    echo "Expected service=image arguments for Identity, Patient or Appointment." >&2
+    exit 1
+  fi
+  images["$service"]="$image"
+done
+services=(identity patient appointment)
 
 for index in "${!services[@]}"; do
   service="${services[index]}"
-  image="${images[index]}"
+  image="${images[$service]:-}"
+  if [[ -z "$image" ]]; then
+    continue
+  fi
   state="$(aws ecs describe-services --cluster "$cluster" --services "$service" \
     --query 'services[0].[status,desiredCount,runningCount,pendingCount,taskDefinition]' --output text)"
   read -r status desired running pending revision <<< "$state"

@@ -75,6 +75,11 @@ class PatientSecurity {
                     requests.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/liveness",
                                     "/actuator/health/readiness").permitAll()
                             .requestMatchers(HttpMethod.GET, "/actuator/prometheus").hasRole("ADMIN")
+                            .requestMatchers(HttpMethod.GET, "/internal/v1/appointments/patients",
+                                    "/internal/v1/appointments/patients/{id}",
+                                    "/internal/v1/appointments/patients/{id}/rescheduling-eligibility",
+                                    "/internal/v1/appointments/patients/{id}/display-name")
+                            .access(allowed(RequestActor::canReadAppointmentContext))
                             .requestMatchers(HttpMethod.POST, PATIENTS).access(allowed(actor -> actor.canAssist("PATIENT_CREATE")))
                             .requestMatchers(HttpMethod.GET, PATIENTS, PATIENT).access(allowed(RequestActor::canReadPatients))
                             .requestMatchers(HttpMethod.PUT, PATIENT).access(allowed(actor -> actor.canAssist("PATIENT_UPDATE")))
