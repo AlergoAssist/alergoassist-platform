@@ -19,7 +19,12 @@ locals {
   appointment_enabled = var.name == "qa" && (
     local.settings.appointment_enabled || contains(keys(local.settings.images), "appointment")
   )
-  services       = toset(concat(["identity", "patient"], local.appointment_enabled ? ["appointment"] : []))
+  consultation_enabled = var.name == "qa" && local.settings.consultation_enabled
+  services = toset(concat(
+    ["identity", "patient"],
+    local.appointment_enabled ? ["appointment"] : [],
+    local.consultation_enabled ? ["consultation"] : [],
+  ))
   active_runtime = local.settings.runtime != "none"
   fargate        = local.settings.runtime == "fargate"
   ec2            = local.settings.runtime == "ec2"
@@ -46,7 +51,11 @@ locals {
       digest     = "sha256:2e378f3a8ff04a428ccd8c00370111ceac181994b004bdd2f16dc05b2b88702a"
     }
   }
-  images = length(local.settings.images) == 0 ? local.published_images : local.settings.images
+  raw_images = length(local.settings.images) == 0 ? local.published_images : local.settings.images
+  images = {
+    for service, image in local.raw_images : service => image
+    if service != "consultation" || local.consultation_enabled
+  }
 }
 
 resource "terraform_data" "guardrails" {
@@ -134,6 +143,10 @@ resource "terraform_data" "guardrails" {
       error_message = "QA NLB ingress requires a distinct publicly certifiable TLS server name for every enabled service."
     }
     precondition {
+      condition     = !local.consultation_enabled || !local.gateway_nlb
+      error_message = "Consultation gRPC-Web routing requires the ALB ingress; the existing private NLB gateway exposes native service ports only."
+    }
+    precondition {
       condition = (var.name == "qa" || length(local.settings.cors_allowed_origins) == 0) && alltrue([
         for origin in local.settings.cors_allowed_origins :
         can(regex("^https://${local.public_dns_name}$", origin))
@@ -180,6 +193,21 @@ resource "terraform_data" "guardrails" {
     precondition {
       condition     = !local.settings.private_nlb_discovery || (var.name == "qa" && local.fargate && local.settings.patient_identity_private_ca)
       error_message = "Private NLB discovery requires QA Fargate with the Patient private CA truststore."
+    }
+    precondition {
+      condition     = !local.consultation_enabled || local.appointment_enabled
+      error_message = "Consultation requires Appointment in the same environment."
+    }
+    precondition {
+      condition = !local.consultation_enabled || (
+        contains(keys(local.images), "consultation") &&
+        can(regex("^sha256:[a-f0-9]{64}$", local.images.consultation.digest))
+      )
+      error_message = "Consultation requires an explicit immutable SHA-256 image digest when enabled."
+    }
+    precondition {
+      condition     = !contains(keys(local.settings.images), "consultation") || var.name == "qa"
+      error_message = "Consultation infrastructure is prepared for QA only until its production block is approved."
     }
     precondition {
       condition = (

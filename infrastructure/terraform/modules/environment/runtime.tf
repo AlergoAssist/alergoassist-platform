@@ -1,14 +1,90 @@
 locals {
   ports = {
-    identity    = 8081
-    patient     = 8082
-    appointment = 8083
+    identity     = 8081
+    patient      = 8082
+    appointment  = 8083
+    consultation = 8084
   }
   health_paths = {
-    identity    = "/actuator/health"
-    patient     = "/actuator/health/readiness"
-    appointment = "/actuator/health/readiness"
+    identity     = "/actuator/health"
+    patient      = "/actuator/health/readiness"
+    appointment  = "/actuator/health/readiness"
+    consultation = "/actuator/health/readiness"
   }
+  ingress_ports = {
+    for service, port in merge(local.ports, local.consultation_enabled ? { consultation = 8085 } : {}) :
+    service => port if contains(local.services, service)
+  }
+  consultation_envoy_configuration = jsonencode({
+    admin = {
+      access_log_path = "/dev/stdout"
+      address         = { socket_address = { address = "127.0.0.1", port_value = 9901 } }
+    }
+    static_resources = {
+      listeners = [{
+        name    = "grpc_web_listener"
+        address = { socket_address = { address = "0.0.0.0", port_value = 8085 } }
+        filter_chains = [{ filters = [{
+          name = "envoy.filters.network.http_connection_manager"
+          typed_config = {
+            "@type"     = "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager"
+            stat_prefix = "consultation_grpc_web"
+            codec_type  = "AUTO"
+            access_log = [{
+              name         = "envoy.access_loggers.stdout"
+              typed_config = { "@type" = "type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog" }
+            }]
+            route_config = {
+              name = "consultation_route"
+              virtual_hosts = [{
+                name    = "consultation"
+                domains = ["*"]
+                cors = {
+                  allow_origin_string_match = [for origin in local.settings.cors_allowed_origins : { exact = origin }]
+                  allow_methods             = "POST,OPTIONS"
+                  allow_headers             = "authorization,content-type,x-grpc-web,x-correlation-id,grpc-timeout"
+                  expose_headers            = "grpc-status,grpc-message"
+                }
+                routes = [
+                  { match = { path = "/ready" }, direct_response = { status = 200 } },
+                  { match = { prefix = "/grpc/consultation/" }, route = { cluster = "consultation_service", prefix_rewrite = "/", timeout = "10s" } },
+                ]
+              }]
+            }
+            http_filters = [
+              { name = "envoy.filters.http.cors", typed_config = { "@type" = "type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors" } },
+              { name = "envoy.filters.http.grpc_web", typed_config = { "@type" = "type.googleapis.com/envoy.extensions.filters.http.grpc_web.v3.GrpcWeb" } },
+              { name = "envoy.filters.http.router", typed_config = { "@type" = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router" } },
+            ]
+          }
+        }] }]
+      }]
+      clusters = [{
+        name                   = "consultation_service"
+        type                   = "STATIC"
+        connect_timeout        = "1s"
+        lb_policy              = "ROUND_ROBIN"
+        http2_protocol_options = {}
+        load_assignment = {
+          cluster_name = "consultation_service"
+          endpoints    = [{ lb_endpoints = [{ endpoint = { address = { socket_address = { address = "127.0.0.1", port_value = 9094 } } } }] }]
+        }
+        transport_socket = {
+          name = "envoy.transport_sockets.tls"
+          typed_config = {
+            "@type" = "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext"
+            sni     = local.settings.consultation_grpc_server_name
+            common_tls_context = {
+              validation_context = {
+                trusted_ca                    = { filename = "/etc/envoy/consultation-ca.pem" }
+                match_typed_subject_alt_names = [{ san_type = "DNS", matcher = { exact = local.settings.consultation_grpc_server_name } }]
+              }
+            }
+          }
+        }
+      }]
+    }
+  })
   env = {
     for service in local.active_runtime ? local.services : toset([]) : service => merge({
       SERVER_ADDRESS                = "0.0.0.0"
@@ -27,13 +103,21 @@ locals {
       PATIENT_JWT_AUDIENCE              = "alergoassist-api-${var.name}"
       PATIENT_IDENTITY_BASE_URL         = "https://identity.${local.namespace}:8081"
       PATIENT_IDENTITY_ALLOW_LOCAL_HTTP = "false"
-      } : {
+      } : service == "appointment" ? {
       APPOINTMENT_JWT_ISSUER        = "urn:alergoassist:identity:${var.name}"
       APPOINTMENT_JWT_AUDIENCE      = "alergoassist-api-${var.name}"
       APPOINTMENT_IDENTITY_BASE_URL = "https://identity.${local.namespace}:8081"
       APPOINTMENT_PATIENT_BASE_URL  = "https://patient.${local.namespace}:8082"
       APPOINTMENT_ALLOW_LOCAL_HTTP  = "false"
       APPOINTMENT_SCHEDULE_ZONE     = "America/Guayaquil"
+      } : {
+      CONSULTATION_JWT_ISSUER            = "urn:alergoassist:identity:${var.name}"
+      CONSULTATION_JWT_AUDIENCE          = "alergoassist-api-${var.name}"
+      CONSULTATION_APPOINTMENT_ORIGIN    = "https://appointment.${local.namespace}:8083"
+      CONSULTATION_GRPC_PORT             = "9094"
+      CONSULTATION_GRPC_TLS_ENABLED      = "true"
+      CONSULTATION_GRPC_REQUIRE_DEADLINE = "true"
+      CONSULTATION_KAFKA_ENABLED         = "false"
       }, length(local.settings.cors_allowed_origins) > 0 ? {
       "${upper(service)}_ALLOWED_ORIGINS" = join(",", local.settings.cors_allowed_origins)
       } : {}, contains(keys(local.gateway_tls_server_names), service) ? {
@@ -69,17 +153,33 @@ locals {
       service == "patient" && local.settings.patient_identity_private_ca ? {
         PATIENT_TLS_TRUSTSTORE_B64 = "identity_tls_truststore_b64"
       } : {},
+      service == "consultation" ? {
+        APPOINTMENT_TLS_TRUSTSTORE_B64 = "appointment_tls_truststore_b64"
+        GRPC_CERTIFICATE_PEM           = "grpc_certificate_pem"
+        GRPC_PRIVATE_KEY_PEM           = "grpc_private_key_pem"
+      } : {},
       service == "identity" && local.settings.ad != null ? local.ad_secret_fields : {}
     )
   }
+  envoy_secret_fields = {
+    for service in local.services : service => service == "consultation" ? {
+      ENVOY_UPSTREAM_CA_PEM = "consultation_grpc_ca_pem"
+    } : {}
+  }
   workloads = {
     for service, env in local.env : service => {
-      image         = try("${local.shared_account}.dkr.ecr.${local.region}.amazonaws.com/${local.images[service].repository}@${local.images[service].digest}", "")
-      port          = local.ports[service]
-      env           = env
-      secret_arn    = try(aws_secretsmanager_secret.application[service].arn, "")
-      secret_fields = local.service_secret_fields[service]
-      entrypoint    = ["/bin/sh", "-ec"]
+      image               = try("${local.shared_account}.dkr.ecr.${local.region}.amazonaws.com/${local.images[service].repository}@${local.images[service].digest}", "")
+      port                = local.ports[service]
+      edge_port           = local.ingress_ports[service]
+      edge_container_name = service == "consultation" ? "envoy" : service
+      envoy_enabled       = service == "consultation"
+      envoy_image         = local.settings.consultation_envoy_image
+      envoy_config        = local.consultation_envoy_configuration
+      env                 = env
+      secret_arn          = try(aws_secretsmanager_secret.application[service].arn, "")
+      secret_fields       = local.service_secret_fields[service]
+      envoy_secret_fields = local.envoy_secret_fields[service]
+      entrypoint          = ["/bin/sh", "-ec"]
       command = [replace(
         templatefile("${path.module}/start.sh.tftpl", {
           identity                    = service == "identity"
@@ -87,13 +187,15 @@ locals {
           ec2                         = local.ec2
           patient_identity_private_ca = service == "patient" && local.settings.patient_identity_private_ca
           appointment                 = service == "appointment"
+          consultation                = service == "consultation"
           gateway_tls                 = contains(keys(local.gateway_tls_server_names), service)
           fields                      = keys(local.service_secret_fields[service])
         }),
         "\r\n",
         "\n",
       )]
-      healthcheck = "wget -q -T 3 -O /dev/null http://127.0.0.1:9090${local.health_paths[service]}"
+      healthcheck      = "wget -q -T 3 -O /dev/null http://127.0.0.1:9090${local.health_paths[service]}"
+      additional_ports = service == "consultation" ? [9094] : []
     }
   }
 }
@@ -153,56 +255,113 @@ resource "aws_ecs_task_definition" "app" {
     configure_at_launch = false
   }
 
-  container_definitions = jsonencode([{
-    name                   = "prepare-scratch"
-    image                  = each.value.image
-    user                   = "0:0"
-    essential              = false
-    readonlyRootFilesystem = true
-    entryPoint             = ["/bin/sh", "-ec"]
-    command                = ["chmod 1777 /tmp"]
-    mountPoints            = [{ sourceVolume = "scratch", containerPath = "/tmp", readOnly = false }]
-    linuxParameters        = { capabilities = { add = [], drop = ["ALL"] } }
-    environment            = []
-    portMappings           = []
-    systemControls         = []
-    volumesFrom            = []
-    }, {
-    name                   = each.key
-    image                  = each.value.image
-    user                   = "10001:10001"
-    essential              = true
-    readonlyRootFilesystem = true
-    mountPoints            = [{ sourceVolume = "scratch", containerPath = "/tmp", readOnly = false }]
-    dependsOn              = [{ containerName = "prepare-scratch", condition = "SUCCESS" }]
-    linuxParameters        = { capabilities = { add = [], drop = ["ALL"] } }
-    entryPoint             = each.value.entrypoint
-    command                = each.value.command
-    portMappings           = [{ containerPort = each.value.port, hostPort = each.value.port, protocol = "tcp" }]
-    systemControls         = []
-    volumesFrom            = []
-    environment            = [for name, value in each.value.env : { name = name, value = value }]
-    secrets = [
-      for name, field in each.value.secret_fields :
-      { name = name, valueFrom = "${each.value.secret_arn}:${field}::" }
-    ]
-    healthCheck = {
-      command     = ["CMD-SHELL", each.value.healthcheck]
-      interval    = 10
-      timeout     = 5
-      retries     = 5
-      startPeriod = 90
-    }
-    logConfiguration = {
-      logDriver = "awslogs"
-      options = {
-        awslogs-group         = aws_cloudwatch_log_group.app[each.key].name
-        awslogs-region        = local.region
-        awslogs-stream-prefix = "ecs"
-        mode                  = "non-blocking"
+  volume {
+    name                = "envoy-config"
+    configure_at_launch = false
+  }
+
+  container_definitions = jsonencode(concat([
+    {
+      name                   = "prepare-scratch"
+      image                  = each.value.image
+      user                   = "0:0"
+      essential              = false
+      readonlyRootFilesystem = true
+      entryPoint             = ["/bin/sh", "-ec"]
+      command                = ["chmod 1777 /tmp"]
+      mountPoints            = [{ sourceVolume = "scratch", containerPath = "/tmp", readOnly = false }]
+      linuxParameters        = { capabilities = { add = [], drop = ["ALL"] } }
+      environment            = []
+      portMappings           = []
+      systemControls         = []
+      volumesFrom            = []
+    },
+    ], each.value.envoy_enabled ? tolist([
+      {
+        name                   = "prepare-envoy"
+        image                  = each.value.image
+        user                   = "0:0"
+        essential              = false
+        readonlyRootFilesystem = true
+        entryPoint             = ["/bin/sh", "-ec"]
+        command                = ["printf '%s' \"$${ENVOY_CONFIG_YAML:?}\" > /config/envoy.yaml; printf '%s' \"$${ENVOY_UPSTREAM_CA_PEM:?}\" > /config/consultation-ca.pem; chmod 0644 /config/envoy.yaml /config/consultation-ca.pem"]
+        mountPoints            = [{ sourceVolume = "envoy-config", containerPath = "/config", readOnly = false }]
+        dependsOn              = [{ containerName = "prepare-scratch", condition = "SUCCESS" }]
+        linuxParameters        = { capabilities = { add = [], drop = ["ALL"] } }
+        environment            = [{ name = "ENVOY_CONFIG_YAML", value = each.value.envoy_config }]
+        secrets                = [for name, field in each.value.envoy_secret_fields : { name = name, valueFrom = "${each.value.secret_arn}:${field}::" }]
+        portMappings           = []
+        systemControls         = []
+        volumesFrom            = []
+      },
+    ]) : tolist([]), each.value.envoy_enabled ? tolist([
+      {
+        name                   = "envoy"
+        image                  = each.value.envoy_image
+        essential              = true
+        readonlyRootFilesystem = true
+        command                = ["envoy", "-c", "/etc/envoy/envoy.yaml", "--service-node", "consultation-envoy"]
+        mountPoints            = [{ sourceVolume = "envoy-config", containerPath = "/etc/envoy", readOnly = true }]
+        dependsOn = [
+          { containerName = "prepare-envoy", condition = "SUCCESS" },
+          { containerName = each.key, condition = "START" },
+        ]
+        linuxParameters = { capabilities = { add = [], drop = ["ALL"] } }
+        environment     = []
+        portMappings    = [{ containerPort = each.value.edge_port, hostPort = each.value.edge_port, protocol = "tcp" }]
+        systemControls  = []
+        volumesFrom     = []
+        logConfiguration = {
+          logDriver = "awslogs"
+          options = {
+            awslogs-group         = aws_cloudwatch_log_group.app[each.key].name
+            awslogs-region        = local.region
+            awslogs-stream-prefix = "envoy"
+            mode                  = "non-blocking"
+          }
+        }
+      },
+    ]) : tolist([]), [
+    {
+      name                   = each.key
+      image                  = each.value.image
+      user                   = "10001:10001"
+      essential              = true
+      readonlyRootFilesystem = true
+      mountPoints            = [{ sourceVolume = "scratch", containerPath = "/tmp", readOnly = false }]
+      dependsOn              = [{ containerName = "prepare-scratch", condition = "SUCCESS" }]
+      linuxParameters        = { capabilities = { add = [], drop = ["ALL"] } }
+      entryPoint             = each.value.entrypoint
+      command                = each.value.command
+      portMappings = concat(
+        [{ containerPort = each.value.port, hostPort = each.value.port, protocol = "tcp" }],
+        [for port in each.value.additional_ports : { containerPort = port, hostPort = port, protocol = "tcp" }],
+      )
+      systemControls = []
+      volumesFrom    = []
+      environment    = [for name, value in each.value.env : { name = name, value = value }]
+      secrets = [
+        for name, field in each.value.secret_fields :
+        { name = name, valueFrom = "${each.value.secret_arn}:${field}::" }
+      ]
+      healthCheck = {
+        command     = ["CMD-SHELL", each.value.healthcheck]
+        interval    = 10
+        timeout     = 5
+        retries     = 5
+        startPeriod = 90
       }
-    }
-  }])
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          awslogs-group         = aws_cloudwatch_log_group.app[each.key].name
+          awslogs-region        = local.region
+          awslogs-stream-prefix = "ecs"
+          mode                  = "non-blocking"
+        }
+      }
+    },
+  ]))
 }
 
 resource "aws_ecs_service" "app" {
@@ -229,13 +388,21 @@ resource "aws_ecs_service" "app" {
 
   dynamic "load_balancer" {
     for_each = concat(
-      local.load_balancer ? [aws_lb_target_group.app[each.key].arn] : [],
-      local.private_nlb_attached ? [aws_lb_target_group.discovery[each.key].arn] : [],
+      local.load_balancer ? [{
+        arn            = aws_lb_target_group.app[each.key].arn
+        container_name = each.value.edge_container_name
+        container_port = each.value.edge_port
+      }] : [],
+      local.private_nlb_attached ? [{
+        arn            = aws_lb_target_group.discovery[each.key].arn
+        container_name = each.key
+        container_port = each.value.port
+      }] : [],
     )
     content {
-      target_group_arn = load_balancer.value
-      container_name   = each.key
-      container_port   = each.value.port
+      target_group_arn = load_balancer.value.arn
+      container_name   = load_balancer.value.container_name
+      container_port   = load_balancer.value.container_port
     }
   }
 

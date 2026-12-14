@@ -190,6 +190,7 @@ run "prepared_idle" {
       length(aws_appautoscaling_policy.app) == 0,
       length(aws_vpc_endpoint.interface) == 0,
       length(aws_vpc_endpoint.s3) == 1,
+      toset(keys(local.ingress_ports)) == toset(["identity", "patient"]),
     ])
     error_message = "A prepared environment must create the two services at zero and keep paid network resources disabled."
   }
