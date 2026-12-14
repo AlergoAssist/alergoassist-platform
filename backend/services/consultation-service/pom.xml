@@ -13,9 +13,9 @@
   <name>Consultation Service</name>
 
   <properties>
-    <grpc.version>1.58.0</grpc.version>
-    <grpc.codegen.version>1.69.0</grpc.codegen.version>
-    <protobuf.version>4.29.3</protobuf.version>
+    <grpc.version>1.84.1</grpc.version>
+    <grpc.codegen.version>1.84.1</grpc.codegen.version>
+    <protobuf.version>4.36.2</protobuf.version>
   </properties>
 
   <dependencies>
