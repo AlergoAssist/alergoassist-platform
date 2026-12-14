@@ -12,6 +12,21 @@ const csrf = '__Host-identity-csrf=synthetic; Path=/; Secure; HttpOnly; SameSite
 const refresh =
   '__Host-identity-refresh=synthetic; Path=/; Expires=Mon, 30 Nov 2026 00:00:00 GMT; Secure; HttpOnly; SameSite=Strict'
 
+function grpcFrame(flags: number, payload: Uint8Array) {
+  const frame = new Uint8Array(5 + payload.length)
+  frame[0] = flags
+  new DataView(frame.buffer).setUint32(1, payload.length)
+  frame.set(payload, 5)
+  return frame
+}
+
+function grpcTrailer(status: string, message: string) {
+  return grpcFrame(
+    0x80,
+    new TextEncoder().encode(`grpc-status: ${status}\r\ngrpc-message: ${message}\r\n`),
+  )
+}
+
 function fixture(upstream = Response.json({})) {
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(upstream)
   const env = { PAGES_WEB_ORIGIN: web, API_ORIGIN: api, API_MTLS: { fetch } }
@@ -174,6 +189,117 @@ describe('QA Pages API proxy', () => {
     expect(response.headers.getSetCookie()).toEqual([])
     expect(response.headers.has('Access-Control-Allow-Origin')).toBe(false)
     expect(response.headers.has('X-CSRF-Token')).toBe(false)
+  })
+
+  it('forwards binary Consultation gRPC-Web requests and responses without JSON conversion', async () => {
+    const requestBytes = new Uint8Array([0, 0, 0, 0, 2, 8, 1])
+    const responseBytes = grpcFrame(0, new Uint8Array([10, 1, 65]))
+    const { fetch, send } = fixture(
+      new Response(responseBytes, {
+        headers: { 'Content-Type': 'application/grpc-web+proto' },
+      }),
+    )
+    const response = await send(
+      '/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/CreateDraft',
+      {
+        method: 'POST',
+        headers: {
+          Origin: web,
+          Authorization: 'Bearer synthetic',
+          Accept: 'application/grpc-web+proto',
+          'Content-Type': 'application/grpc-web+proto',
+          'X-Grpc-Web': '1',
+          'Grpc-Timeout': '10S',
+          'X-Correlation-ID': 'correlation-synthetic',
+        },
+        body: requestBytes,
+      },
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/grpc-web+proto')
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(responseBytes)
+    const [target, init] = fetch.mock.calls[0]
+    expect(String(target)).toBe(
+      `${api}/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/CreateDraft`,
+    )
+    expect(new Uint8Array(await new Response(init?.body).arrayBuffer())).toEqual(requestBytes)
+    expect(Object.fromEntries(new Headers(init?.headers))).toMatchObject({
+      authorization: 'Bearer synthetic',
+      accept: 'application/grpc-web+proto',
+      'content-type': 'application/grpc-web+proto',
+      'x-grpc-web': '1',
+      'grpc-timeout': '10S',
+      'x-correlation-id': 'correlation-synthetic',
+    })
+  })
+
+  it('preserves gRPC-Web trailer frames for backend status errors', async () => {
+    const body = grpcTrailer('7', 'permission denied')
+    const { send } = fixture(
+      new Response(body, {
+        headers: { 'Content-Type': 'application/grpc-web+proto' },
+      }),
+    )
+    const response = await send(
+      '/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/Get',
+      {
+        method: 'POST',
+        headers: {
+          Origin: web,
+          Authorization: 'Bearer synthetic',
+          Accept: 'application/grpc-web+proto',
+          'Content-Type': 'application/grpc-web+proto',
+        },
+        body: new Uint8Array([0, 0, 0, 0, 0]),
+      },
+    )
+
+    expect(response.status).toBe(200)
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(body)
+  })
+
+  it('handles Consultation preflight without forwarding an arbitrary request', async () => {
+    const { fetch, send } = fixture()
+    const response = await send(
+      '/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/Get',
+      {
+        method: 'OPTIONS',
+        headers: {
+          Origin: web,
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'authorization,content-type,x-grpc-web',
+        },
+      },
+    )
+
+    expect(response.status).toBe(204)
+    expect(response.headers.get('access-control-allow-origin')).toBe(web)
+    expect(response.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects non-binary Consultation requests and unauthorized paths', async () => {
+    const { fetch, send } = fixture()
+    expect(
+      (
+        await send('/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/Get', {
+          method: 'POST',
+          headers: { Origin: web, 'Content-Type': 'application/json' },
+          body: '{}',
+        })
+      ).status,
+    ).toBe(415)
+    expect((await send('/grpc/other/Service/Get', { method: 'POST' })).status).toBe(404)
+    expect(
+      (
+        await send('/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/Unknown', {
+          method: 'POST',
+          headers: { Origin: web },
+        })
+      ).status,
+    ).toBe(404)
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('leaves role checks to the backend and preserves deny and throttle responses', async () => {
