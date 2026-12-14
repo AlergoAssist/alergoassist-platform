@@ -1,0 +1,41 @@
+spring:
+  application.name: consultation-service
+  autoconfigure.exclude: org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
+  jpa:
+    open-in-view: false
+    hibernate.ddl-auto: validate
+    properties.hibernate.jdbc.time_zone: UTC
+  flyway.locations: classpath:db/migration
+  mvc.problemdetails.enabled: true
+  jackson.deserialization:
+    fail-on-unknown-properties: true
+    fail-on-trailing-tokens: true
+server:
+  port: 8084
+management:
+  endpoints.web.exposure.include: health
+  endpoint.health.show-details: never
+  endpoint.health.probes.enabled: true
+  endpoint.health.group.readiness.include: readinessState,db
+logging.structured.format.console: ecs
+consultation:
+  grpc:
+    port: ${CONSULTATION_GRPC_PORT:9094}
+    tls-enabled: ${CONSULTATION_GRPC_TLS_ENABLED:false}
+    certificate: ${CONSULTATION_GRPC_CERTIFICATE:}
+    private-key: ${CONSULTATION_GRPC_PRIVATE_KEY:}
+    max-message-bytes: ${CONSULTATION_GRPC_MAX_MESSAGE_BYTES:1048576}
+    require-deadline: ${CONSULTATION_GRPC_REQUIRE_DEADLINE:true}
+  appointment-origin: ${CONSULTATION_APPOINTMENT_ORIGIN:}
+  allow-local-http: ${CONSULTATION_ALLOW_LOCAL_HTTP:false}
+  connect-timeout: ${CONSULTATION_CONNECT_TIMEOUT:1s}
+  request-timeout: ${CONSULTATION_REQUEST_TIMEOUT:2s}
+  kafka:
+    enabled: ${CONSULTATION_KAFKA_ENABLED:false}
+    bootstrap: ${CONSULTATION_KAFKA_BOOTSTRAP:}
+    protocol: ${CONSULTATION_KAFKA_PROTOCOL:PLAINTEXT}
+    topic: ${CONSULTATION_KAFKA_TOPIC:consultation.events.v1}
+  security:
+    public-key-path: ${CONSULTATION_JWT_PUBLIC_KEY_PATH:}
+    issuer: ${CONSULTATION_JWT_ISSUER:urn:alergoassist:identity}
+    audience: ${CONSULTATION_JWT_AUDIENCE:alergoassist-api}

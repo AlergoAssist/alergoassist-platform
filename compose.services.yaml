@@ -87,6 +87,11 @@ services:
     networks: !override
       - appointment-data
 
+  consultation-db:
+    ports: !reset []
+    networks: !override
+      - consultation-data
+
   appointment-service:
     profiles: [appointment]
     build:
@@ -128,6 +133,50 @@ services:
           create_host_path: false
     networks:
       - appointment-data
+      - alergoassist-network
+      - appointment-messaging
+
+  consultation-service:
+    profiles: [appointment]
+    build:
+      context: ./backend
+      dockerfile: services/consultation-service/Dockerfile
+    depends_on:
+      consultation-db:
+        condition: service_healthy
+      appointment-service:
+        condition: service_started
+      appointment-kafka:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_DATASOURCE_URL: jdbc:postgresql://consultation-db:5432/${CONSULTATION_DB_NAME:-consultation_db}
+      SPRING_DATASOURCE_USERNAME: ${CONSULTATION_DB_USER:-consultation_user}
+      SPRING_DATASOURCE_PASSWORD: ${CONSULTATION_DB_PASSWORD:-}
+      CONSULTATION_APPOINTMENT_ORIGIN: http://appointment-service:8083
+      CONSULTATION_ALLOW_LOCAL_HTTP: "true"
+      CONSULTATION_JWT_PUBLIC_KEY_PATH: /run/alergoassist/jwt-public.pem
+      CONSULTATION_JWT_ISSUER: ${IDENTITY_JWT_ISSUER:-urn:alergoassist:identity}
+      CONSULTATION_JWT_AUDIENCE: ${IDENTITY_JWT_AUDIENCE:-alergoassist-api}
+      CONSULTATION_GRPC_PORT: 9094
+      CONSULTATION_GRPC_REQUIRE_DEADLINE: "true"
+      CONSULTATION_KAFKA_ENABLED: "true"
+      CONSULTATION_KAFKA_BOOTSTRAP: appointment-kafka:9092
+      CONSULTATION_KAFKA_TOPIC: ${CONSULTATION_KAFKA_TOPIC:-consultation.events.v1}
+      CONSULTATION_KAFKA_PROTOCOL: PLAINTEXT
+    ports:
+      - "127.0.0.1:${CONSULTATION_HTTP_PORT:-8084}:8084"
+      - "127.0.0.1:${CONSULTATION_GRPC_PORT:-9094}:9094"
+    volumes:
+      - type: bind
+        source: ${COMPOSE_JWT_PUBLIC_KEY_FILE:-../alergoassist-secrets/jwt-public.pem}
+        target: /run/alergoassist/jwt-public.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - consultation-data
       - alergoassist-network
       - appointment-messaging
 
@@ -185,4 +234,6 @@ networks:
   appointment-data:
     internal: true
   appointment-messaging:
+    internal: true
+  consultation-data:
     internal: true

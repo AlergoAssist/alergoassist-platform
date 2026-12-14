@@ -1,0 +1,260 @@
+name: alergoassist-ms04-e2e
+
+services:
+  identity-db:
+    image: postgres:16.16
+    environment:
+      POSTGRES_DB: identity_db
+      POSTGRES_USER: identity_user
+      POSTGRES_PASSWORD: ${MS04_E2E_IDENTITY_DB_PASSWORD:?required}
+    networks: [e2e-data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes: [identity-data:/var/lib/postgresql/data]
+
+  patient-db:
+    image: postgres:16.16
+    environment:
+      POSTGRES_DB: patient_db
+      POSTGRES_USER: patient_user
+      POSTGRES_PASSWORD: ${MS04_E2E_PATIENT_DB_PASSWORD:?required}
+    networks: [e2e-data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes: [patient-data:/var/lib/postgresql/data]
+
+  appointment-db:
+    image: postgres:16.16
+    environment:
+      POSTGRES_DB: appointment_db
+      POSTGRES_USER: appointment_user
+      POSTGRES_PASSWORD: ${MS04_E2E_APPOINTMENT_DB_PASSWORD:?required}
+    networks: [e2e-data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes: [appointment-data:/var/lib/postgresql/data]
+
+  consultation-db:
+    image: postgres:16.16
+    environment:
+      POSTGRES_DB: consultation_db
+      POSTGRES_USER: consultation_user
+      POSTGRES_PASSWORD: ${MS04_E2E_CONSULTATION_DB_PASSWORD:?required}
+    networks: [e2e-data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes: [consultation-data:/var/lib/postgresql/data]
+
+  appointment-kafka:
+    image: apache/kafka:4.2.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://appointment-kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@appointment-kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    networks: [e2e-messaging]
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes: [kafka-data:/var/lib/kafka/data]
+
+  appointment-rabbitmq:
+    image: rabbitmq:4.2.9
+    environment:
+      RABBITMQ_DEFAULT_USER: e2e
+      RABBITMQ_DEFAULT_PASS: ${MS04_E2E_RABBIT_PASSWORD:?required}
+    networks: [e2e-messaging]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes: [rabbit-data:/var/lib/rabbitmq]
+
+  identity-service:
+    image: alergoassist-identity-service:latest
+    depends_on:
+      identity-db: {condition: service_healthy}
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_DATASOURCE_URL: jdbc:postgresql://identity-db:5432/identity_db
+      SPRING_DATASOURCE_USERNAME: identity_user
+      SPRING_DATASOURCE_PASSWORD: ${MS04_E2E_IDENTITY_DB_PASSWORD:?required}
+      IDENTITY_JWT_PRIVATE_KEY_PATH: /run/e2e/jwt-private.pem
+      IDENTITY_JWT_PUBLIC_KEY_PATH: /run/e2e/jwt-public.pem
+      IDENTITY_JWT_ISSUER: urn:alergoassist:identity
+      IDENTITY_JWT_AUDIENCE: alergoassist-api
+      IDENTITY_ALLOW_INSECURE_LOCAL_HTTP: "true"
+      IDENTITY_SWAGGER_ENABLED: "false"
+      IDENTITY_AD_ENABLED: "false"
+      IDENTITY_BOOTSTRAP_ENABLED: "true"
+      IDENTITY_BOOTSTRAP_FIRST_NAME: E2E
+      IDENTITY_BOOTSTRAP_LAST_NAME: Administrator
+      IDENTITY_BOOTSTRAP_EMAIL: e2e-admin@example.test
+      IDENTITY_BOOTSTRAP_USERNAME: initial-admin
+      IDENTITY_BOOTSTRAP_PASSWORD_FILE: /run/e2e/initial-admin-password.txt
+    ports: ["127.0.0.1:18081:8081"]
+    volumes:
+      - type: bind
+        source: ${MS04_E2E_SECRET_DIR:?required}/jwt-private.pem
+        target: /run/e2e/jwt-private.pem
+        read_only: true
+      - type: bind
+        source: ${MS04_E2E_SECRET_DIR:?required}/jwt-public.pem
+        target: /run/e2e/jwt-public.pem
+        read_only: true
+      - type: bind
+        source: ${MS04_E2E_SECRET_DIR:?required}/initial-admin-password.txt
+        target: /run/e2e/initial-admin-password.txt
+        read_only: true
+    networks: [e2e-app, e2e-data]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8081/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  patient-service:
+    image: alergoassist-patient-service:latest
+    depends_on:
+      patient-db: {condition: service_healthy}
+      identity-service: {condition: service_healthy}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://patient-db:5432/patient_db
+      SPRING_DATASOURCE_USERNAME: patient_user
+      SPRING_DATASOURCE_PASSWORD: ${MS04_E2E_PATIENT_DB_PASSWORD:?required}
+      PATIENT_JWT_PUBLIC_KEY_PATH: /run/e2e/jwt-public.pem
+      PATIENT_JWT_ISSUER: urn:alergoassist:identity
+      PATIENT_JWT_AUDIENCE: alergoassist-api
+      PATIENT_IDENTITY_BASE_URL: http://identity-service:8081
+      PATIENT_IDENTITY_ALLOW_LOCAL_HTTP: "true"
+      PATIENT_OUTBOX_ENABLED: "false"
+    ports: ["127.0.0.1:18082:8082"]
+    volumes:
+      - type: bind
+        source: ${MS04_E2E_SECRET_DIR:?required}/jwt-public.pem
+        target: /run/e2e/jwt-public.pem
+        read_only: true
+    networks: [e2e-app, e2e-data]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8082/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  appointment-service:
+    image: alergoassist-appointment-service:latest
+    depends_on:
+      appointment-db: {condition: service_healthy}
+      appointment-kafka: {condition: service_healthy}
+      appointment-rabbitmq: {condition: service_healthy}
+      patient-service: {condition: service_healthy}
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_DATASOURCE_URL: jdbc:postgresql://appointment-db:5432/appointment_db
+      SPRING_DATASOURCE_USERNAME: appointment_user
+      SPRING_DATASOURCE_PASSWORD: ${MS04_E2E_APPOINTMENT_DB_PASSWORD:?required}
+      APPOINTMENT_JWT_PUBLIC_KEY_PATH: /run/e2e/jwt-public.pem
+      APPOINTMENT_JWT_ISSUER: urn:alergoassist:identity
+      APPOINTMENT_JWT_AUDIENCE: alergoassist-api
+      APPOINTMENT_SCHEDULE_ZONE: America/Guayaquil
+      APPOINTMENT_IDENTITY_BASE_URL: http://identity-service:8081
+      APPOINTMENT_PATIENT_BASE_URL: http://patient-service:8082
+      APPOINTMENT_ALLOW_LOCAL_HTTP: "true"
+      APPOINTMENT_MESSAGING_ENABLED: "true"
+      APPOINTMENT_KAFKA_BOOTSTRAP: appointment-kafka:9092
+      APPOINTMENT_RABBIT_URI: amqp://e2e:${MS04_E2E_RABBIT_PASSWORD:?required}@appointment-rabbitmq:5672/%2F
+      APPOINTMENT_DECLARE_LOCAL_QUEUE: "true"
+    ports: ["127.0.0.1:18083:8083"]
+    volumes:
+      - type: bind
+        source: ${MS04_E2E_SECRET_DIR:?required}/jwt-public.pem
+        target: /run/e2e/jwt-public.pem
+        read_only: true
+    networks: [e2e-app, e2e-data, e2e-messaging]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8083/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  consultation-service:
+    image: alergoassist-consultation-service:latest
+    depends_on:
+      consultation-db: {condition: service_healthy}
+      appointment-service: {condition: service_healthy}
+      appointment-kafka: {condition: service_healthy}
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_DATASOURCE_URL: jdbc:postgresql://consultation-db:5432/consultation_db
+      SPRING_DATASOURCE_USERNAME: consultation_user
+      SPRING_DATASOURCE_PASSWORD: ${MS04_E2E_CONSULTATION_DB_PASSWORD:?required}
+      CONSULTATION_APPOINTMENT_ORIGIN: http://appointment-service:8083
+      CONSULTATION_ALLOW_LOCAL_HTTP: "true"
+      CONSULTATION_JWT_PUBLIC_KEY_PATH: /run/e2e/jwt-public.pem
+      CONSULTATION_JWT_ISSUER: urn:alergoassist:identity
+      CONSULTATION_JWT_AUDIENCE: alergoassist-api
+      CONSULTATION_GRPC_PORT: 9094
+      CONSULTATION_GRPC_REQUIRE_DEADLINE: "true"
+      CONSULTATION_KAFKA_ENABLED: "true"
+      CONSULTATION_KAFKA_BOOTSTRAP: appointment-kafka:9092
+      CONSULTATION_KAFKA_TOPIC: consultation.events.v1
+      CONSULTATION_KAFKA_PROTOCOL: PLAINTEXT
+    ports: ["127.0.0.1:18084:8084", "127.0.0.1:19094:9094"]
+    volumes:
+      - type: bind
+        source: ${MS04_E2E_SECRET_DIR:?required}/jwt-public.pem
+        target: /run/e2e/jwt-public.pem
+        read_only: true
+    networks: [e2e-app, e2e-data, e2e-messaging]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8084/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  identity-data:
+    name: ${MS04_E2E_VOLUME_PREFIX:?required}-identity-data
+  patient-data:
+    name: ${MS04_E2E_VOLUME_PREFIX:?required}-patient-data
+  appointment-data:
+    name: ${MS04_E2E_VOLUME_PREFIX:?required}-appointment-data
+  consultation-data:
+    name: ${MS04_E2E_VOLUME_PREFIX:?required}-consultation-data
+  kafka-data:
+    name: ${MS04_E2E_VOLUME_PREFIX:?required}-kafka-data
+  rabbit-data:
+    name: ${MS04_E2E_VOLUME_PREFIX:?required}-rabbit-data
+
+networks:
+  e2e-app:
+  e2e-data:
+    internal: true
+  e2e-messaging:
+    internal: true

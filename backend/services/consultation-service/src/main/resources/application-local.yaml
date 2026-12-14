@@ -1,0 +1,11 @@
+spring:
+  config.import: optional:file:./.env[.properties]
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:${CONSULTATION_DB_PORT:5436}/${CONSULTATION_DB_NAME:consultation_db}
+    username: ${CONSULTATION_DB_USER:consultation_user}
+    password: ${CONSULTATION_DB_PASSWORD:}
+server.address: 127.0.0.1
+consultation:
+  appointment-origin: ${CONSULTATION_APPOINTMENT_ORIGIN:http://127.0.0.1:8083}
+  allow-local-http: true
+  grpc.require-deadline: ${CONSULTATION_GRPC_REQUIRE_DEADLINE:false}

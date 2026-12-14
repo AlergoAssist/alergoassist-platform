@@ -32,6 +32,7 @@
     <module>services/identity-service</module>
     <module>services/patient-service</module>
     <module>services/appointment-service</module>
+    <module>services/consultation-service</module>
   </modules>
 
 </project>

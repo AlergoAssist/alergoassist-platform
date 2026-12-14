@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConsultationCompleted v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eventId", "eventType", "eventVersion", "aggregateId", "occurredAt", "correlationId", "payload"],
+  "properties": {
+    "eventId": {"type": "string", "format": "uuid"},
+    "eventType": {"const": "ConsultationCompleted"},
+    "eventVersion": {"const": 1},
+    "aggregateId": {"type": "string", "format": "uuid"},
+    "occurredAt": {"type": "string", "format": "date-time"},
+    "correlationId": {"type": "string", "format": "uuid"},
+    "payload": {
+      "type": "object", "additionalProperties": false,
+      "required": ["consultationId", "appointmentId", "patientId", "doctorId", "completedAt", "version"],
+      "properties": {
+        "consultationId": {"type": "string", "format": "uuid"},
+        "appointmentId": {"type": "string", "format": "uuid"},
+        "patientId": {"type": "string", "format": "uuid"},
+        "doctorId": {"type": "string", "format": "uuid"},
+        "reason": {"type": ["string", "null"]},
+        "symptoms": {"type": ["string", "null"]},
+        "observations": {"type": ["string", "null"]},
+        "diagnosis": {"type": ["string", "null"]},
+        "treatment": {"type": ["string", "null"]},
+        "recommendations": {"type": ["string", "null"]},
+        "completedAt": {"type": "string", "format": "date-time"},
+        "version": {"type": "integer", "minimum": 1}
+      }
+    }
+  }
+}
