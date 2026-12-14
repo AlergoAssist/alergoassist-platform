@@ -294,7 +294,7 @@ resource "aws_ecs_task_definition" "app" {
         systemControls         = []
         volumesFrom            = []
       },
-    ]) : tolist([]), each.value.envoy_enabled ? tolist([
+      ]) : tolist([]), each.value.envoy_enabled ? tolist([
       {
         name                   = "envoy"
         image                  = each.value.envoy_image
