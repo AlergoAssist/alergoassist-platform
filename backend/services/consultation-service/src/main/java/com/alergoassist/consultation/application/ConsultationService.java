@@ -40,11 +40,11 @@ public class ConsultationService {
             write.execute(status -> { operations.succeeded("CREATE:" + appointmentId, existing.get().id(), clock.instant()); return null; });
             return existing.get();
         }
-        var operation = write.execute(status -> operations.ensureCreate(appointmentId, clock.instant()));
         var appointment = appointments.get(appointmentId, actor);
-        actor.requireClinicalAccess(appointment.doctorId());
+        actor.requireClinicalWrite(appointment.doctorId());
         if (!appointment.status().equals("WAITING") && !appointment.status().equals("IN_CONSULTATION"))
             throw new ConsultationFailure(ConsultationFailure.Kind.CONFLICT, "Appointment is not ready for consultation.");
+        var operation = write.execute(status -> operations.ensureCreate(appointmentId, clock.instant()));
         try {
             if (appointment.status().equals("WAITING")) appointments.changeStatus(appointmentId, "IN_CONSULTATION", appointment.version(), actor);
         } catch (RuntimeException failure) {
@@ -72,6 +72,7 @@ public class ConsultationService {
     public Consultation updateDraft(UUID id, long version, Consultation.Fields fields, Actor actor) {
         if (version < 0) throw new ConsultationFailure(ConsultationFailure.Kind.INVALID, "Version must not be negative.");
         var current = get(id, actor);
+        actor.requireClinicalWrite(current.doctorId());
         var changed = current.update(fields, clock.instant());
         return write.execute(status -> { var result = consultations.update(changed, version); audit.append(result.id(), actor.id(), "CONSULTATION_UPDATED", result.updatedAt(), actor.correlationId()); return result; });
     }
@@ -79,6 +80,7 @@ public class ConsultationService {
     public Consultation complete(UUID id, long version, Consultation.Fields fields, Actor actor) {
         if (version < 0) throw new ConsultationFailure(ConsultationFailure.Kind.INVALID, "Version must not be negative.");
         var current = get(id, actor);
+        actor.requireClinicalWrite(current.doctorId());
         var operation = write.execute(status -> operations.ensureComplete(id, current.appointmentId(), clock.instant()));
         if (current.status() == Consultation.Status.COMPLETED) {
             finishAppointment(current, actor);

@@ -72,6 +72,25 @@ class ConsultationGrpcIntegrationTests {
         }
     }
 
+    @Test
+    void rejectsMalformedJwtOnTlsServer() throws Exception {
+        KeyPair keys = keys();
+        JwtDecoder decoder = NimbusJwtDecoder.withPublicKey((RSAPublicKey) keys.getPublic()).build();
+        SelfSignedCertificate certificate = new SelfSignedCertificate("localhost");
+        Server server = NettyServerBuilder.forPort(0).useTransportSecurity(certificate.certificate(), certificate.privateKey())
+                .addService(new GrpcConsultationService(Mockito.mock(ConsultationService.class))).intercept(GrpcSecurity.interceptor(decoder, true)).build().start();
+        ManagedChannel channel = NettyChannelBuilder.forAddress("localhost", server.getPort())
+                .sslContext(GrpcSslContexts.forClient().trustManager(certificate.certificate()).build()).build();
+        try {
+            var stub = authorized(channel, "not-a-jwt").withDeadlineAfter(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThatThrownBy(() -> stub.get(GetRequest.newBuilder().setConsultationId(UUID.randomUUID().toString()).build()))
+                    .isInstanceOf(StatusRuntimeException.class)
+                    .extracting("status").extracting("code").isEqualTo(Status.Code.UNAUTHENTICATED);
+        } finally {
+            channel.shutdownNow(); server.shutdownNow(); certificate.delete();
+        }
+    }
+
     private static ConsultationApiGrpc.ConsultationApiBlockingStub authorized(ManagedChannel channel, String token) {
         Metadata headers = new Metadata();
         headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + token);
