@@ -5,6 +5,20 @@ import type { ApiRequest } from './client'
 
 const requestTimeoutMs = 10_000
 
+function base64Encode(bytes: Uint8Array) {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+  return btoa(binary)
+}
+
+function base64Decode(value: string) {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
 function resolveBaseUrl(service: 'identity' | 'patient' | 'appointment' | 'consultation') {
   const value = {
     identity: import.meta.env.VITE_NATIVE_IDENTITY_URL,
@@ -55,16 +69,22 @@ export async function requestNativeApi(path: string, options: ApiRequest = {}): 
     headers.set('Accept', accept ?? 'application/json, application/problem+json')
     if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
     if (contentType) headers.set('Content-Type', contentType)
-    const timeout = AbortSignal.timeout(requestTimeoutMs)
-    const result = await fetch(`${resolveBaseUrl(route.service)}${path}`, {
+    const body = requestBody instanceof Uint8Array ? requestBody : undefined
+    if (!body) throw new TypeError('Native gRPC-Web requests require a binary body')
+    const result = await CapacitorHttp.request({
+      url: `${resolveBaseUrl(route.service)}${path}`,
       method,
-      headers,
-      body: requestBody as BodyInit | undefined,
-      cache: 'no-store',
-      redirect: 'error',
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: Object.fromEntries(headers.entries()),
+      data: base64Encode(body),
+      dataType: 'file',
+      responseType: 'arraybuffer',
+      connectTimeout: requestTimeoutMs,
+      readTimeout: requestTimeoutMs,
+      disableRedirects: true,
     })
-    return result
+    signal?.throwIfAborted()
+    const responseBody = typeof result.data === 'string' ? base64Decode(result.data) : null
+    return new Response(responseBody, { status: result.status, headers: result.headers })
   }
 
   const headers: Record<string, string> = {

@@ -35,6 +35,7 @@ describe('native API transport', () => {
     vi.stubEnv('MODE', 'mobile-local')
     vi.stubEnv('VITE_NATIVE_IDENTITY_URL', 'http://10.0.2.2:8081')
     vi.stubEnv('VITE_NATIVE_PATIENT_URL', 'http://10.0.2.2:8082')
+    vi.stubEnv('VITE_NATIVE_CONSULTATION_GRPC_WEB_URL', 'http://10.0.2.2:8085')
     vi.mocked(CapacitorHttp.request).mockResolvedValue({
       status: 200,
       data: tokens,
@@ -178,5 +179,41 @@ describe('native API transport', () => {
       requestNativeApi('/api/v1/users', { signal: controller.signal }),
     ).rejects.toMatchObject({ name: 'AbortError' })
     expect(CapacitorHttp.request).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends native gRPC-Web with binary headers without relying on AbortSignal static helpers', async () => {
+    vi.mocked(CapacitorHttp.request).mockResolvedValueOnce({
+      status: 200,
+      data: 'AP8B',
+      headers: { 'Content-Type': 'application/grpc-web+proto' },
+      url: '',
+    })
+    const response = await requestNativeApi('/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/CreateDraft', {
+      method: 'POST',
+      body: new Uint8Array([0, 1, 2]),
+      accessToken,
+      accept: 'application/grpc-web+proto',
+      contentType: 'application/grpc-web+proto',
+      headers: {
+        'x-grpc-web': '1',
+        'grpc-timeout': '10S',
+        'x-correlation-id': 'fixture-correlation-id',
+      },
+    })
+
+    const call = vi.mocked(CapacitorHttp.request).mock.lastCall?.[0]
+    expect(call).toMatchObject({
+      url: 'http://10.0.2.2:8085/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/CreateDraft',
+      method: 'POST',
+      data: 'AAEC',
+      dataType: 'file',
+      responseType: 'arraybuffer',
+    })
+    const headers = new Headers(call?.headers)
+    expect(headers.get('Authorization')).toBe(`Bearer ${accessToken}`)
+    expect(headers.get('Content-Type')).toBe('application/grpc-web+proto')
+    expect(headers.get('x-grpc-web')).toBe('1')
+    expect(headers.get('grpc-timeout')).toBe('10S')
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 255, 1]))
   })
 })
