@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [switch]$KeepContainers
+    [switch]$KeepContainers,
+    [switch]$FrontendBrowser
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,7 +60,7 @@ function Invoke-E2eRest {
 function Wait-Healthy {
     for ($i = 0; $i -lt 36; $i++) {
         $rows = @(docker compose @composeArgs ps --format json | ConvertFrom-Json)
-        if ($rows.Count -eq 10 -and @($rows | Where-Object { $_.Health -ne 'healthy' }).Count -eq 0) { return }
+        if ($rows.Count -eq 11 -and @($rows | Where-Object { $_.Health -and $_.Health -ne 'healthy' }).Count -eq 0) { return }
         Start-Sleep -Seconds 5
     }
     docker compose @composeArgs ps
@@ -158,6 +159,7 @@ public final class Ms04E2eGrpcClient {
         }
     }
 }
+
 '@
     [IO.File]::WriteAllText($source, $javaSource, [Text.UTF8Encoding]::new($false))
     & mvn -q -f (Join-Path $repository 'backend/services/consultation-service/pom.xml') dependency:build-classpath "-Dmdep.outputFile=$classpathFile"
@@ -174,6 +176,73 @@ public final class Ms04E2eGrpcClient {
     } finally {
         if ($null -eq $oldToken) { Remove-Item Env:MS04_E2E_ACCESS_TOKEN -ErrorAction SilentlyContinue }
         else { $env:MS04_E2E_ACCESS_TOKEN = $oldToken }
+    }
+}
+
+function Invoke-FrontendBrowser {
+    param([string]$AppointmentId, [string]$DoctorPassword, [string]$AssistantPassword)
+    $source = Join-Path $clientDirectory 'ms04-frontend-e2e.cjs'
+    $code = @'
+const { chromium } = require('@playwright/test');
+const appointmentId = process.env.MS04_E2E_APPOINTMENT_ID;
+const doctorPassword = process.env.MS04_E2E_DOCTOR_PASSWORD;
+const assistantPassword = process.env.MS04_E2E_ASSISTANT_PASSWORD;
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  const signIn = async (username, password) => {
+    await page.goto('http://127.0.0.1:5173/iniciar-sesion');
+    await page.getByLabel('Nombre de usuario').fill(username);
+    await page.getByLabel('Contraseña').fill(password);
+    await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+    await page.waitForURL('http://127.0.0.1:5173/');
+  };
+  await signIn('e2e-doctor', doctorPassword);
+  await page.goto(`http://127.0.0.1:5173/citas/${appointmentId}/consulta`);
+  await page.getByRole('button', { name: 'Iniciar consulta' }).click();
+  await page.locator('textarea').nth(0).fill('Browser synthetic reason');
+  await page.locator('textarea').nth(1).fill('Browser synthetic symptoms');
+  await page.getByRole('button', { name: 'Guardar borrador' }).click();
+  await page.waitForTimeout(400);
+  await page.reload();
+  await page.locator('textarea').nth(0).waitFor({ state: 'visible' });
+  if ((await page.locator('textarea').nth(0).inputValue()) !== 'Browser synthetic reason') throw new Error('Draft was not recovered');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Finalizar consulta' }).click();
+  await page.getByText('Consulta finalizada. Solo lectura.').waitFor();
+  if (await page.locator('textarea:disabled').count() !== 6) throw new Error('Completed consultation is not read-only');
+  await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+  await signIn('e2e-assistant', assistantPassword);
+  await page.goto(`http://127.0.0.1:5173/citas/${appointmentId}/consulta`);
+  if ((await page.locator('textarea').count()) !== 0 || (await page.getByRole('alert').count()) === 0) throw new Error('Assistant was not denied clinical access');
+  console.log('FRONTEND_E2E PASS draft-recovered completed-readonly assistant-denied');
+  await browser.close();
+})().catch(async error => { console.error(error.message); process.exitCode = 1; });
+'@
+    [IO.File]::WriteAllText($source, $code, [Text.UTF8Encoding]::new($false))
+    $oldPort = $env:CONSULTATION_GRPC_WEB_PORT
+    $oldAppointment = $env:APPOINTMENT_DEV_PORT
+    $oldPatient = $env:PATIENT_DEV_PORT
+    $oldIdentity = $env:IDENTITY_DEV_PORT
+    $oldPassword = $env:MS04_E2E_DOCTOR_PASSWORD
+    $oldAssistantPassword = $env:MS04_E2E_ASSISTANT_PASSWORD
+    $oldAppointmentId = $env:MS04_E2E_APPOINTMENT_ID
+    $env:CONSULTATION_GRPC_WEB_PORT = '19085'; $env:APPOINTMENT_DEV_PORT = '18083'; $env:PATIENT_DEV_PORT = '18082'; $env:IDENTITY_DEV_PORT = '18081'
+    $env:MS04_E2E_DOCTOR_PASSWORD = $DoctorPassword; $env:MS04_E2E_ASSISTANT_PASSWORD = $AssistantPassword; $env:MS04_E2E_APPOINTMENT_ID = $AppointmentId
+    $vite = Start-Process npm.cmd -ArgumentList 'run','dev','--','--host','127.0.0.1','--port','5173' -WorkingDirectory (Join-Path $repository 'frontend') -PassThru -WindowStyle Hidden
+    try {
+        for ($i = 0; $i -lt 30; $i++) { try { Invoke-WebRequest http://127.0.0.1:5173/iniciar-sesion -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep -Seconds 1 } }
+        & node $source
+        if ($LASTEXITCODE -ne 0) { throw 'The browser E2E flow failed.' }
+    } finally {
+        Stop-Process -Id $vite.Id -Force -ErrorAction SilentlyContinue
+        if ($null -eq $oldPort) { Remove-Item Env:CONSULTATION_GRPC_WEB_PORT -ErrorAction SilentlyContinue } else { $env:CONSULTATION_GRPC_WEB_PORT = $oldPort }
+        if ($null -eq $oldAppointment) { Remove-Item Env:APPOINTMENT_DEV_PORT -ErrorAction SilentlyContinue } else { $env:APPOINTMENT_DEV_PORT = $oldAppointment }
+        if ($null -eq $oldPatient) { Remove-Item Env:PATIENT_DEV_PORT -ErrorAction SilentlyContinue } else { $env:PATIENT_DEV_PORT = $oldPatient }
+        if ($null -eq $oldIdentity) { Remove-Item Env:IDENTITY_DEV_PORT -ErrorAction SilentlyContinue } else { $env:IDENTITY_DEV_PORT = $oldIdentity }
+        if ($null -eq $oldPassword) { Remove-Item Env:MS04_E2E_DOCTOR_PASSWORD -ErrorAction SilentlyContinue } else { $env:MS04_E2E_DOCTOR_PASSWORD = $oldPassword }
+        if ($null -eq $oldAssistantPassword) { Remove-Item Env:MS04_E2E_ASSISTANT_PASSWORD -ErrorAction SilentlyContinue } else { $env:MS04_E2E_ASSISTANT_PASSWORD = $oldAssistantPassword }
+        if ($null -eq $oldAppointmentId) { Remove-Item Env:MS04_E2E_APPOINTMENT_ID -ErrorAction SilentlyContinue } else { $env:MS04_E2E_APPOINTMENT_ID = $oldAppointmentId }
     }
 }
 
@@ -245,7 +314,11 @@ try {
     $appointmentId = $booking.id
     $waiting = Invoke-E2eRest PATCH "$appointment/api/v1/appointments/$appointmentId/status" $doctorToken @{status='WAITING';version=$booking.version} $null
     Write-Output "APPOINTMENT initial=$($booking.status) waiting=$($waiting.status) version=$($waiting.version) id=$appointmentId"
-    Invoke-GrpcClient $doctorToken $appointmentId
+    if ($FrontendBrowser) {
+        Invoke-FrontendBrowser $appointmentId $doctorPassword $assistantPassword
+    } else {
+        Invoke-GrpcClient $doctorToken $appointmentId
+    }
     $after = Invoke-E2eRest GET "$appointment/api/v1/appointments/$appointmentId" $doctorToken $null $null
     Write-Output "APPOINTMENT final=$($after.status) version=$($after.version)"
     $rows = @(docker compose @composeArgs exec -T consultation-db psql -U consultation_user -d consultation_db -Atc "select id,appointment_id,patient_id,doctor_id,status,version from consultations" )

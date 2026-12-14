@@ -55,6 +55,9 @@ const AppointmentSchedulesPage = lazy(() =>
     default: route.AppointmentSchedulesPage,
   })),
 )
+const ConsultationPage = lazy(() =>
+  import('@/features/consultations/presentation/consultation-page').then((route) => ({ default: route.ConsultationPage })),
+)
 
 export function AppRoutes() {
   return (
@@ -82,6 +85,7 @@ export function AppRoutes() {
             <Route path={paths.appointments} element={<AppointmentsPage />} />
             <Route path={paths.appointmentBooking} element={<AppointmentBookingPage />} />
             <Route path={paths.appointmentDetail} element={<AppointmentDetailPage />} />
+            <Route path={paths.consultation} element={<ConsultationPage />} />
             <Route path={paths.appointmentSchedules} element={<AppointmentSchedulesPage />} />
           </Route>
           <Route path="*" element={<NotFoundPage />} />

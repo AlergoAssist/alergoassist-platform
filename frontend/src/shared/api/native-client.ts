@@ -5,11 +5,12 @@ import type { ApiRequest } from './client'
 
 const requestTimeoutMs = 10_000
 
-function resolveBaseUrl(service: 'identity' | 'patient' | 'appointment') {
+function resolveBaseUrl(service: 'identity' | 'patient' | 'appointment' | 'consultation') {
   const value = {
     identity: import.meta.env.VITE_NATIVE_IDENTITY_URL,
     patient: import.meta.env.VITE_NATIVE_PATIENT_URL,
     appointment: import.meta.env.VITE_NATIVE_APPOINTMENT_URL,
+    consultation: import.meta.env.VITE_NATIVE_CONSULTATION_GRPC_WEB_URL,
   }[service]
 
   if (!value) {
@@ -41,13 +42,30 @@ export async function requestNativeApi(path: string, options: ApiRequest = {}): 
     throw new Error('Android platform required')
   }
 
-  const { method = 'GET', json, accessToken, idempotencyKey, signal } = options
+  const { method = 'GET', json, accessToken, idempotencyKey, signal, body: requestBody, accept, contentType, headers: extraHeaders } = options
 
   const route = resolveApiRoute(method, path)
 
   if (!route) throw new TypeError('Invalid API route')
 
   signal?.throwIfAborted()
+
+  if (route.service === 'consultation') {
+    const headers = new Headers(extraHeaders)
+    headers.set('Accept', accept ?? 'application/json, application/problem+json')
+    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
+    if (contentType) headers.set('Content-Type', contentType)
+    const timeout = AbortSignal.timeout(requestTimeoutMs)
+    const result = await fetch(`${resolveBaseUrl(route.service)}${path}`, {
+      method,
+      headers,
+      body: requestBody as BodyInit | undefined,
+      cache: 'no-store',
+      redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    return result
+  }
 
   const headers: Record<string, string> = {
     Accept: 'application/json, application/problem+json',

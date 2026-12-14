@@ -8,6 +8,10 @@ export type ApiRequest = {
   csrfToken?: string
   idempotencyKey?: string
   signal?: AbortSignal
+  body?: BodyInit
+  accept?: string
+  contentType?: string
+  headers?: HeadersInit
 }
 
 export type ApiTransport = (path: string, options?: ApiRequest) => Promise<Response>
@@ -26,16 +30,18 @@ function webApiOrigin() {
 }
 
 export async function requestApi(path: string, options: ApiRequest = {}): Promise<Response> {
-  const { method = 'GET', json, accessToken, csrfToken, idempotencyKey, signal } = options
+  const { method = 'GET', json, accessToken, csrfToken, idempotencyKey, signal, body, accept, contentType, headers: extraHeaders } = options
   const route = resolveApiRoute(method, path)
   if (!route) throw new TypeError('Invalid API route')
 
-  const headers = new Headers({ Accept: 'application/json, application/problem+json' })
+  const headers = new Headers({ Accept: accept ?? 'application/json, application/problem+json' })
   if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
   if (csrfToken && route.csrf) headers.set('X-CSRF-Token', csrfToken)
   if (idempotencyKey && isAppointmentReservation(method, path))
     headers.set('Idempotency-Key', idempotencyKey)
   if (json !== undefined) headers.set('Content-Type', 'application/json')
+  if (contentType) headers.set('Content-Type', contentType)
+  if (extraHeaders) new Headers(extraHeaders).forEach((value, key) => headers.set(key, value))
 
   const origin = webApiOrigin()
   const crossOrigin = origin !== undefined && origin !== globalThis.location?.origin
@@ -43,7 +49,7 @@ export async function requestApi(path: string, options: ApiRequest = {}): Promis
   return fetch(origin ? `${origin}${path}` : path, {
     method,
     headers,
-    body: json === undefined ? undefined : JSON.stringify(json),
+    body: body ?? (json === undefined ? undefined : JSON.stringify(json)),
     cache: 'no-store',
     credentials: route.cookies ? (crossOrigin ? 'include' : 'same-origin') : 'omit',
     mode: crossOrigin ? 'cors' : 'same-origin',

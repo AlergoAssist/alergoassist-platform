@@ -180,6 +180,22 @@ services:
       - alergoassist-network
       - appointment-messaging
 
+  consultation-grpc-web:
+    profiles: [appointment]
+    image: envoyproxy/envoy:v1.31-latest
+    depends_on:
+      consultation-service:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${CONSULTATION_GRPC_WEB_PORT:-8085}:8080"
+    volumes:
+      - type: bind
+        source: ./frontend/envoy-consultation.yaml
+        target: /etc/envoy/envoy.yaml
+        read_only: true
+    networks:
+      - alergoassist-network
+
   appointment-kafka:
     image: apache/kafka:4.2.2
     profiles: [appointment]

@@ -232,11 +232,21 @@ services:
         target: /run/e2e/jwt-public.pem
         read_only: true
     networks: [e2e-app, e2e-data, e2e-messaging]
+
+  consultation-grpc-web:
+    image: envoyproxy/envoy:v1.31-latest
     healthcheck:
-      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8084/actuator/health"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
+      disable: true
+    depends_on:
+      consultation-service:
+        condition: service_started
+    ports: ["127.0.0.1:19085:8080"]
+    volumes:
+      - type: bind
+        source: ./frontend/envoy-consultation.yaml
+        target: /etc/envoy/envoy.yaml
+        read_only: true
+    networks: [e2e-app]
 
 volumes:
   identity-data:

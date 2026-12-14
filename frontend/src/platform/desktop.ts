@@ -7,9 +7,19 @@ import type { ApiTransport } from '../shared/api/client'
 import { resolveApiRoute } from '../shared/api/routes'
 
 const requestDesktopApi: ApiTransport = async (path, options = {}) => {
-  const { method = 'GET', json, accessToken, idempotencyKey, signal } = options
+  const { method = 'GET', json, accessToken, idempotencyKey, signal, body: requestBody, accept, contentType: requestContentType, headers } = options
   if (!resolveApiRoute(method, path)) throw new TypeError('Invalid API route')
   signal?.throwIfAborted()
+
+  if (path.startsWith('/grpc/consultation/')) {
+    const origin = import.meta.env.VITE_NATIVE_CONSULTATION_GRPC_WEB_URL
+    if (!origin) throw new Error('Native consultation gRPC-Web endpoint is not configured')
+    const requestHeaders = new Headers(headers)
+    requestHeaders.set('Accept', accept ?? 'application/json, application/problem+json')
+    if (accessToken) requestHeaders.set('Authorization', `Bearer ${accessToken}`)
+    if (requestContentType) requestHeaders.set('Content-Type', requestContentType)
+    return fetch(`${origin}${path}`, { method, headers: requestHeaders, body: requestBody as BodyInit | undefined, signal })
+  }
 
   const { status, contentType, body } = await invoke<{
     status: number
