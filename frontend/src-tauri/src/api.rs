@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use reqwest::{header, redirect, Client, Method, Url};
@@ -14,10 +15,16 @@ pub struct Api {
     identity: Url,
     patient: Url,
     appointment: Option<Url>,
+    consultation: Option<Url>,
 }
 
 impl Api {
-    pub fn new(identity: Url, patient: Url, appointment: Option<Url>) -> reqwest::Result<Self> {
+    pub fn new(
+        identity: Url,
+        patient: Url,
+        appointment: Option<Url>,
+        consultation: Option<Url>,
+    ) -> reqwest::Result<Self> {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(10))
@@ -31,6 +38,7 @@ impl Api {
             identity,
             patient,
             appointment,
+            consultation,
         })
     }
 }
@@ -59,6 +67,7 @@ enum Route {
     Identity,
     Patient,
     Appointment,
+    Consultation,
 }
 
 fn uuid(segment: &str) -> bool {
@@ -76,6 +85,21 @@ fn resolve_route<'a>(method: &str, target: &'a str) -> Option<(Route, &'a str, O
     let (path, query) = target
         .split_once('?')
         .map_or((target, None), |(path, query)| (path, Some(query)));
+    if let Some(method_name) = path.strip_prefix("/grpc/consultation/") {
+        if method == "POST"
+            && matches!(
+                method_name,
+                "alergoassist.consultation.v1.ConsultationApi/CreateDraft"
+                    | "alergoassist.consultation.v1.ConsultationApi/Get"
+                    | "alergoassist.consultation.v1.ConsultationApi/UpdateDraft"
+                    | "alergoassist.consultation.v1.ConsultationApi/Complete"
+            )
+            && query.is_none()
+        {
+            return Some((Route::Consultation, path, None));
+        }
+        return None;
+    }
     let parts: Vec<_> = path.strip_prefix("/api/v1/")?.split('/').collect();
     // Enforce the SPA's public REST contract again at the IPC trust boundary.
     let route = match (method, parts.as_slice()) {
@@ -106,9 +130,16 @@ fn resolve_route<'a>(method: &str, target: &'a str) -> Option<(Route, &'a str, O
         | ("GET", ["appointments", id, "availability" | "history" | "patient"])
         | ("PATCH", ["appointments", id, "status"])
         | ("GET" | "PUT", ["appointments", "schedules", id])
-        | ("POST", ["appointments", "schedules", id, "exceptions"]) if uuid(id) => Route::Appointment,
+        | ("POST", ["appointments", "schedules", id, "exceptions"])
+            if uuid(id) =>
+        {
+            Route::Appointment
+        }
         ("PUT" | "DELETE", ["appointments", "schedules", id, "exceptions", exception])
-            if uuid(id) && uuid(exception) => Route::Appointment,
+            if uuid(id) && uuid(exception) =>
+        {
+            Route::Appointment
+        }
         _ => return None,
     };
     Some((route, path, query))
@@ -139,9 +170,13 @@ impl Api {
         if matches!(route, Route::Identity | Route::NativeAuth) {
             call = call.header("X-Identity-Client", "native");
         }
-        if route == Route::Appointment && path == "/api/v1/appointments" && request.method == "POST" {
-            let key = request.idempotency_key
-                .filter(|key| !key.is_empty() && key.len() <= 128 && key.bytes().all(|b| b.is_ascii_graphic()))
+        if route == Route::Appointment && path == "/api/v1/appointments" && request.method == "POST"
+        {
+            let key = request
+                .idempotency_key
+                .filter(|key| {
+                    !key.is_empty() && key.len() <= 128 && key.bytes().all(|b| b.is_ascii_graphic())
+                })
                 .ok_or(API_ERROR)?;
             call = call.header("Idempotency-Key", key);
         }
@@ -190,11 +225,107 @@ impl Api {
             body,
         })
     }
+
+    async fn send_grpc_web(&self, request: GrpcRequest) -> Result<GrpcResponse, &'static str> {
+        let (route, path, query) =
+            resolve_route(&request.method, &request.path).ok_or(API_ERROR)?;
+        if route != Route::Consultation || query.is_some() {
+            return Err(API_ERROR);
+        }
+        let mut url = self.consultation.as_ref().ok_or(API_ERROR)?.clone();
+        url.set_path(&format!("{}{path}", url.path().trim_end_matches('/')));
+        let token = request
+            .access_token
+            .filter(|token| !token.is_empty() && token.len() <= 8192)
+            .ok_or(API_ERROR)?;
+        let mut call = self
+            .client
+            .post(url)
+            .header(header::ACCEPT, "application/grpc-web+proto")
+            .header(header::CONTENT_TYPE, "application/grpc-web+proto")
+            .bearer_auth(token)
+            .body(request.body);
+        for name in ["x-grpc-web", "grpc-timeout", "x-correlation-id"] {
+            if let Some(value) = request.headers.get(name) {
+                if value.len() > 256 || value.chars().any(|ch| ch.is_control()) {
+                    return Err(API_ERROR);
+                }
+                call = call.header(name, value);
+            }
+        }
+        let mut response = call.send().await.map_err(|_| API_ERROR)?;
+        let status = response.status();
+        if status.is_redirection() || status.is_informational() || status.as_u16() > 599 {
+            return Err(API_ERROR);
+        }
+        if response
+            .content_length()
+            .is_some_and(|size| size > RESPONSE_LIMIT as u64)
+        {
+            return Err(API_ERROR);
+        }
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let headers = response
+            .headers()
+            .iter()
+            .filter(|(name, _)| *name == "grpc-status" || *name == "grpc-message")
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.to_string(), value.to_owned()))
+            })
+            .collect();
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| API_ERROR)? {
+            if body.len() + chunk.len() > RESPONSE_LIMIT {
+                return Err(API_ERROR);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(GrpcResponse {
+            status: status.as_u16(),
+            content_type,
+            headers,
+            body,
+        })
+    }
 }
 
 #[tauri::command]
 pub async fn request_api(api: State<'_, Api>, request: Request) -> Result<Response, &'static str> {
     api.send(request).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GrpcRequest {
+    method: String,
+    path: String,
+    body: Vec<u8>,
+    access_token: Option<String>,
+    headers: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrpcResponse {
+    status: u16,
+    content_type: Option<String>,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+#[tauri::command]
+pub async fn request_grpc_web(
+    api: State<'_, Api>,
+    request: GrpcRequest,
+) -> Result<GrpcResponse, &'static str> {
+    api.send_grpc_web(request).await
 }
 
 #[cfg(test)]
@@ -230,10 +361,22 @@ mod tests {
             Route::Patient
         );
         assert_eq!(
-            resolve_route("DELETE", &format!("/api/v1/appointments/schedules/{id}/exceptions/{id}"))
-                .unwrap()
-                .0,
+            resolve_route(
+                "DELETE",
+                &format!("/api/v1/appointments/schedules/{id}/exceptions/{id}")
+            )
+            .unwrap()
+            .0,
             Route::Appointment
+        );
+        assert_eq!(
+            resolve_route(
+                "POST",
+                "/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/CreateDraft"
+            )
+            .unwrap()
+            .0,
+            Route::Consultation
         );
         for (method, target) in [
             ("DELETE", "/api/v1/users"),
@@ -246,6 +389,15 @@ mod tests {
             ("GET", "https://foreign.invalid/api/v1/users"),
             ("GET", "/internal/v1/users"),
             ("GET", "/actuator/health"),
+            (
+                "GET",
+                "/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/Get",
+            ),
+            ("POST", "/grpc/consultation/unknown/Method"),
+            (
+                "POST",
+                "/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/Get?x=1",
+            ),
         ] {
             assert!(resolve_route(method, target).is_none());
         }
@@ -286,7 +438,7 @@ mod tests {
             write!(socket, "HTTP/1.1 302 Found\r\nLocation: http://{redirect_address}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             headers
         });
-        let api = Api::new(endpoint.clone(), endpoint, None).unwrap();
+        let api = Api::new(endpoint.clone(), endpoint, None, None).unwrap();
         let response = tauri::async_runtime::block_on(api.send(Request {
             method: "GET".into(),
             path: "/api/v1/auth/me".into(),

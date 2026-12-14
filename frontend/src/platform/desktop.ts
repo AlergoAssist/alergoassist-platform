@@ -7,18 +7,32 @@ import type { ApiTransport } from '../shared/api/client'
 import { resolveApiRoute } from '../shared/api/routes'
 
 const requestDesktopApi: ApiTransport = async (path, options = {}) => {
-  const { method = 'GET', json, accessToken, idempotencyKey, signal, body: requestBody, accept, contentType: requestContentType, headers } = options
+  const { method = 'GET', json, accessToken, idempotencyKey, signal, body: requestBody, headers } = options
   if (!resolveApiRoute(method, path)) throw new TypeError('Invalid API route')
   signal?.throwIfAborted()
 
   if (path.startsWith('/grpc/consultation/')) {
-    const origin = import.meta.env.VITE_NATIVE_CONSULTATION_GRPC_WEB_URL
-    if (!origin) throw new Error('Native consultation gRPC-Web endpoint is not configured')
-    const requestHeaders = new Headers(headers)
-    requestHeaders.set('Accept', accept ?? 'application/json, application/problem+json')
-    if (accessToken) requestHeaders.set('Authorization', `Bearer ${accessToken}`)
-    if (requestContentType) requestHeaders.set('Content-Type', requestContentType)
-    return fetch(`${origin}${path}`, { method, headers: requestHeaders, body: requestBody as BodyInit | undefined, signal })
+    if (!(requestBody instanceof Uint8Array)) throw new TypeError('Desktop gRPC-Web requests require a binary body')
+    const result = await invoke<{
+      status: number
+      contentType: string | null
+      headers: Record<string, string>
+      body: number[]
+    }>('request_grpc_web', {
+      request: {
+        method,
+        path,
+        body: Array.from(requestBody),
+        accessToken,
+        headers: Object.fromEntries(new Headers(headers).entries()),
+      },
+    })
+    return new Response(new Uint8Array(result.body), {
+      status: result.status,
+      headers: result.contentType
+        ? { ...result.headers, 'Content-Type': result.contentType }
+        : result.headers,
+    })
   }
 
   const { status, contentType, body } = await invoke<{

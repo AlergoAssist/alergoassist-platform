@@ -73,6 +73,13 @@ function fixture() {
         return
       case 'request_api':
         return send(input.request)
+      case 'request_grpc_web':
+        return {
+          status: 200,
+          contentType: 'application/grpc-web+proto',
+          headers: {},
+          body: [],
+        }
       default:
         throw new Error('Unexpected bridge command')
     }
@@ -127,6 +134,27 @@ describe('Windows desktop session', () => {
       session.request('/api/v1/patients', { signal: AbortSignal.abort() }),
     ).rejects.toMatchObject({ name: 'AbortError' })
     expect(send).not.toHaveBeenCalled()
+  })
+
+  it('sends consultation gRPC-Web bytes through the Rust bridge with the bearer token', async () => {
+    fixture()
+    const session = createDesktopSession(vi.fn())
+    await session.retry()
+    await session.signIn({ username: 'fixture', password: 'synthetic-input' })
+
+    await session.grpcRequest(
+      '/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/CreateDraft',
+      new Uint8Array([0, 1, 2]),
+    )
+
+    expect(invoke).toHaveBeenCalledWith('request_grpc_web', {
+      request: expect.objectContaining({
+        method: 'POST',
+        path: '/grpc/consultation/alergoassist.consultation.v1.ConsultationApi/CreateDraft',
+        body: [0, 1, 2],
+        accessToken,
+      }),
+    })
   })
 
   it('fails closed when the Windows vault cannot persist the refresh credential', async () => {
