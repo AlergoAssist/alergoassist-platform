@@ -38,6 +38,18 @@
       "healthCheck": "/actuator/health/readiness",
       "functionalSuite": "none",
       "functionalPrerequisites": ["identity-service", "patient-service"]
+    },
+    {
+      "key": "consultation",
+      "module": "consultation-service",
+      "sourcePaths": ["backend/services/consultation-service"],
+      "dockerfile": "backend/services/consultation-service/Dockerfile",
+      "repository": "alergoassist/consultation-service",
+      "port": 8084,
+      "healthCheck": "/actuator/health/readiness",
+      "functionalSuite": "none",
+      "functionalPrerequisites": ["identity-service", "patient-service", "appointment-service"],
+      "deployable": false
     }
   ]
 }

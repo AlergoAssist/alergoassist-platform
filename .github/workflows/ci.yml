@@ -64,14 +64,21 @@ jobs:
           cache-dependency-path: backend/**/pom.xml
       - name: Run JUnit and package service
         run: mvn -B -ntp -f backend/pom.xml -pl services/${{ matrix.module }} -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z clean verify
-      - name: Validate the Appointment runtime image
-        if: matrix.service == 'appointment'
+      - name: Build and scan the runtime image
+        if: matrix.service != ''
         env:
           DOCKERFILE: ${{ matrix.dockerfile }}
+          MODULE: ${{ matrix.module }}
+          SERVICE: ${{ matrix.service }}
         run: |
           mkdir -p backend/ci-artifact
-          cp backend/services/appointment-service/target/appointment-service-*.jar backend/ci-artifact/service.jar
-          docker build --target ci --tag alergoassist-appointment-ci --file "$DOCKERFILE" backend
+          shopt -s nullglob
+          jars=(backend/services/"$MODULE"/target/"$MODULE"-*.jar)
+          [[ ${#jars[@]} == 1 ]]
+          cp "${jars[0]}" backend/ci-artifact/service.jar
+          docker build --target ci --tag "alergoassist-$SERVICE-ci" --file "$DOCKERFILE" backend
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 image \
+            --image-src docker "alergoassist-$SERVICE-ci" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 8m
       - uses: actions/setup-node@v7
         if: matrix.functionalSuite != 'none'
         with:
@@ -138,6 +145,16 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e -- --reporter=list,html
+      - name: Validate Tauri Rust
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo test --manifest-path src-tauri/Cargo.toml --quiet
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Validate Android unit tests
+        run: ./android/gradlew -p android test --no-daemon
       - name: Save Vitest and Playwright reports
         if: always()
         uses: actions/upload-artifact@v4

@@ -187,6 +187,11 @@ jobs:
               exit 0
             fi
           fi
+          blocked_services="$(jq -r --argjson selected "$services" '[.services[] | select((.deployable // true) == false and (.key as $key | ($selected | index($key)) != null)) | .key] | join(",")' .github/qa-services.json)"
+          if [[ -n "$blocked_services" ]]; then
+            echo "QA deployment is blocked for CI-only service(s): $blocked_services. Complete the infrastructure block before enabling deployment." >&2
+            exit 1
+          fi
           emit eligible true
           emit skip false
           emit backend_services "$services"
