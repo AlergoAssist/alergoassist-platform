@@ -11,16 +11,30 @@ function fixture(service) {
   const image = `registry/alergoassist/${service}-service@${digest}`
   const revision = `arn:qa:task-definition/${service}:2`
   const arns = [`arn:qa:task/${service}-1`, `arn:qa:task/${service}-2`]
-  const definitions = [service, 'prepare-scratch'].map((name) => ({ name, image }))
+  const definitions = service === 'consultation'
+    ? [
+        { name: service, image },
+        { name: 'prepare-envoy', image },
+        { name: 'prepare-scratch', image },
+        { name: 'envoy', image: 'envoyproxy/envoy:v1.31.0' },
+      ]
+    : [service, 'prepare-scratch'].map((name) => ({ name, image }))
   const tasks = arns.map((taskArn) => ({
     taskArn,
     taskDefinitionArn: revision,
     lastStatus: 'RUNNING',
     healthStatus: 'HEALTHY',
-    containers: [
-      { name: service, lastStatus: 'RUNNING', imageDigest: digest },
-      { name: 'prepare-scratch', lastStatus: 'STOPPED', exitCode: 0, imageDigest: digest },
-    ],
+    containers: service === 'consultation'
+      ? [
+          { name: service, lastStatus: 'RUNNING', imageDigest: digest },
+          { name: 'prepare-envoy', lastStatus: 'STOPPED', exitCode: 0, imageDigest: digest },
+          { name: 'prepare-scratch', lastStatus: 'STOPPED', exitCode: 0, imageDigest: digest },
+          { name: 'envoy', lastStatus: 'RUNNING', imageDigest: 'sha256:' + 'e'.repeat(64) },
+        ]
+      : [
+          { name: service, lastStatus: 'RUNNING', imageDigest: digest },
+          { name: 'prepare-scratch', lastStatus: 'STOPPED', exitCode: 0, imageDigest: digest },
+        ],
   }))
   return { service, image, revision, arns, definitions, response: { tasks, failures: [] } }
 }
@@ -97,7 +111,7 @@ test('rejects a scratch initializer that has not stopped successfully', () => {
 })
 
 test('passes every replica ARN as a separate argument for all supported services', () => {
-  const services = [fixture('identity'), fixture('patient'), fixture('appointment')]
+  const services = [fixture('identity'), fixture('patient'), fixture('appointment'), fixture('consultation')]
   const responses = services.flatMap(({ service, revision, arns, definitions, response }) => [
     `    describe-services+${service}) printf '%s\\n' $'ACTIVE\\t2\\t2\\t0\\t${revision}' ;;`,
     `    describe-task-definition+${revision}) printf '%s\\n' '${JSON.stringify(definitions)}' ;;`,
@@ -129,4 +143,5 @@ test('passes every replica ARN as a separate argument for all supported services
   assert.match(result.stdout, /identity: ACTIVE, 2\/2 healthy tasks/)
   assert.match(result.stdout, /patient: ACTIVE, 2\/2 healthy tasks/)
   assert.match(result.stdout, /appointment: ACTIVE, 2\/2 healthy tasks/)
+  assert.match(result.stdout, /consultation: ACTIVE, 2\/2 healthy tasks/)
 })

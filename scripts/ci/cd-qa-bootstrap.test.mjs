@@ -15,5 +15,12 @@ test('first QA release bootstraps before holding mixed Terraform and application
 
 test('QA deployment fails closed for catalogued services without deployment infrastructure', () => {
   assert.match(workflow, /blocked_services=.*deployable/)
-  assert.match(workflow, /Complete the infrastructure block before enabling deployment/)
+  assert.match(workflow, /QA deployment will skip CI-only service\(s\)/)
+  assert.match(workflow, /services="\$\(jq -c --argjson selected "\$services"/)
+})
+
+test('Consultation cannot block the deployable services selected in the same change', () => {
+  assert.match(workflow, /options: \[none, both, identity, patient, appointment, consultation\]/)
+  assert.match(workflow, /consultation\) services='\["consultation"\]'/)
+  assert.match(workflow, /functionalPrerequisites/)
 })

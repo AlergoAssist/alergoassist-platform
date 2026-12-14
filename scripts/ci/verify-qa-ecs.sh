@@ -6,13 +6,13 @@ declare -A images=()
 for pair in "$@"; do
   service="${pair%%=*}"
   image="${pair#*=}"
-  if [[ "$service" != identity && "$service" != patient && "$service" != appointment ]] || [[ "$image" == "$pair" || -z "$image" ]]; then
-    echo "Expected service=image arguments for Identity, Patient or Appointment." >&2
+  if [[ "$service" != identity && "$service" != patient && "$service" != appointment && "$service" != consultation ]] || [[ "$image" == "$pair" || -z "$image" ]]; then
+    echo "Expected service=image arguments for Identity, Patient, Appointment or Consultation." >&2
     exit 1
   fi
   images["$service"]="$image"
 done
-services=(identity patient appointment)
+services=(identity patient appointment consultation)
 
 for index in "${!services[@]}"; do
   service="${services[index]}"
