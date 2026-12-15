@@ -47,6 +47,26 @@ test('catalog rejects a non-boolean deployment flag', () => {
   assert.throws(() => validateCatalog(invalid), /deployable flag/)
 })
 
+test('catalog rejects a missing functional prerequisites array', () => {
+  const invalid = {
+    ...catalog,
+    services: catalog.services.map((service) => service.key === 'consultation'
+      ? { ...service, functionalPrerequisites: null }
+      : service),
+  }
+  assert.throws(() => validateCatalog(invalid), /functional prerequisites/)
+})
+
+test('catalog rejects an unknown functional prerequisite', () => {
+  const invalid = {
+    ...catalog,
+    services: catalog.services.map((service) => service.key === 'consultation'
+      ? { ...service, functionalPrerequisites: ['unknown-service'] }
+      : service),
+  }
+  assert.throws(() => validateCatalog(invalid), /Unknown functional prerequisite/)
+})
+
 test('frontend and Terraform changes are detected independently', () => {
   assert.deepEqual(detectComponents(['frontend/src/main.tsx', 'infrastructure/terraform/environments/qa/main.tf'], catalog), {
     services: [], frontend: true, infrastructure: true,
