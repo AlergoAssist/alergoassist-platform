@@ -4,6 +4,15 @@ import { readFileSync } from 'node:fs'
 
 const workflow = readFileSync('.github/workflows/terraform-qa.yml', 'utf8').replaceAll('\r\n', '\n')
 
+test('workflow actions use the approved Node 24 compatible releases', () => {
+  assert.doesNotMatch(workflow, /hashicorp\/setup-terraform@v3|aws-actions\/configure-aws-credentials@v5|actions\/(?:upload|download)-artifact@v[34]/)
+  assert.match(workflow, /hashicorp\/setup-terraform@v4/)
+  assert.match(workflow, /aws-actions\/configure-aws-credentials@v6\.3\.2/)
+  assert.match(workflow, /actions\/upload-artifact@v7/)
+  assert.match(workflow, /actions\/download-artifact@v8/)
+  assert.match(workflow, /terraform_version: '1\.17\.2'/)
+})
+
 test('manual Terraform QA workflow requires all four immutable service digests', () => {
   for (const service of ['identity', 'patient', 'appointment', 'consultation']) {
     assert.match(workflow, new RegExp(`${service}_digest:[\\s\\S]{0,180}required: true`))

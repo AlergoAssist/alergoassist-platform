@@ -81,6 +81,6 @@ test('GitHub API consumers have required permissions and the marker has only dep
   const markerJob = cd.match(/\n  record-release:\n([\s\S]*?)\n    steps:\n/)?.[1]
 
   assert.match(planJob ?? '', /permissions:\n\s+actions: read\n\s+contents: read/)
-  assert.match(markerJob ?? '', /permissions:\n\s+deployments: write/)
-  assert.doesNotMatch(markerJob ?? '', /\b(?:actions|contents):/)
+  assert.match(markerJob ?? '', /permissions:\n\s+contents: read\n\s+deployments: write/)
+  assert.doesNotMatch(markerJob ?? '', /\bactions:/)
 })

@@ -84,7 +84,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: '1.17.2'
           terraform_wrapper: false
@@ -116,7 +116,7 @@ jobs:
           node --test infrastructure/terraform/modules/web-hosting/tests/viewer-request.test.mjs
       - name: Save validation reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: terraform-validation-reports-${{ github.run_id }}
           path: ${{ runner.temp }}/terraform-reports/
@@ -135,11 +135,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: '1.17.2'
           terraform_wrapper: false
-      - uses: aws-actions/configure-aws-credentials@v5
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
@@ -226,11 +226,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: '1.17.2'
           terraform_wrapper: false
-      - uses: aws-actions/configure-aws-credentials@v5
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
@@ -298,7 +298,7 @@ jobs:
             > "$RUNNER_TEMP/qa-plan-manifest.json"
           cat "$RUNNER_TEMP/qa-plan-summary.json" >> "$GITHUB_STEP_SUMMARY"
           echo "Sanitized summary SHA-256: $summary_hash" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: qa-plan-review-${{ github.run_id }}
           path: |
@@ -319,7 +319,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: '1.17.2'
           terraform_wrapper: false
@@ -339,7 +339,7 @@ jobs:
           jq -e --arg sha "$GITHUB_SHA" \
             '.event == "workflow_dispatch" and .head_branch == "qa" and .head_sha == $sha and .conclusion == "success" and (.path | startswith(".github/workflows/terraform-qa.yml@"))' \
             <<< "$run" >/dev/null
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.plan_run_id }}
@@ -360,7 +360,7 @@ jobs:
             '.summary_sha256 == $summary and .source_sha == $sha and .images.identity == $identity and .images.patient == $patient and .images.appointment == $appointment and .images.consultation == $consultation and .safe == true' \
             "$RUNNER_TEMP/qa-plan-review/qa-plan-manifest.json" >/dev/null
           jq -e '.safe == true and .sensitive_changes == false' "$RUNNER_TEMP/qa-plan-review/qa-plan-summary.json" >/dev/null
-      - uses: aws-actions/configure-aws-credentials@v5
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}

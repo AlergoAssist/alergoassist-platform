@@ -40,7 +40,7 @@ jobs:
             --env BASE_URL="$BASE_URL" ".github/performance/${{ inputs.service }}.js"
       - name: Save k6 summary
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: k6-${{ inputs.service }}-${{ github.run_id }}
           path: ${{ runner.temp }}/k6-summary.json

@@ -178,8 +178,7 @@ jobs:
               frontend=true
               echo 'No release marker exists; initializing all catalogued services and Pages from this validated QA commit.' >> "$GITHUB_STEP_SUMMARY"
             elif [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
-              echo 'Application changes are held because Terraform source changed since the last release. Review and apply the infrastructure change through its controlled path first.' >&2
-              exit 1
+              echo 'Terraform source changed since the last release; the protected Terraform preflight will validate the plan before any apply or release marker.' >> "$GITHUB_STEP_SUMMARY"
             fi
             if [[ "$(jq -r 'length' <<< "$services")" != 0 && ( "$QA_PUBLISH_ENABLED" != true || "$QA_RELEASE_ENABLED" != true ) ]]; then
               echo 'Automatic ECR/ECS delivery is safely skipped: QA_PUBLISH_ENABLED and QA_RELEASE_ENABLED must both be true.' >> "$GITHUB_STEP_SUMMARY"
@@ -273,7 +272,7 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: backend/**/pom.xml
-      - uses: aws-actions/configure-aws-credentials@v5
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           aws-access-key-id: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
@@ -358,7 +357,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY" && test -n "$AWS_SESSION_TOKEN"
-      - uses: aws-actions/configure-aws-credentials@v5
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
@@ -431,7 +430,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY" && test -n "$AWS_SESSION_TOKEN"
-      - uses: aws-actions/configure-aws-credentials@v5
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           aws-access-key-id: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
@@ -455,7 +454,11 @@ jobs:
             expected_repository="alergoassist/${service}-service"
             [[ "$repository" == "$expected_repository" ]]
             image_json="$(aws ecr describe-images --registry-id 763348635102 --repository-name "$repository" --image-ids imageDigest="$digest" --output json)"
-            jq -e --arg digest "$digest" '(.imageDetails | length) == 1 and .[0].imageDigest == $digest and (. [0].imageTags | type == "array" and length > 0)' <<< "$image_json" >/dev/null
+            jq -e --arg digest "$digest" '
+              (.imageDetails | type == "array" and length == 1) and
+              .imageDetails[0].imageDigest == $digest and
+              (.imageDetails[0].imageTags | type == "array" and length > 0 and all(.[]; type == "string" and length > 0))
+            ' <<< "$image_json" >/dev/null
             tags="$(jq -c '.imageDetails[0].imageTags' <<< "$image_json")"
             if [[ "$service" == identity ]]; then identity_tags="$tags"; else patient_tags="$tags"; fi
           done < <(printf '%s\n' identity patient)
@@ -615,7 +618,7 @@ jobs:
           done
       - name: Save frontend reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: qa-pages-vitest-report-${{ github.run_id }}
           path: frontend/test-results/
@@ -627,15 +630,22 @@ jobs:
     if: >-
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' &&
-      (needs.publish-ecr.result == 'success' || needs.publish-ecr.result == 'skipped') &&
-      (needs.compose-images.result == 'success' || needs.compose-images.result == 'skipped') &&
-      (needs.terraform-preflight-and-deploy.result == 'success' || needs.terraform-preflight-and-deploy.result == 'skipped') &&
-      (needs.publish-pages.result == 'success' || needs.publish-pages.result == 'skipped') &&
+      ((needs.prepare.outputs.backend_services == '[]' && needs.publish-ecr.result == 'skipped') ||
+       (needs.prepare.outputs.backend_services != '[]' && needs.publish-ecr.result == 'success')) &&
+      ((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') && needs.compose-images.result == 'success') &&
+      ((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') && needs.terraform-preflight-and-deploy.result == 'success') &&
+      ((needs.prepare.outputs.frontend == 'true' && needs.publish-pages.result == 'success') ||
+       (needs.prepare.outputs.frontend != 'true' && needs.publish-pages.result == 'skipped')) &&
       (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
+      contents: read
       deployments: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Record the fully verified release baseline
         env:
           GH_TOKEN: ${{ github.token }}
