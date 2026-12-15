@@ -336,7 +336,7 @@ jobs:
           echo "images=$published" >> "$GITHUB_OUTPUT"
 
   seed-baseline:
-    if: ((github.event_name == 'workflow_dispatch' && inputs.service == 'baseline') || (github.event_name == 'workflow_call' && inputs.baseline_recovery == true)) && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
+    if: ((github.event_name == 'workflow_dispatch' && inputs.service == 'baseline') || (github.event_name == 'push' && inputs.baseline_recovery == true)) && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: qa-aws

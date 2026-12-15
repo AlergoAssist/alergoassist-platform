@@ -56,7 +56,27 @@ test('QA CI can invoke baseline recovery without workflow_dispatch or deployment
   assert.match(workflow, /BASELINE_RECOVERY: \$\{\{ inputs\.baseline_recovery \}\}/)
   assert.match(workflow, /if \[\[ "\$BASELINE_RECOVERY" == true \]\]/)
   assert.match(workflow, /git merge-base --is-ancestor "\$candidate" "\$GITHUB_SHA"/)
-  assert.match(workflow, /inputs\.baseline_recovery == true/)
+  assert.match(workflow, /github\.event_name == 'push' && inputs\.baseline_recovery == true/)
+  assert.doesNotMatch(workflow, /github\.event_name == 'workflow_call' && inputs\.baseline_recovery == true/)
+})
+
+test('push baseline recovery requires the authorized actor and cannot deploy', () => {
+  const seedCondition = workflow.match(/seed-baseline:\r?\n[ \t]+if: ([^\r\n]+)/)?.[1] ?? ''
+  assert.match(seedCondition, /github\.event_name == 'push'/)
+  assert.match(seedCondition, /inputs\.baseline_recovery == true/)
+  assert.match(seedCondition, /github\.actor == vars\.QA_DEPLOY_APPROVER/)
+  const canSeed = ({ event, recovery, ref, releaseEnabled, actor, approver }) =>
+    event === 'push' &&
+    recovery === true &&
+    ref === 'refs/heads/qa' &&
+    releaseEnabled === 'true' &&
+    actor === approver
+  const gate = { event: 'push', recovery: true, ref: 'refs/heads/qa', releaseEnabled: 'true' }
+  assert.equal(canSeed({ ...gate, actor: 'Cesar125c', approver: 'Cesar125c' }), true)
+  assert.equal(canSeed({ ...gate, actor: 'unauthorized-actor', approver: 'Cesar125c' }), false)
+  assert.match(workflow, /emit eligible false\s+emit skip true\s+emit backend_services '\[\]'/)
+  const seedJob = workflow.match(/seed-baseline:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
+  assert.doesNotMatch(seedJob, /needs: \[.*publish-ecr/)
 })
 
 test('a PR merge commit can carry the explicit baseline marker', () => {
