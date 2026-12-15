@@ -164,6 +164,8 @@ jobs:
         run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - name: Cargo test
         run: cargo test --manifest-path src-tauri/Cargo.toml --quiet
+        env:
+          ALERGOASSIST_DESKTOP_ENV: local
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
