@@ -1,13 +1,18 @@
 name: Publish and deploy QA
 
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      baseline_recovery:
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       service:
         description: Application to build and deploy
         type: choice
-        options: [none, both, identity, patient, appointment, consultation]
+        options: [none, baseline, both, identity, patient, appointment, consultation]
         default: none
       publish_pages:
         description: Publish the QA Pages site and Functions
@@ -58,6 +63,7 @@ jobs:
           QA_PAGES_ENABLED: ${{ vars.QA_PAGES_ENABLED }}
           QA_DEPLOY_APPROVER: ${{ vars.QA_DEPLOY_APPROVER }}
           QA_PAGES_APPROVER: ${{ vars.QA_PAGES_APPROVER }}
+          BASELINE_RECOVERY: ${{ inputs.baseline_recovery }}
         run: |
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
@@ -66,6 +72,15 @@ jobs:
           baseline_sha=''
           baseline_images='{}'
           bootstrap=false
+          if [[ "$BASELINE_RECOVERY" == true ]]; then
+            emit eligible false
+            emit skip true
+            emit backend_services '[]'
+            emit frontend false
+            emit baseline_sha ''
+            emit baseline_images '{}'
+            exit 0
+          fi
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$GITHUB_REF" == refs/heads/qa ]]
             current_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/qa" --jq '.commit.sha')"
@@ -84,6 +99,15 @@ jobs:
             }
             ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
             [[ "$ci_success" == true ]] || { echo 'The exact QA commit has no successful CI run.' >&2; exit 1; }
+            if [[ "$REQUESTED_SERVICE" == baseline ]]; then
+              emit eligible false
+              emit skip true
+              emit backend_services '[]'
+              emit frontend false
+              emit baseline_sha ''
+              emit baseline_images '{}'
+              exit 0
+            fi
             case "$REQUESTED_SERVICE" in
               none) services='[]' ;;
               both) services='["identity","patient"]' ;;
@@ -310,6 +334,96 @@ jobs:
             printf '%s: %s@%s\n' "$service" "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
           done < <(jq -r '.[]' <<< "$SERVICES")
           echo "images=$published" >> "$GITHUB_OUTPUT"
+
+  seed-baseline:
+    if: ((github.event_name == 'workflow_dispatch' && inputs.service == 'baseline') || (github.event_name == 'workflow_call' && inputs.baseline_recovery == true)) && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: qa-aws
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: 533267218013
+      - name: Verify current QA ECS images
+        env:
+          BASELINE_RECOVERY: ${{ inputs.baseline_recovery }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$BASELINE_RECOVERY" != true ]]; then
+            ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
+            [[ "$ci_success" == true ]]
+          fi
+          ecs_json="$(aws ecs describe-services --cluster alergoassist-qa --services identity patient --query 'services[].{service:serviceName,taskDefinition:taskDefinition,desired:desiredCount,running:runningCount}' --output json)"
+          jq -e 'length == 2 and all(.[]; .desired > 0 and .running > 0)' <<< "$ecs_json" >/dev/null
+          images='{}'
+          while IFS= read -r service; do
+            task_definition="$(jq -r --arg service "$service" '.[] | select(.service == $service) | .taskDefinition' <<< "$ecs_json")"
+            image="$(aws ecs describe-task-definition --task-definition "$task_definition" --query "taskDefinition.containerDefinitions[?name=='$service'].image | [0]" --output text)"
+            [[ "$image" =~ ^763348635102\.dkr\.ecr\.us-east-1\.amazonaws\.com/(alergoassist/(identity|patient)-service)@(sha256:[a-f0-9]{64})$ ]]
+            repository="${BASH_REMATCH[1]}"
+            digest="${BASH_REMATCH[3]}"
+            images="$(jq -c --arg service "$service" --arg repository "$repository" --arg digest "$digest" '. + {($service): {repository:$repository,digest:$digest}}' <<< "$images")"
+          done < <(printf '%s\n' identity patient)
+          printf '%s\n' "$images" > "$RUNNER_TEMP/qa-baseline-images.json"
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-access-key-id: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: 763348635102
+      - name: Verify Shared ECR provenance
+        run: |
+          set -euo pipefail
+          images="$(cat "$RUNNER_TEMP/qa-baseline-images.json")"
+          identity_tags=""
+          patient_tags=""
+          while IFS= read -r service; do
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$images")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$images")"
+            tags="$(aws ecr describe-images --registry-id 763348635102 --repository-name "$repository" --image-ids imageDigest="$digest" --query 'imageDetails[0].imageTags' --output json)"
+            jq -e 'type == "array" and length > 0' <<< "$tags" >/dev/null
+            if [[ "$service" == identity ]]; then identity_tags="$tags"; else patient_tags="$tags"; fi
+          done < <(printf '%s\n' identity patient)
+          source_sha=""
+          while IFS= read -r candidate; do
+            [[ "$candidate" =~ ^[a-f0-9]{40}$ ]] || continue
+            jq -e --arg candidate "$candidate" 'index($candidate) != null' <<< "$patient_tags" >/dev/null || continue
+            git merge-base --is-ancestor "$candidate" "$GITHUB_SHA" || continue
+            source_sha="$candidate"
+            break
+          done < <(jq -r '.[]' <<< "$identity_tags")
+          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+          printf '%s\n' "$source_sha" > "$RUNNER_TEMP/qa-baseline-source-sha"
+      - name: Create verified QA baseline marker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
+          for deployment_id in $deployment_ids; do
+            status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+            [[ "$status" != success ]] || { echo 'A successful QA application baseline already exists.' >&2; exit 1; }
+          done
+          images="$(cat "$RUNNER_TEMP/qa-baseline-images.json")"
+          source_sha="$(cat "$RUNNER_TEMP/qa-baseline-source-sha")"
+          payload="$(jq -cn --argjson images "$images" --arg source "$source_sha" '{images:$images,services:["identity","patient"],frontend:false,source_sha:$source}')"
+          deployment="$(jq -cn --arg ref "$source_sha" --arg environment qa-application-release --argjson payload "$payload" '{ref:$ref,auto_merge:false,required_contexts:[],environment:$environment,payload:$payload}')"
+          deployment_id="$(node scripts/ci/qa-release-freshness.mjs --capture -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<< "$deployment" --jq '.id')"
+          node scripts/ci/qa-release-freshness.mjs -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" -f state=success -f environment=qa-application-release -f description='Verified against running QA ECS and Shared ECR images' >/dev/null
 
   compose-images:
     needs: [prepare, publish-ecr]
