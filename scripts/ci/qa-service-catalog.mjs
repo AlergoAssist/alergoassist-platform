@@ -72,6 +72,11 @@ export function validateCatalog(catalog) {
     keys.add(service.key)
     modules.add(service.module)
   }
+  for (const service of catalog.services) {
+    if (service.functionalPrerequisites.some((module) => !modules.has(module))) {
+      throw new Error(`Unknown functional prerequisite for ${service.key}.`)
+    }
+  }
   return catalog
 }
 

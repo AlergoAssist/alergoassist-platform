@@ -24,3 +24,16 @@ test('Consultation cannot block the deployable services selected in the same cha
   assert.match(workflow, /consultation\) services='\["consultation"\]'/)
   assert.match(workflow, /functionalPrerequisites/)
 })
+
+test('prepare evaluates prerequisites on the bound service, not the catalog root', () => {
+  assert.match(workflow, /\$service\.functionalPrerequisites\[\]\s+as \$requiredModule/)
+  assert.doesNotMatch(workflow, /\n\s+\.functionalPrerequisites\[\]\s+as \$requiredModule/)
+  assert.match(workflow, /invalid functionalPrerequisites property; refusing to evaluate release gates/)
+})
+
+test('prepare treats deployable=false as a hard skip and never coalesces it to true', () => {
+  assert.match(workflow, /\(\.deployable == false\)/)
+  assert.match(workflow, /\.deployable != false\)/)
+  assert.doesNotMatch(workflow, /\.deployable \/\/ true\) == false/)
+  assert.doesNotMatch(workflow, /\.deployable \/\/ true\) == true/)
+})

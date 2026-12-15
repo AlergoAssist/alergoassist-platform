@@ -188,11 +188,27 @@ jobs:
               exit 0
             fi
           fi
+          jq -e '
+            (.services | type == "array") and
+            (.services | all(.[]; (.functionalPrerequisites | type == "array") and
+              all(.functionalPrerequisites[]; type == "string")))
+          ' .github/qa-services.json >/dev/null || {
+            echo 'QA service catalog has an invalid functionalPrerequisites property; refusing to evaluate release gates.' >&2
+            exit 1
+          }
+          jq -e 'type == "array"' <<< "$services" >/dev/null || {
+            echo 'Detected QA services must be a JSON array.' >&2
+            exit 1
+          }
+          jq -e 'type == "object"' <<< "$baseline_images" >/dev/null || {
+            echo 'QA release baseline images must be a JSON object.' >&2
+            exit 1
+          }
           missing_dependencies="$(jq -r --argjson selected "$services" --argjson baseline "$baseline_images" '
             .services as $catalog |
             [$catalog[] as $service |
               select(($selected | index($service.key)) != null) |
-              .functionalPrerequisites[] as $requiredModule |
+              $service.functionalPrerequisites[] as $requiredModule |
               ($catalog[] | select(.module == $requiredModule) | .key) as $requiredKey |
               select((($selected + ($baseline | keys)) | index($requiredKey)) == null) |
               "\($service.key):\($requiredKey)"] | join(",")
@@ -201,10 +217,10 @@ jobs:
             echo "QA deployment is missing prerequisites: $missing_dependencies" >&2
             exit 1
           fi
-          blocked_services="$(jq -r --argjson selected "$services" '[.services[] | select((.deployable // true) == false and (.key as $key | ($selected | index($key)) != null)) | .key] | join(",")' .github/qa-services.json)"
+          blocked_services="$(jq -r --argjson selected "$services" '[.services[] | select((.deployable == false) and (.key as $key | ($selected | index($key)) != null)) | .key] | join(",")' .github/qa-services.json)"
           if [[ -n "$blocked_services" ]]; then
             echo "QA deployment will skip CI-only service(s): $blocked_services. Complete the infrastructure block before enabling deployment." >> "$GITHUB_STEP_SUMMARY"
-            services="$(jq -c --argjson selected "$services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and ((.deployable // true) == true)) | .key]' .github/qa-services.json)"
+            services="$(jq -c --argjson selected "$services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
           fi
           emit eligible true
           emit skip false
