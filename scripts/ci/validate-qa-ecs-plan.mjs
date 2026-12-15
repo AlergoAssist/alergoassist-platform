@@ -9,14 +9,18 @@ const plan = JSON.parse(readFileSync(planPath, 'utf8'))
 const images = JSON.parse(readFileSync(imagesPath, 'utf8'))
 const services = JSON.parse(readFileSync(servicesPath, 'utf8'))
 
-const supportedServices = ['appointment', 'identity', 'patient']
+const supportedServices = ['appointment', 'consultation', 'identity', 'patient']
 const imageKeys = Object.keys(images).sort()
-if (JSON.stringify(imageKeys) !== JSON.stringify(['identity', 'patient'])
-  && JSON.stringify(imageKeys) !== JSON.stringify(supportedServices)) {
-  throw new Error('The image map must contain Identity and Patient, with Appointment when deployed.')
+const allowedImageKeys = [
+  ['identity', 'patient'],
+  ['appointment', 'identity', 'patient'],
+  ['appointment', 'consultation', 'identity', 'patient'],
+]
+if (!allowedImageKeys.some((allowed) => JSON.stringify(imageKeys) === JSON.stringify(allowed))) {
+  throw new Error('The image map must contain Identity and Patient, with optional Appointment and Consultation.')
 }
 if (!Array.isArray(services) || services.some((service) => !supportedServices.includes(service)) || new Set(services).size !== services.length) {
-  throw new Error('Changed services must be a unique subset of Identity, Patient and Appointment.')
+  throw new Error('Changed services must be a unique subset of Identity, Patient, Appointment and Consultation.')
 }
 
 const allowedTaskActions = new Set(['["delete","create"]', '["create","delete"]'])
@@ -125,7 +129,13 @@ for (const change of actionable) {
       throw new Error(`Missing or invalid immutable image digest for ${service}.`)
     }
     const expectedImage = `763348635102.dkr.ecr.us-east-1.amazonaws.com/${expected.repository}@${expected.digest}`
-    if (newContainers.some((container) => container.image !== expectedImage)) {
+    const invalidImages = newContainers.filter((container) => {
+      if (service === 'consultation' && container.name === 'envoy') {
+        return container.image !== 'envoyproxy/envoy:v1.31.0'
+      }
+      return container.image !== expectedImage
+    })
+    if (invalidImages.length > 0) {
       throw new Error(`Planned image for ${service} does not match its published digest.`)
     }
     byService.get(service).task = change

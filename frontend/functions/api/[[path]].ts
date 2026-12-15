@@ -18,6 +18,9 @@ const executeApiHost = /^[a-z0-9]+\.execute-api\./
 const originHeader = 'X-Alergoassist-Origin'
 const sessionCookies = new Set(['__Host-identity-csrf', '__Host-identity-refresh'])
 const responsePolicy = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+const grpcContentType = 'application/grpc-web+proto'
+const grpcAllowedHeaders =
+  'Authorization,Content-Type,Accept,X-Grpc-Web,Grpc-Timeout,X-Correlation-ID'
 
 function reject(status: number, title: string) {
   return Response.json(
@@ -58,10 +61,38 @@ function copySessionCookies(from: Headers, to: Headers) {
   }
 }
 
+function isConsultationPath(path: string) {
+  return /^\/grpc\/consultation\/alergoassist\.consultation\.v1\.ConsultationApi\/(?:CreateDraft|Get|UpdateDraft|Complete)$/u.test(
+    path,
+  )
+}
+
+function grpcPreflight(origin: string) {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...responsePolicy,
+      Allow: 'POST, OPTIONS',
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': grpcAllowedHeaders,
+      'Access-Control-Max-Age': '600',
+      Vary: 'Origin',
+    },
+  })
+}
+
 export async function onRequest({ request, env }: ProxyContext): Promise<Response> {
   const url = new URL(request.url)
   const { method } = request
-  const route = resolveApiRoute(method, url.pathname)
+  const consultationPrefix = url.pathname.startsWith('/grpc/consultation/')
+  const consultationPath = isConsultationPath(url.pathname)
+  const consultation = consultationPath && (method === 'POST' || method === 'OPTIONS')
+  const route = consultation
+    ? { service: 'consultation', cookies: false, csrf: false }
+    : consultationPrefix
+      ? undefined
+      : resolveApiRoute(method, url.pathname)
   if (url.protocol !== 'https:' || url.origin !== env.PAGES_WEB_ORIGIN || !route) {
     return reject(404, 'Not found')
   }
@@ -74,7 +105,11 @@ export async function onRequest({ request, env }: ProxyContext): Promise<Respons
   ) {
     return reject(403, 'Forbidden')
   }
-  if (request.body && mediaType(request.headers) !== 'application/json') {
+  if (consultation && method === 'OPTIONS') return grpcPreflight(url.origin)
+  if (consultation && mediaType(request.headers) !== grpcContentType) {
+    return reject(415, 'Unsupported media type')
+  }
+  if (!consultation && request.body && mediaType(request.headers) !== 'application/json') {
     return reject(415, 'Unsupported media type')
   }
 
@@ -101,7 +136,21 @@ export async function onRequest({ request, env }: ProxyContext): Promise<Respons
   upstream.search = url.search
 
   const headers = new Headers()
-  copyHeaders(request.headers, headers, ['Accept', 'Authorization', 'Content-Type', 'Origin'])
+  copyHeaders(
+    request.headers,
+    headers,
+    consultation
+      ? [
+          'Accept',
+          'Authorization',
+          'Content-Type',
+          'Origin',
+          'X-Grpc-Web',
+          'Grpc-Timeout',
+          'X-Correlation-ID',
+        ]
+      : ['Accept', 'Authorization', 'Content-Type', 'Origin'],
+  )
   if (isAppointmentReservation(method, url.pathname)) {
     copyHeaders(request.headers, headers, ['Idempotency-Key'])
   }
@@ -131,17 +180,28 @@ export async function onRequest({ request, env }: ProxyContext): Promise<Respons
     return reject(503, 'API unavailable')
   }
 
+  const responseType = mediaType(response.headers)
+  const validGrpcResponse = consultation && responseType === grpcContentType
   if (
     (response.status >= 300 && response.status < 400) ||
-    (response.body &&
-      !['application/json', 'application/problem+json'].includes(mediaType(response.headers) ?? ''))
+    (consultation
+      ? !validGrpcResponse
+      : response.body &&
+        !['application/json', 'application/problem+json'].includes(responseType ?? ''))
   ) {
     await response.body?.cancel().catch(() => undefined)
     return reject(502, 'Unexpected API response')
   }
 
   const result = new Headers(responsePolicy)
-  copyHeaders(response.headers, result, ['Content-Type', 'Content-Encoding', 'Retry-After'])
+  copyHeaders(
+    response.headers,
+    result,
+    consultation
+      ? ['Content-Type', 'Content-Encoding', 'Grpc-Status', 'Grpc-Message']
+      : ['Content-Type', 'Content-Encoding', 'Retry-After'],
+  )
+  if (consultation) result.set('Access-Control-Allow-Origin', url.origin)
   if (route.cookies) {
     copyHeaders(response.headers, result, ['X-CSRF-Token'])
     copySessionCookies(response.headers, result)

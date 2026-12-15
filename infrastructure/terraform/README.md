@@ -10,9 +10,42 @@ Each root has an independent provider, dependency lock and S3 backend. Both prov
 
 `modules/environment` provides the network, service security groups, private AWS endpoints, DNS, runtime secret metadata, compute and optional ingress. `modules/database` provides private PostgreSQL 16, forced TLS and database networking. The environment networks have no internet or NAT gateways. Workloads and databases use private IPs. The Shared VPC, ECR repositories, AD and Bastion remain with their existing owners.
 
+### Consultation Service preparation
+
+The environment module has an opt-in QA-only `consultation_enabled` setting. When enabled together with Appointment and four pinned image digests, it prepares a fourth private workload with application HTTP on port `8084`, native gRPC TLS on private port `9094`, and an Envoy gRPC-Web sidecar on port `8085`. The sidecar is the only ALB target for Consultation; its `/ready` endpoint is used by the target group and its `/grpc/consultation/` route rewrites to the native gRPC method path. The Envoy-to-Consultation hop uses TLS with a CA and DNS SAN validation. The task keeps port `9094` private to the task network and does not expose it through the ALB.
+
+The workload also gets an independent logical `consultation_db` database and `consultation_app` role on the existing PostgreSQL instance, a dedicated runtime secret, CloudWatch streams for both containers and a narrowly scoped HTTPS path to Appointment on port `8083`. Identity remains the source of the JWT issuer, audience and public key. The Consultation runtime secret must contain `appointment_tls_truststore_b64`, a base64-encoded passwordless PKCS#12 truststore containing the approved Appointment CA, plus the gRPC server certificate/private key fields. The launcher loads that truststore through the JVM default SSL context, preserving certificate-chain and hostname verification; no trust-all or hostname-verification override is configured. The Envoy secret must contain `consultation_grpc_ca_pem`, the same approved CA for the Consultation server certificate.
+
+The existing Shared ECR owner must create and authorize `alergoassist/consultation-service`; this Terraform module only consumes a pinned repository/digest and does not create ECR repositories. The Envoy image is separately pinned to `envoyproxy/envoy:v1.31.0`; it is not pulled from `latest`. `deployable` remains false in the CI catalog, so QA CD cannot publish or activate this workload from this block. The prepared gRPC-Web path is supported through the ALB ingress only. The existing private NLB gateway remains native-service-port-only and is rejected when Consultation is enabled, preventing an accidental route to port `8084`.
+
+Kafka is intentionally disabled for this preparation (`CONSULTATION_KAFKA_ENABLED=false`). Consultation can start and persist its Outbox without a broker, but `ConsultationCompleted` remains unpublished until a reachable broker is enabled and its delivery is verified. The current publisher accepts only `PLAINTEXT` or `SSL`; it does not assume SASL or broker provisioning. Reusing an already approved private TLS Kafka broker has the lowest incremental cost and operational change. Amazon MSK provides managed persistence and operations but adds continuous service cost, subnet/security-group work and Academy permission/quota risk. A single Kafka broker on ECS may reduce service cost but introduces stateful EBS, recovery, patching and availability work and is not justified for this lab. No broker, topic or secret is created here.
+
+### Consultation DBA bootstrap
+
+The database module records the logical database and role names but does not execute PostgreSQL DDL. An authorized DBA must run the following interactively over the private RDS endpoint with verified TLS. Replace placeholders locally; do not commit the password, RDS admin secret, or CA material. `CREATE DATABASE` must be executed outside a transaction.
+
+```text
+psql "host=<rds-endpoint> port=5432 dbname=postgres user=alergo_admin sslmode=verify-full sslrootcert=<rds-ca.pem>"
+```
+
+```sql
+CREATE ROLE consultation_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+\password consultation_app
+GRANT consultation_app TO alergo_admin WITH SET TRUE;
+CREATE DATABASE consultation_db OWNER consultation_app TEMPLATE template0;
+REVOKE ALL ON DATABASE consultation_db FROM PUBLIC;
+GRANT CONNECT ON DATABASE consultation_db TO consultation_app;
+\connect consultation_db
+GRANT USAGE, CREATE ON SCHEMA public TO consultation_app;
+\connect postgres
+REVOKE consultation_app FROM alergo_admin;
+```
+
+Before starting the task, publish the runtime secret outside Terraform with `db_password`, `jwt_public_pem`, `rds_ca_pem`, `server_keystore_b64`, `server_keystore_password`, `appointment_tls_truststore_b64`, `grpc_certificate_pem` and `grpc_private_key_pem`. The separate Envoy secret field `consultation_grpc_ca_pem` must contain only the approved CA PEM. Flyway runs as `consultation_app` against `jdbc:postgresql://<rds-endpoint>:5432/consultation_db?sslmode=verify-full`; verify the migration history and ownership after the first task start. This procedure prepares configuration only; no database or role has been created by this change.
+
 ## Inputs and activation
 
-Paid environment resources are opt-in. `databases = true` creates RDS and two empty service secret containers. `runtime = "fargate"` prepares Cloud Map, log groups, the free S3 gateway endpoint, task definitions and two ECS services at zero capacity. `private_endpoints = true` adds the paid AWS interface endpoints. `start_fargate = true` requires those endpoints and raises the service capacity. The optional `load_balancer` object enables the ALB and its target groups with Fargate configured, even at zero tasks. The optional `http_api` object enables the stage and VPC Link V2 and requires the ALB. Omit either object or set it to `null` to disable it. `runtime = "ec2"` creates two hosts for manual application startup. The network defaults to two application subnets (`.10.0/24`, `.11.0/24`), two data subnets (`.20.0/24`, `.21.0/24`), route tables and workload SGs.
+Paid environment resources are opt-in. `databases = true` creates RDS and one runtime secret per enabled service. `runtime = "fargate"` prepares Cloud Map, log groups, the free S3 gateway endpoint, task definitions and the baseline services at zero capacity; QA can additionally opt into Appointment and the prepared Consultation workload. `private_endpoints = true` adds the paid AWS interface endpoints. `start_fargate = true` requires those endpoints and raises the service capacity. The optional `load_balancer` object enables the ALB and its target groups with Fargate configured, even at zero tasks. The optional `http_api` object enables the stage and VPC Link V2 and requires the ALB. Omit either object or set it to `null` to disable it. `runtime = "ec2"` creates two hosts for manual application startup. The network defaults to two application subnets (`.10.0/24`, `.11.0/24`), two data subnets (`.20.0/24`, `.21.0/24`), route tables and workload SGs.
 
 | Mode | Workload and network settings | Database settings |
 | --- | --- | --- |

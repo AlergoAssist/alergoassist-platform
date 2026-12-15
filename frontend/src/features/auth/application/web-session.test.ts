@@ -81,6 +81,20 @@ describe('web session', () => {
     expect(api.refresh).toHaveBeenCalledTimes(2)
   })
 
+  it('sends gRPC-Web calls as POST requests through the configured route', async () => {
+    const { session } = setup()
+    await session.retry()
+    const send = vi.fn().mockResolvedValue(new Response(new Uint8Array(), { status: 200 }))
+    vi.stubGlobal('fetch', send)
+
+    await session.grpcRequest('/grpc/consultation/test/CreateDraft', new Uint8Array([1]))
+
+    expect(send).toHaveBeenCalledWith(
+      '/grpc/consultation/test/CreateDraft',
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+
   it('clears cached data when the effective permissions change in the same session', async () => {
     const { api, clear, session } = setup()
     await session.retry()

@@ -13,6 +13,7 @@ export function useSession() {
     signOut: session.signOut,
     retry: session.retry,
     request: session.request,
+    grpcRequest: session.grpcRequest,
     endChangedSession: session.endChangedSession,
     updateOwnProfile: session.updateOwnProfile,
     getSnapshot: session.getSnapshot,

@@ -5,10 +5,11 @@ const config: CapacitorConfig = {
   appName: 'AlergoAssist',
   webDir: 'dist',
   loggingBehavior: 'none',
-  android: { webContentsDebuggingEnabled: false },
+  // Enable remote WebView diagnostics only for an explicitly requested local debug build.
+  android: { webContentsDebuggingEnabled: process.env.CAPACITOR_DEVTOOLS === 'true' },
   plugins: {
     CapacitorCookies: { enabled: false },
-    CapacitorHttp: { enabled: false },
+    CapacitorHttp: { enabled: true },
   },
 }
 

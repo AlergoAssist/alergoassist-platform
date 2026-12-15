@@ -7,9 +7,33 @@ import type { ApiTransport } from '../shared/api/client'
 import { resolveApiRoute } from '../shared/api/routes'
 
 const requestDesktopApi: ApiTransport = async (path, options = {}) => {
-  const { method = 'GET', json, accessToken, idempotencyKey, signal } = options
+  const { method = 'GET', json, accessToken, idempotencyKey, signal, body: requestBody, headers } = options
   if (!resolveApiRoute(method, path)) throw new TypeError('Invalid API route')
   signal?.throwIfAborted()
+
+  if (path.startsWith('/grpc/consultation/')) {
+    if (!(requestBody instanceof Uint8Array)) throw new TypeError('Desktop gRPC-Web requests require a binary body')
+    const result = await invoke<{
+      status: number
+      contentType: string | null
+      headers: Record<string, string>
+      body: number[]
+    }>('request_grpc_web', {
+      request: {
+        method,
+        path,
+        body: Array.from(requestBody),
+        accessToken,
+        headers: Object.fromEntries(new Headers(headers).entries()),
+      },
+    })
+    return new Response(new Uint8Array(result.body), {
+      status: result.status,
+      headers: result.contentType
+        ? { ...result.headers, 'Content-Type': result.contentType }
+        : result.headers,
+    })
+  }
 
   const { status, contentType, body } = await invoke<{
     status: number

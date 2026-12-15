@@ -9,6 +9,12 @@ export type AuthenticatedRequest = (
   options?: Omit<ApiRequest, 'accessToken' | 'csrfToken'>,
 ) => Promise<Response>
 
+export type AuthenticatedGrpcRequest = (
+  path: string,
+  body: Uint8Array,
+  options?: { signal?: AbortSignal },
+) => Promise<Response>
+
 export type SessionSnapshot =
   | { status: 'checking' }
   | { status: 'signed-out'; issue?: SessionIssue }
@@ -32,6 +38,7 @@ export interface Session {
   signIn(credentials: Credentials): Promise<void> | undefined
   signOut(): Promise<void>
   request: AuthenticatedRequest
+  grpcRequest: AuthenticatedGrpcRequest
   endChangedSession(): void
   updateOwnProfile(profile: OwnProfile): void
 }

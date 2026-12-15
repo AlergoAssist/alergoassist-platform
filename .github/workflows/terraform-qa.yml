@@ -46,6 +46,10 @@ on:
         description: ECR manifest digest for Appointment
         type: string
         required: true
+      consultation_digest:
+        description: ECR manifest digest for Consultation
+        type: string
+        required: true
       plan_run_id:
         description: Successful plan run ID (apply only)
         type: string
@@ -162,9 +166,20 @@ jobs:
           }
           test "$account" = 533267218013
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
-          jq -e 'type == "object" and ((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"])' <<< "$IMAGE_MAP" >/dev/null
-          jq -e 'type == "array" and all(.[]; . == "identity" or . == "patient" or . == "appointment") and (length == (unique | length))' <<< "$CHANGED_SERVICES" >/dev/null
+          jq -e 'type == "object" and ((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"] or (keys | sort) == ["appointment","consultation","identity","patient"])' <<< "$IMAGE_MAP" >/dev/null
+          jq -e 'type == "array" and all(.[]; . == "identity" or . == "patient" or . == "appointment" or . == "consultation") and (length == (unique | length))' <<< "$CHANGED_SERVICES" >/dev/null
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
+          if jq -e 'index("consultation") != null' <<< "$CHANGED_SERVICES" >/dev/null; then
+            jq -e '.services[] | select(.key == "consultation") | .deployable == true' .github/qa-services.json >/dev/null || {
+              echo 'Consultation is not deployable from the QA catalog.' >&2
+              exit 1
+            }
+            jq -e '.consultation_enabled == true and (.images | has("identity") and has("patient") and has("appointment") and has("consultation"))' \
+              <(jq --argjson images "$IMAGE_MAP" '.images = $images' <<< "$QA_DEPLOYMENT_JSON") >/dev/null || {
+              echo 'Consultation requires consultation_enabled=true and all service image dependencies.' >&2
+              exit 1
+            }
+          fi
           test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
           if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
             test "${#QA_PAGES_ORIGIN_SECRET}" -eq 64 || { echo 'The protected origin secret is missing or invalid in qa-aws.' >&2; exit 1; }
@@ -232,6 +247,7 @@ jobs:
           IDENTITY_DIGEST: ${{ inputs.identity_digest }}
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
+          CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/qa-plan"
@@ -239,10 +255,16 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || { echo 'AWS Academy QA credentials are expired or invalid.' >&2; exit 1; }
           test "$account" = 533267218013
-          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$IDENTITY_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$PATIENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$APPOINTMENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$IDENTITY_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$PATIENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$APPOINTMENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$CONSULTATION_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
           [[ "$ci_success" == true ]] || { echo 'The exact QA commit has no successful CI run.' >&2; exit 1; }
           test -n "$QA_DEPLOYMENT_JSON" && test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
+          if jq -e '.consultation_enabled == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            jq -e '.services[] | select(.key == "consultation") | .deployable == true' .github/qa-services.json >/dev/null || {
+              echo 'Consultation cannot be enabled while deployable=false in the QA catalog.' >&2
+              exit 1
+            }
+          fi
           if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
             test "${#QA_PAGES_ORIGIN_SECRET}" -eq 64 && [[ "$QA_PAGES_ORIGIN_SECRET" =~ ^[0-9a-f]{64}$ ]]
             jq -n --arg secret "$QA_PAGES_ORIGIN_SECRET" '{qa_pages_origin_secret:$secret}' > "$work/origin-secret.tfvars.json"
@@ -251,8 +273,8 @@ jobs:
           else
             secret_var_file=()
           fi
-          jq --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" \
-            '.images = {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment}}' \
+          jq --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "$CONSULTATION_DIGEST" \
+            '.images = {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}' \
             <<< "$QA_DEPLOYMENT_JSON" | jq '{deployment:.}' > "$work/qa.tfvars.json"
           terraform -chdir=infrastructure/terraform/environments/qa init -input=false -lockfile=readonly \
             -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
@@ -262,17 +284,17 @@ jobs:
           planned_state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
           test "$planned_state_meta" = "$state_meta" || { echo 'Remote Terraform state changed while creating the reviewed plan; generate a fresh plan.' >&2; exit 1; }
           terraform -chdir=infrastructure/terraform/environments/qa show -json "$work/qa.tfplan" > "$work/plan.json"
-          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" \
-            '{identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment}}')"
+          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "$CONSULTATION_DIGEST" \
+            '{identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}')"
           node scripts/ci/validate-qa-ecs-plan.mjs "$work/plan.json" \
-            <(printf '%s' "$images_json") <(printf '%s' '["identity","patient","appointment"]') > "$work/validated-ecs.json"
+            <(printf '%s' "$images_json") <(printf '%s' '["identity","patient","appointment","consultation"]') > "$work/validated-ecs.json"
           node scripts/ci/summarize-qa-plan.mjs "$work/plan.json" "$work/validated-ecs.json" > "$work/summary.json"
           cp "$work/summary.json" "$RUNNER_TEMP/qa-plan-summary.json"
           summary_hash="$(sha256sum "$work/summary.json" | cut -d ' ' -f 1)"
           jq -n --arg summary_sha256 "$summary_hash" --arg source_sha "$GITHUB_SHA" \
-            --arg actor "$GITHUB_ACTOR" --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" \
+            --arg actor "$GITHUB_ACTOR" --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "$CONSULTATION_DIGEST" \
             --argjson state "$state_meta" --argjson safe "$(jq -r '.safe' "$work/summary.json")" \
-            '{summary_sha256:$summary_sha256,source_sha:$source_sha,plan_actor:$actor,state:$state,images:{identity:$identity,patient:$patient,appointment:$appointment},safe:$safe}' \
+            '{summary_sha256:$summary_sha256,source_sha:$source_sha,plan_actor:$actor,state:$state,images:{identity:$identity,patient:$patient,appointment:$appointment,consultation:$consultation},safe:$safe}' \
             > "$RUNNER_TEMP/qa-plan-manifest.json"
           cat "$RUNNER_TEMP/qa-plan-summary.json" >> "$GITHUB_STEP_SUMMARY"
           echo "Sanitized summary SHA-256: $summary_hash" >> "$GITHUB_STEP_SUMMARY"
@@ -309,6 +331,7 @@ jobs:
           IDENTITY_DIGEST: ${{ inputs.identity_digest }}
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
+          CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
         run: |
           set -euo pipefail
           [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]*$ && "$PLAN_SUMMARY_SHA256" =~ ^[a-f0-9]{64}$ ]]
@@ -327,12 +350,14 @@ jobs:
           PLAN_SUMMARY_SHA256: ${{ inputs.plan_summary_sha256 }}
           IDENTITY_DIGEST: ${{ inputs.identity_digest }}
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
+          APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
+          CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
         run: |
           set -euo pipefail
           test "$(sha256sum "$RUNNER_TEMP/qa-plan-review/qa-plan-summary.json" | cut -d ' ' -f 1)" = "$PLAN_SUMMARY_SHA256"
           jq -e --arg summary "$PLAN_SUMMARY_SHA256" --arg sha "$GITHUB_SHA" \
-            --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" \
-            '.summary_sha256 == $summary and .source_sha == $sha and .images.identity == $identity and .images.patient == $patient and .images.appointment == $appointment and .safe == true' \
+            --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "$CONSULTATION_DIGEST" \
+            '.summary_sha256 == $summary and .source_sha == $sha and .images.identity == $identity and .images.patient == $patient and .images.appointment == $appointment and .images.consultation == $consultation and .safe == true' \
             "$RUNNER_TEMP/qa-plan-review/qa-plan-manifest.json" >/dev/null
           jq -e '.safe == true and .sensitive_changes == false' "$RUNNER_TEMP/qa-plan-review/qa-plan-summary.json" >/dev/null
       - uses: aws-actions/configure-aws-credentials@v5
@@ -352,6 +377,7 @@ jobs:
           IDENTITY_DIGEST: ${{ inputs.identity_digest }}
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
+          CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
           PLAN_SUMMARY_SHA256: ${{ inputs.plan_summary_sha256 }}
         run: |
           set -euo pipefail
@@ -361,6 +387,12 @@ jobs:
           account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || { echo 'AWS Academy QA credentials are expired or invalid.' >&2; exit 1; }
           test "$account" = 533267218013
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
+          if jq -e '.consultation_enabled == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            jq -e '.services[] | select(.key == "consultation") | .deployable == true' .github/qa-services.json >/dev/null || {
+              echo 'Consultation cannot be enabled while deployable=false in the QA catalog.' >&2
+              exit 1
+            }
+          fi
           test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
           if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
             test "${#QA_PAGES_ORIGIN_SECRET}" -eq 64 && [[ "$QA_PAGES_ORIGIN_SECRET" =~ ^[0-9a-f]{64}$ ]]
@@ -370,8 +402,8 @@ jobs:
           else
             secret_var_file=()
           fi
-          jq --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" \
-            '.images = {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment}}' \
+          jq --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "$CONSULTATION_DIGEST" \
+            '.images = {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}' \
             <<< "$QA_DEPLOYMENT_JSON" | jq '{deployment:.}' > "$work/qa.tfvars.json"
           terraform -chdir=infrastructure/terraform/environments/qa init -input=false -lockfile=readonly \
             -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
@@ -383,17 +415,18 @@ jobs:
           planned_state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
           test "$planned_state_meta" = "$expected_state" || { echo 'Remote Terraform state changed while recreating the reviewed plan; stop and generate a fresh plan.' >&2; exit 1; }
           terraform -chdir=infrastructure/terraform/environments/qa show -json "$work/qa.tfplan" > "$work/plan.json"
-          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" \
-            '{identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment}}')"
+          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "$CONSULTATION_DIGEST" \
+            '{identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}')"
           node scripts/ci/validate-qa-ecs-plan.mjs "$work/plan.json" \
-            <(printf '%s' "$images_json") <(printf '%s' '["identity","patient","appointment"]') > "$work/validated-ecs.json"
+            <(printf '%s' "$images_json") <(printf '%s' '["identity","patient","appointment","consultation"]') > "$work/validated-ecs.json"
           node scripts/ci/summarize-qa-plan.mjs "$work/plan.json" "$work/validated-ecs.json" > "$work/summary.json"
           test "$(sha256sum "$work/summary.json" | cut -d ' ' -f 1)" = "$PLAN_SUMMARY_SHA256"
           jq -e '.safe == true and .sensitive_changes == false' "$work/summary.json" >/dev/null
           node scripts/ci/qa-release-freshness.mjs -- terraform -chdir=infrastructure/terraform/environments/qa apply -input=false -no-color -auto-approve "$work/qa.tfplan"
-          aws ecs wait services-stable --cluster alergoassist-qa --services identity patient
+          aws ecs wait services-stable --cluster alergoassist-qa --services identity patient appointment consultation
           registry='763348635102.dkr.ecr.us-east-1.amazonaws.com'
           bash scripts/ci/verify-qa-ecs.sh \
             "$registry/alergoassist/identity-service@$IDENTITY_DIGEST" \
             "$registry/alergoassist/patient-service@$PATIENT_DIGEST" \
-            "$registry/alergoassist/appointment-service@$APPOINTMENT_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+            "$registry/alergoassist/appointment-service@$APPOINTMENT_DIGEST" \
+            "$registry/alergoassist/consultation-service@$CONSULTATION_DIGEST" >> "$GITHUB_STEP_SUMMARY"

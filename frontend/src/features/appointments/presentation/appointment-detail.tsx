@@ -1,6 +1,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useLocation, useParams } from 'react-router'
+import { Link, useLocation, useParams } from 'react-router'
+import { useSession } from '@/features/auth/application/session-context'
+import { paths } from '@/shared/navigation/paths'
 import {
   Dialog,
   DialogContent,
@@ -72,6 +74,7 @@ export function AppointmentDetailPage() {
 
 function AppointmentDetails({ appointment: item }: { appointment: Appointment }) {
   const { api, doctorName, refresh } = useAppointmentWorkspace()
+  const { state } = useSession()
   const [cancelOpen, setCancelOpen] = useState(false)
   const [reason, setReason] = useState<(typeof cancellationReasons)[number]>('PATIENT_REQUEST')
   const [historyPage, setHistoryPage] = useState(0)
@@ -100,6 +103,9 @@ function AppointmentDetails({ appointment: item }: { appointment: Appointment })
     },
   })
   const allowed = statusActions[item.status]
+  const canConsult =
+    state.status === 'authenticated' &&
+    (state.roles.includes('ADMIN') || (state.roles.includes('DOCTOR') && state.profile.id === item.doctorId))
   const canMove =
     (item.status === 'SCHEDULED' || item.status === 'CONFIRMED') &&
     Date.parse(item.startAt) > currentTime
@@ -150,6 +156,8 @@ function AppointmentDetails({ appointment: item }: { appointment: Appointment })
               .filter(
                 (next) =>
                   next !== 'CANCELLED' &&
+                  next !== 'IN_CONSULTATION' &&
+                  next !== 'COMPLETED' &&
                   (next !== 'NO_SHOW' || Date.parse(item.endAt) <= currentTime),
               )
               .map(
@@ -165,6 +173,13 @@ function AppointmentDetails({ appointment: item }: { appointment: Appointment })
                     </Button>
                   ),
               )}
+            {canConsult && ['WAITING', 'IN_CONSULTATION', 'COMPLETED'].includes(item.status) && (
+              <Button asChild>
+                <Link to={paths.consultation.replace(':id', item.id)}>
+                  {item.status === 'WAITING' ? 'Iniciar consulta' : item.status === 'COMPLETED' ? 'Ver consulta' : 'Continuar consulta'}
+                </Link>
+              </Button>
+            )}
             {allowed.some((next) => next === 'CANCELLED') && (
               <Dialog open={cancelOpen} onOpenChange={setCancelOpen}>
                 <DialogTrigger asChild>

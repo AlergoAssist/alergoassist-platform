@@ -7,14 +7,16 @@ locals {
 
   # The probes use the existing HTTPS API ports. ECS separately checks application health on loopback.
   alb_probe_paths = {
-    identity    = "/api/v1/permissions"
-    patient     = "/api/v1/patients"
-    appointment = "/actuator/health/readiness"
+    identity     = "/api/v1/permissions"
+    patient      = "/api/v1/patients"
+    appointment  = "/actuator/health/readiness"
+    consultation = "/ready"
   }
   alb_probe_matchers = {
-    identity    = "401"
-    patient     = "401"
-    appointment = "200"
+    identity     = "401"
+    patient      = "401"
+    appointment  = "200"
+    consultation = "200"
   }
 
   # QA Pages uses same-origin requests. The other profiles leave preflight to Spring.
@@ -54,6 +56,8 @@ locals {
     "/api/v1/appointments/schedules/{doctorId}"                          = { service = "appointment", methods = ["GET", "PUT"] }
     "/api/v1/appointments/schedules/{doctorId}/exceptions"               = { service = "appointment", methods = ["POST"] }
     "/api/v1/appointments/schedules/{doctorId}/exceptions/{exceptionId}" = { service = "appointment", methods = ["PUT"] }
+    } : {}, local.consultation_enabled ? {
+    "/grpc/consultation/{proxy+}" = { service = "consultation", methods = ["POST"] }
   } : {})
 }
 
@@ -65,7 +69,7 @@ resource "aws_security_group" "alb" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
-  for_each                     = local.load_balancer ? local.enabled_service_ports : {}
+  for_each                     = local.load_balancer ? local.ingress_ports : {}
   description                  = "ALB HTTPS and health checks to ${each.key}"
   security_group_id            = aws_security_group.alb[0].id
   referenced_security_group_id = aws_security_group.app[each.key].id
@@ -75,7 +79,7 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "app_from_alb" {
-  for_each                     = local.load_balancer ? local.enabled_service_ports : {}
+  for_each                     = local.load_balancer ? local.ingress_ports : {}
   description                  = "HTTPS from the internal ALB to ${each.key}"
   security_group_id            = aws_security_group.app[each.key].id
   referenced_security_group_id = aws_security_group.alb[0].id
@@ -96,16 +100,16 @@ resource "aws_lb" "app" {
 }
 
 resource "aws_lb_target_group" "app" {
-  for_each             = local.load_balancer ? local.enabled_service_ports : {}
+  for_each             = local.load_balancer ? local.ingress_ports : {}
   name                 = "${local.name}-${each.key}"
   port                 = each.value
-  protocol             = "HTTPS"
+  protocol             = each.key == "consultation" ? "HTTP" : "HTTPS"
   target_type          = "ip"
   vpc_id               = aws_vpc.this.id
   deregistration_delay = 30
 
   health_check {
-    protocol            = "HTTPS"
+    protocol            = each.key == "consultation" ? "HTTP" : "HTTPS"
     path                = local.alb_probe_paths[each.key]
     matcher             = local.alb_probe_matchers[each.key]
     interval            = var.name == "qa" && each.key == "identity" ? 15 : 60
@@ -149,7 +153,7 @@ resource "aws_lb_listener" "qa_pages" {
 }
 
 resource "aws_lb_listener" "qa_discovery" {
-  for_each          = local.qa_pages ? local.enabled_service_ports : {}
+  for_each          = local.qa_pages ? local.ingress_ports : {}
   load_balancer_arn = aws_lb.app[0].arn
   port              = each.value
   protocol          = "HTTPS"
@@ -179,7 +183,7 @@ resource "aws_lb_listener_rule" "api" {
 
   condition {
     path_pattern {
-      regex_values = ["^${replace(replace(replace(replace(each.key, "{id}", local.api_id_pattern), "{appointmentId}", local.api_id_pattern), "{doctorId}", local.api_id_pattern), "{exceptionId}", local.api_id_pattern)}$"]
+      regex_values = ["^${replace(replace(replace(replace(replace(each.key, "{id}", local.api_id_pattern), "{appointmentId}", local.api_id_pattern), "{doctorId}", local.api_id_pattern), "{exceptionId}", local.api_id_pattern), "{proxy+}", ".+")}$"]
     }
   }
 

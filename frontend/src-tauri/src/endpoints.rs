@@ -60,9 +60,19 @@ pub fn appointment(profile: &str, value: Option<&str>) -> Result<Option<Url>, &'
         .ok_or("Invalid ALERGOASSIST_DESKTOP_APPOINTMENT_URL")
 }
 
+pub fn consultation(profile: &str, value: Option<&str>) -> Result<Option<Url>, &'static str> {
+    let local = profile == "local";
+    if !local && value.is_none() {
+        return Ok(None);
+    }
+    endpoint(value, local, "http://127.0.0.1:8085")
+        .map(Some)
+        .ok_or("Invalid ALERGOASSIST_DESKTOP_CONSULTATION_GRPC_WEB_URL")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{consultation, parse};
 
     #[test]
     fn cleartext_requires_explicit_local_profile_and_loopback_ip() {
@@ -101,5 +111,15 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn validates_consultation_with_the_same_profile_restrictions() {
+        assert_eq!(
+            consultation("local", None).unwrap().unwrap().as_str(),
+            "http://127.0.0.1:8085/"
+        );
+        assert!(consultation("qa", Some("http://127.0.0.1:8085")).is_err());
+        assert!(consultation("production", Some("https://example.invalid/qa")).is_ok());
     }
 }

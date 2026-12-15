@@ -11,15 +11,23 @@ const imageMap = {
   identity: { repository: 'alergoassist/identity-service', digest: `sha256:${'a'.repeat(64)}` },
   patient: { repository: 'alergoassist/patient-service', digest: `sha256:${'b'.repeat(64)}` },
   appointment: { repository: 'alergoassist/appointment-service', digest: `sha256:${'c'.repeat(64)}` },
+  consultation: { repository: 'alergoassist/consultation-service', digest: `sha256:${'d'.repeat(64)}` },
 }
 const taskAddress = 'module.environment.aws_ecs_task_definition.app["identity"]'
 const serviceAddress = 'module.environment.aws_ecs_service.app["identity"]'
 
 function taskDefinition(image, service) {
-  return JSON.stringify([
+  const containers = [
     { name: 'prepare-scratch', image, essential: false, environment: [], secrets: [] },
-    { name: service, image, essential: true, environment: [{ name: 'SERVER_ADDRESS', value: '0.0.0.0' }], secrets: [] },
-  ])
+  ]
+  if (service === 'consultation') {
+    containers.push(
+      { name: 'prepare-envoy', image, essential: false, environment: [], secrets: [] },
+      { name: 'envoy', image: 'envoyproxy/envoy:v1.31.0', essential: true, environment: [], secrets: [] },
+    )
+  }
+  containers.push({ name: service, image, essential: true, environment: [{ name: 'SERVER_ADDRESS', value: '0.0.0.0' }], secrets: [] })
+  return JSON.stringify(containers)
 }
 
 function runValidator(plan, services = ['identity']) {
@@ -67,7 +75,7 @@ function validPlan(service = 'identity') {
   }
 }
 
-for (const service of ['identity', 'patient', 'appointment']) {
+for (const service of ['identity', 'patient', 'appointment', 'consultation']) {
   test(`accepts an image-only task definition and a known new service revision for ${service}`, () => {
     const result = runValidator(validPlan(service), [service])
     assert.equal(result.status, 0, result.stderr)

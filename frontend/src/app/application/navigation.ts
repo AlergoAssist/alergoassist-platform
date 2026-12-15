@@ -25,6 +25,7 @@ export function pageLabel(pathname: string) {
   if (matchPath(paths.appointmentBooking, pathname)) return 'Registrar cita'
   if (matchPath(paths.appointmentSchedules, pathname)) return 'Agendas médicas'
   if (matchPath(paths.appointmentDetail, pathname)) return 'Detalle de cita'
+  if (matchPath(paths.consultation, pathname)) return 'Atención médica'
   if (matchPath(paths.userDetail, pathname)) return 'Detalle de usuario'
   if (matchPath(paths.patientDetail, pathname)) return 'Detalle de paciente'
   if (matchPath(paths.signIn, pathname)) return 'Iniciar sesión'

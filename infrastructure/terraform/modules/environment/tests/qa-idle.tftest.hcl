@@ -129,6 +129,7 @@ run "restore_dependencies_at_zero" {
       alltrue([for service in aws_ecs_service.app : length(service.load_balancer) == 1 &&
       service.desired_count == 0 && !service.network_configuration[0].assign_public_ip]) &&
       length(aws_vpc_endpoint.interface) == 4 &&
+      toset(keys(local.ingress_ports)) == toset(["identity", "patient"]) &&
       length(aws_service_discovery_private_dns_namespace.app) == 0
     )
     error_message = "The working private dependencies must be restorable in Terraform while tasks stay at zero."
@@ -278,6 +279,156 @@ run "reject_qa_pages_without_origin_secret" {
         }
       }
     })
+  }
+
+  expect_failures = [terraform_data.guardrails]
+}
+
+run "prepare_consultation_with_private_grpc_port" {
+  command = plan
+
+  variables {
+    deployment = {
+      databases            = true
+      runtime              = "fargate"
+      consultation_enabled = true
+      appointment_enabled  = true
+      start_fargate        = false
+      dns_suffix           = "alergoassist.internal"
+      images = {
+        identity = {
+          repository = "alergoassist/identity-service"
+          digest     = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        }
+        patient = {
+          repository = "alergoassist/patient-service"
+          digest     = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        }
+        appointment = {
+          repository = "alergoassist/appointment-service"
+          digest     = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+        }
+        consultation = {
+          repository = "alergoassist/consultation-service"
+          digest     = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      }
+      execution_role_arns = {
+        identity     = "arn:aws:iam::533267218013:role/MockIdentityExecutionRole"
+        patient      = "arn:aws:iam::533267218013:role/MockPatientExecutionRole"
+        appointment  = "arn:aws:iam::533267218013:role/MockAppointmentExecutionRole"
+        consultation = "arn:aws:iam::533267218013:role/MockConsultationExecutionRole"
+      }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      toset(local.services) == toset(["identity", "patient", "appointment", "consultation"]),
+      toset(keys(local.ingress_ports)) == toset(["identity", "patient", "appointment", "consultation"]),
+      local.ports.consultation == 8084,
+      local.workloads.consultation.env.CONSULTATION_APPOINTMENT_ORIGIN == "https://appointment.qa.alergoassist.internal:8083",
+      local.workloads.consultation.env.CONSULTATION_GRPC_PORT == "9094",
+      local.workloads.consultation.env.CONSULTATION_GRPC_TLS_ENABLED == "true",
+      local.workloads.consultation.secret_fields.GRPC_CERTIFICATE_PEM == "grpc_certificate_pem",
+      local.workloads.consultation.secret_fields.GRPC_PRIVATE_KEY_PEM == "grpc_private_key_pem",
+      local.workloads.consultation.secret_fields.APPOINTMENT_TLS_TRUSTSTORE_B64 == "appointment_tls_truststore_b64",
+      local.workloads.consultation.envoy_image == "envoyproxy/envoy:v1.31.0",
+      strcontains(local.workloads.consultation.envoy_config, "/grpc/consultation/"),
+      strcontains(local.workloads.consultation.envoy_config, "/etc/envoy/consultation-ca.pem"),
+      module.database[0].services.consultation.name == "consultation_db",
+      length(aws_ecs_service.app) == 4,
+      aws_ecs_service.app["consultation"].desired_count == 0,
+      length(aws_vpc_security_group_ingress_rule.appointment_from_consultation) == 1,
+      aws_vpc_security_group_egress_rule.consultation_to_appointment[0].to_port == 8083,
+    ])
+    error_message = "Consultation must be prepared with an isolated logical database, private Appointment access, TLS gRPC port 9094 and zero running tasks."
+  }
+}
+
+run "ignore_consultation_image_when_disabled" {
+  command = plan
+
+  variables {
+    deployment = {
+      databases            = true
+      runtime              = "fargate"
+      consultation_enabled = false
+      start_fargate        = false
+      dns_suffix           = "alergoassist.internal"
+      images = {
+        identity = {
+          repository = "alergoassist/identity-service"
+          digest     = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        }
+        patient = {
+          repository = "alergoassist/patient-service"
+          digest     = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        }
+        appointment = {
+          repository = "alergoassist/appointment-service"
+          digest     = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+        }
+        consultation = {
+          repository = "alergoassist/consultation-service"
+          digest     = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      }
+      execution_role_arns = {
+        identity    = "arn:aws:iam::533267218013:role/MockIdentityExecutionRole"
+        patient     = "arn:aws:iam::533267218013:role/MockPatientExecutionRole"
+        appointment = "arn:aws:iam::533267218013:role/MockAppointmentExecutionRole"
+      }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      toset(local.services) == toset(["identity", "patient", "appointment"]),
+      !contains(keys(local.images), "consultation"),
+      length(aws_ecs_service.app) == 3,
+      length(aws_ecs_service.app["appointment"].load_balancer) == 0,
+    ])
+    error_message = "A Consultation image must not activate the service when consultation_enabled is false."
+  }
+}
+
+run "reject_consultation_without_valid_digest" {
+  command = plan
+
+  variables {
+    deployment = {
+      databases            = true
+      runtime              = "fargate"
+      consultation_enabled = true
+      appointment_enabled  = true
+      start_fargate        = false
+      dns_suffix           = "alergoassist.internal"
+      images = {
+        identity = {
+          repository = "alergoassist/identity-service"
+          digest     = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        }
+        patient = {
+          repository = "alergoassist/patient-service"
+          digest     = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        }
+        appointment = {
+          repository = "alergoassist/appointment-service"
+          digest     = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+        }
+        consultation = {
+          repository = "alergoassist/consultation-service"
+          digest     = "not-a-digest"
+        }
+      }
+      execution_role_arns = {
+        identity     = "arn:aws:iam::533267218013:role/MockIdentityExecutionRole"
+        patient      = "arn:aws:iam::533267218013:role/MockPatientExecutionRole"
+        appointment  = "arn:aws:iam::533267218013:role/MockAppointmentExecutionRole"
+        consultation = "arn:aws:iam::533267218013:role/MockConsultationExecutionRole"
+      }
+    }
   }
 
   expect_failures = [terraform_data.guardrails]

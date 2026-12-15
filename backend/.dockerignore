@@ -16,3 +16,10 @@
 !services/appointment-service/src/main/resources/application.yaml
 !services/appointment-service/src/main/resources/application-local.yaml
 !services/appointment-service/src/main/resources/db/migration/*.sql
+!services/consultation-service/pom.xml
+!services/consultation-service/src/main/java/**/*.java
+!services/consultation-service/src/main/resources/application.yaml
+!services/consultation-service/src/main/resources/application-local.yaml
+!services/consultation-service/src/main/resources/db/migration/*.sql
+!services/consultation-service/src/main/proto/
+!services/consultation-service/src/main/proto/*.proto

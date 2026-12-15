@@ -5,11 +5,26 @@ import type { ApiRequest } from './client'
 
 const requestTimeoutMs = 10_000
 
-function resolveBaseUrl(service: 'identity' | 'patient' | 'appointment') {
+function base64Encode(bytes: Uint8Array) {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+  return btoa(binary)
+}
+
+function base64Decode(value: string) {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+function resolveBaseUrl(service: 'identity' | 'patient' | 'appointment' | 'consultation') {
   const value = {
     identity: import.meta.env.VITE_NATIVE_IDENTITY_URL,
     patient: import.meta.env.VITE_NATIVE_PATIENT_URL,
     appointment: import.meta.env.VITE_NATIVE_APPOINTMENT_URL,
+    consultation: import.meta.env.VITE_NATIVE_CONSULTATION_GRPC_WEB_URL,
   }[service]
 
   if (!value) {
@@ -41,13 +56,36 @@ export async function requestNativeApi(path: string, options: ApiRequest = {}): 
     throw new Error('Android platform required')
   }
 
-  const { method = 'GET', json, accessToken, idempotencyKey, signal } = options
+  const { method = 'GET', json, accessToken, idempotencyKey, signal, body: requestBody, accept, contentType, headers: extraHeaders } = options
 
   const route = resolveApiRoute(method, path)
 
   if (!route) throw new TypeError('Invalid API route')
 
   signal?.throwIfAborted()
+
+  if (route.service === 'consultation') {
+    const headers = new Headers(extraHeaders)
+    headers.set('Accept', accept ?? 'application/json, application/problem+json')
+    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
+    if (contentType) headers.set('Content-Type', contentType)
+    const body = requestBody instanceof Uint8Array ? requestBody : undefined
+    if (!body) throw new TypeError('Native gRPC-Web requests require a binary body')
+    const result = await CapacitorHttp.request({
+      url: `${resolveBaseUrl(route.service)}${path}`,
+      method,
+      headers: Object.fromEntries(headers.entries()),
+      data: base64Encode(body),
+      dataType: 'file',
+      responseType: 'arraybuffer',
+      connectTimeout: requestTimeoutMs,
+      readTimeout: requestTimeoutMs,
+      disableRedirects: true,
+    })
+    signal?.throwIfAborted()
+    const responseBody = typeof result.data === 'string' ? base64Decode(result.data) : null
+    return new Response(responseBody, { status: result.status, headers: result.headers })
+  }
 
   const headers: Record<string, string> = {
     Accept: 'application/json, application/problem+json',

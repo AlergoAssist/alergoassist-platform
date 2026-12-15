@@ -50,6 +50,9 @@ export function validateCatalog(catalog) {
       || !service.functionalPrerequisites.every((module) => /^[a-z][a-z0-9-]*$/.test(module))) {
       throw new Error(`Invalid functional prerequisites for ${service.key}.`)
     }
+    if (service.deployable !== undefined && typeof service.deployable !== 'boolean') {
+      throw new Error(`Invalid deployable flag for ${service.key}.`)
+    }
     if (!/^(none|identity|patient)$/.test(service.functionalSuite)) {
       throw new Error(`Unsupported functional suite for ${service.key}.`)
     }

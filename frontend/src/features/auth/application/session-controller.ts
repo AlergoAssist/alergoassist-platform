@@ -7,7 +7,7 @@ import {
 import { ownPasswordPath } from '../data-access/routes'
 import type { ApiTransport } from '../../../shared/api/client'
 import { workspaceAccess } from './permissions'
-import type { AuthenticatedRequest, OwnProfile, Session, SessionSnapshot } from './session'
+import type { AuthenticatedRequest, AuthenticatedGrpcRequest, OwnProfile, Session, SessionSnapshot } from './session'
 
 type SessionTransport = {
   send: ApiTransport
@@ -177,6 +177,16 @@ export class SessionController implements Session {
     }
     return retried
   }
+
+  grpcRequest: AuthenticatedGrpcRequest = (path, body, options) =>
+    this.request(path, {
+      method: 'POST',
+      body: body as unknown as BodyInit,
+      accept: 'application/grpc-web+proto',
+      contentType: 'application/grpc-web+proto',
+      headers: { 'x-grpc-web': '1', 'grpc-timeout': '10S', 'x-correlation-id': crypto.randomUUID() },
+      signal: options?.signal,
+    })
 
   private activeForRequest(sessionId?: string) {
     const active = this.active

@@ -18,7 +18,7 @@ test('service source changes deploy only the affected backend service', () => {
 })
 
 test('shared Maven configuration rebuilds every backend service', () => {
-  assert.deepEqual(detectComponents(['backend/pom.xml'], catalog).services, ['appointment', 'identity', 'patient'])
+  assert.deepEqual(detectComponents(['backend/pom.xml'], catalog).services, ['appointment', 'consultation', 'identity', 'patient'])
 })
 
 test('Appointment is selected for CI and QA deployment', () => {
@@ -28,7 +28,23 @@ test('Appointment is selected for CI and QA deployment', () => {
     functionalSuite: 'none', functionalPrerequisites: ['identity-service', 'patient-service'],
   })
   assert.deepEqual(detectComponents(['backend/services/appointment-service/src/main/App.java'], catalog).services, ['appointment'])
-  assert.deepEqual(catalog.services.map((service) => service.key), ['identity', 'patient', 'appointment'])
+  assert.deepEqual(catalog.services.map((service) => service.key), ['identity', 'patient', 'appointment', 'consultation'])
+})
+
+test('Consultation is selected for CI but remains blocked from deployment', () => {
+  const consultation = catalog.services.find((service) => service.key === 'consultation')
+  assert.equal(consultation.deployable, false)
+  assert.deepEqual(detectComponents(['backend/services/consultation-service/src/main/App.java'], catalog).services, ['consultation'])
+})
+
+test('catalog rejects a non-boolean deployment flag', () => {
+  const invalid = {
+    ...catalog,
+    services: catalog.services.map((service) => service.key === 'consultation'
+      ? { ...service, deployable: 'false' }
+      : service),
+  }
+  assert.throws(() => validateCatalog(invalid), /deployable flag/)
 })
 
 test('frontend and Terraform changes are detected independently', () => {

@@ -51,6 +51,26 @@ resource "aws_vpc_security_group_egress_rule" "appointment_to_dependency" {
   to_port                      = each.value
 }
 
+resource "aws_vpc_security_group_ingress_rule" "appointment_from_consultation" {
+  count                        = contains(local.services, "consultation") && contains(local.services, "appointment") ? 1 : 0
+  description                  = "Consultation HTTPS requests to Appointment"
+  security_group_id            = aws_security_group.app["appointment"].id
+  referenced_security_group_id = aws_security_group.app["consultation"].id
+  ip_protocol                  = "tcp"
+  from_port                    = 8083
+  to_port                      = 8083
+}
+
+resource "aws_vpc_security_group_egress_rule" "consultation_to_appointment" {
+  count                        = contains(local.services, "consultation") && contains(local.services, "appointment") ? 1 : 0
+  description                  = "Consultation HTTPS egress to Appointment"
+  security_group_id            = aws_security_group.app["consultation"].id
+  referenced_security_group_id = aws_security_group.app["appointment"].id
+  ip_protocol                  = "tcp"
+  from_port                    = 8083
+  to_port                      = 8083
+}
+
 resource "aws_route" "app_bastion" {
   count                     = local.settings.route_peering && local.settings.bastion_ip != null && local.settings.bastion_ip != try(local.settings.ad.ip, null) ? 1 : 0
   route_table_id            = aws_route_table.app.id
