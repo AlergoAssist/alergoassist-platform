@@ -144,6 +144,8 @@ jobs:
       - run: npm run lint
       - run: npm test -- --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-results.xml
       - run: npm run build
+      - name: Synchronize Capacitor Android project
+        run: npx cap sync android
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e -- --reporter=list,html
       - uses: actions/setup-java@v5
@@ -152,6 +154,8 @@ jobs:
           java-version: "21"
       - name: Validate Android unit tests
         run: ./android/gradlew -p android test --no-daemon
+      - name: Validate Android debug build
+        run: ./android/gradlew -p android assembleDebug --no-daemon
       - name: Save Vitest and Playwright reports
         if: always()
         uses: actions/upload-artifact@v4
