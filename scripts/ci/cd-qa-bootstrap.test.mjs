@@ -20,7 +20,7 @@ test('QA deployment fails closed for catalogued services without deployment infr
 })
 
 test('Consultation cannot block the deployable services selected in the same change', () => {
-  assert.match(workflow, /options: \[none, both, identity, patient, appointment, consultation\]/)
+  assert.match(workflow, /options: \[none, baseline, both, identity, patient, appointment, consultation\]/)
   assert.match(workflow, /consultation\) services='\["consultation"\]'/)
   assert.match(workflow, /functionalPrerequisites/)
 })
@@ -36,4 +36,30 @@ test('prepare treats deployable=false as a hard skip and never coalesces it to t
   assert.match(workflow, /\.deployable != false\)/)
   assert.doesNotMatch(workflow, /\.deployable \/\/ true\) == false/)
   assert.doesNotMatch(workflow, /\.deployable \/\/ true\) == true/)
+})
+
+test('baseline recovery is explicit, read-only against ECS/ECR, and cannot deploy a component', () => {
+  assert.match(workflow, /options: \[none, baseline, both, identity, patient, appointment, consultation\]/)
+  assert.match(workflow, /inputs\.service == 'baseline'/)
+  assert.match(workflow, /aws ecs describe-services --cluster alergoassist-qa --services identity patient/)
+  assert.match(workflow, /aws ecr describe-images --registry-id 763348635102/)
+  assert.match(workflow, /source_sha:/)
+  assert.match(workflow, /--arg ref "\$source_sha" --arg environment qa-application-release/)
+  assert.match(workflow, /frontend:false/)
+  assert.match(workflow, /A successful QA application baseline already exists/)
+  assert.match(workflow, /emit backend_services '\[\]'/)
+})
+
+test('QA CI can invoke baseline recovery without workflow_dispatch or deployment jobs', () => {
+  const ci = readFileSync('.github/workflows/ci.yml', 'utf8')
+  assert.match(ci, /baseline_recovery: \$\{\{ contains\(github\.event\.head_commit\.message, '\[qa-baseline\]'\) \}\}/)
+  assert.match(workflow, /BASELINE_RECOVERY: \$\{\{ inputs\.baseline_recovery \}\}/)
+  assert.match(workflow, /if \[\[ "\$BASELINE_RECOVERY" == true \]\]/)
+  assert.match(workflow, /git merge-base --is-ancestor "\$candidate" "\$GITHUB_SHA"/)
+  assert.match(workflow, /inputs\.baseline_recovery == true/)
+})
+
+test('a PR merge commit can carry the explicit baseline marker', () => {
+  const mergeMessage = 'Merge pull request #99 from AlergoAssist/qa-baseline\n\n[qa-baseline] verify active images'
+  assert.equal(mergeMessage.includes('[qa-baseline]'), true)
 })

@@ -224,4 +224,6 @@ jobs:
       contents: read
       deployments: write
     uses: ./.github/workflows/cd-qa.yml
+    with:
+      baseline_recovery: ${{ contains(github.event.head_commit.message, '[qa-baseline]') }}
     secrets: inherit
