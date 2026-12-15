@@ -123,7 +123,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  frontend:
+  frontend_web:
+    name: frontend-web
     needs: secrets
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -145,27 +146,6 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e -- --reporter=list,html
-      - name: Install Tauri Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            libayatana-appindicator3-dev \
-            libglib2.0-dev \
-            libgtk-3-dev \
-            libjavascriptcoregtk-4.1-dev \
-            librsvg2-dev \
-            libssl-dev \
-            libsoup-3.0-dev \
-            libwebkit2gtk-4.1-dev \
-            patchelf \
-            pkg-config
-      - name: Cargo fmt
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-      - name: Cargo test
-        run: cargo test --manifest-path src-tauri/Cargo.toml --quiet
-        env:
-          ALERGOASSIST_DESKTOP_ENV: local
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -182,6 +162,55 @@ jobs:
             frontend/playwright-report/
           if-no-files-found: warn
           retention-days: 7
+
+  frontend_desktop:
+    name: frontend-desktop
+    needs: secrets
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Build desktop frontend assets
+        run: npm run build -- --mode desktop --outDir desktop-dist
+      - name: Validate Cargo fmt
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - name: Run Cargo tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --quiet
+        env:
+          ALERGOASSIST_DESKTOP_ENV: local
+      - name: Compile Tauri desktop application
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked
+        env:
+          ALERGOASSIST_DESKTOP_ENV: local
+
+  frontend:
+    if: ${{ always() }}
+    needs: [frontend_web, frontend_desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require web and desktop frontend checks
+        env:
+          WEB_RESULT: ${{ needs.frontend_web.result }}
+          DESKTOP_RESULT: ${{ needs.frontend_desktop.result }}
+        run: |
+          if [[ "$WEB_RESULT" != "success" || "$DESKTOP_RESULT" != "success" ]]; then
+            echo "Frontend checks failed: web=$WEB_RESULT desktop=$DESKTOP_RESULT"
+            exit 1
+          fi
+          echo "Web and desktop frontend checks passed."
 
   deploy-qa:
     if: github.event_name == 'push' && github.ref == 'refs/heads/qa'
