@@ -9,13 +9,13 @@ locals {
   alb_probe_paths = {
     identity     = "/api/v1/permissions"
     patient      = "/api/v1/patients"
-    appointment  = "/actuator/health/readiness"
+    appointment  = "/api/v1/appointments"
     consultation = "/ready"
   }
   alb_probe_matchers = {
     identity     = "401"
     patient      = "401"
-    appointment  = "200"
+    appointment  = "401"
     consultation = "200"
   }
 
@@ -59,6 +59,33 @@ locals {
     } : {}, local.consultation_enabled ? {
     "/grpc/consultation/{proxy+}" = { service = "consultation", methods = ["POST"] }
   } : {})
+
+  # ALB limits regex path conditions to 128 characters. Keep the strict UUID
+  # expression everywhere except the longest Appointment route; the service
+  # still validates both identifiers before handling the request.
+  api_regex_paths = {
+    for path, config in local.api_paths : path => replace(
+      replace(
+        replace(
+          replace(
+            replace(
+              path,
+              "{id}",
+              path == "/api/v1/appointments/schedules/{doctorId}/exceptions/{exceptionId}" ? "[^/]+" : local.api_id_pattern
+            ),
+            "{appointmentId}",
+            path == "/api/v1/appointments/schedules/{doctorId}/exceptions/{exceptionId}" ? "[^/]+" : local.api_id_pattern
+          ),
+          "{doctorId}",
+          path == "/api/v1/appointments/schedules/{doctorId}/exceptions/{exceptionId}" ? "[^/]+" : local.api_id_pattern
+        ),
+        "{exceptionId}",
+        path == "/api/v1/appointments/schedules/{doctorId}/exceptions/{exceptionId}" ? "[^/]+" : local.api_id_pattern
+      ),
+      "{proxy+}",
+      ".+"
+    )
+  }
 }
 
 resource "aws_security_group" "alb" {
@@ -183,7 +210,7 @@ resource "aws_lb_listener_rule" "api" {
 
   condition {
     path_pattern {
-      regex_values = ["^${replace(replace(replace(replace(replace(each.key, "{id}", local.api_id_pattern), "{appointmentId}", local.api_id_pattern), "{doctorId}", local.api_id_pattern), "{exceptionId}", local.api_id_pattern), "{proxy+}", ".+")}$"]
+      regex_values = ["^${local.api_regex_paths[each.key]}$"]
     }
   }
 
