@@ -43,8 +43,8 @@ test('baseline recovery is explicit, read-only against ECS/ECR, and cannot deplo
   assert.match(workflow, /inputs\.service == 'baseline'/)
   assert.match(workflow, /aws ecs describe-services --cluster alergoassist-qa --services identity patient/)
   assert.match(workflow, /aws ecr describe-images --registry-id 763348635102/)
-  assert.match(workflow, /source_sha:/)
-  assert.match(workflow, /--arg ref "\$source_sha" --arg environment qa-application-release/)
+  assert.match(workflow, /echo "source_sha=\$source_sha" >> "\$GITHUB_OUTPUT"/)
+  assert.match(workflow, /--arg ref "\$BASELINE_SOURCE_SHA" --arg environment qa-application-release/)
   assert.match(workflow, /frontend:false/)
   assert.match(workflow, /A successful QA application baseline already exists/)
   assert.match(workflow, /emit backend_services '\[\]'/)
@@ -61,7 +61,7 @@ test('QA CI can invoke baseline recovery without workflow_dispatch or deployment
 })
 
 test('push baseline recovery requires the authorized actor and cannot deploy', () => {
-  const seedCondition = workflow.match(/seed-baseline:\r?\n[ \t]+if: ([^\r\n]+)/)?.[1] ?? ''
+  const seedCondition = workflow.match(/seed-baseline-qa:\r?\n[ \t]+if: ([^\r\n]+)/)?.[1] ?? ''
   assert.match(seedCondition, /github\.event_name == 'push'/)
   assert.match(seedCondition, /inputs\.baseline_recovery == true/)
   assert.match(seedCondition, /github\.actor == vars\.QA_DEPLOY_APPROVER/)
@@ -77,6 +77,69 @@ test('push baseline recovery requires the authorized actor and cannot deploy', (
   assert.match(workflow, /emit eligible false\s+emit skip true\s+emit backend_services '\[\]'/)
   const seedJob = workflow.match(/seed-baseline:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
   assert.doesNotMatch(seedJob, /needs: \[.*publish-ecr/)
+})
+
+test('baseline seed isolates AWS accounts and validates job outputs', () => {
+  const qaJob = workflow.match(/seed-baseline-qa:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
+  const sharedJob = workflow.match(/seed-baseline-shared:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
+  const seedJob = workflow.match(/seed-baseline:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
+
+  assert.match(qaJob, /environment: qa-aws/)
+  assert.match(qaJob, /allowed-account-ids: 533267218013/)
+  assert.match(qaJob, /aws ecs wait services-stable/)
+  assert.match(qaJob, /aws ecs list-tasks --cluster alergoassist-qa --service-name "\$service"/)
+  assert.match(qaJob, /aws ecs describe-tasks --cluster alergoassist-qa --tasks/)
+  assert.match(qaJob, /\.imageDigest == \$digest/)
+  assert.match(qaJob, /echo "images=\$images" >> "\$GITHUB_OUTPUT"/)
+  assert.doesNotMatch(qaJob, /SHARED_AWS_/)
+  assert.match(sharedJob, /environment: qa-shared/)
+  assert.match(sharedJob, /allowed-account-ids: 763348635102/)
+  assert.match(sharedJob, /needs: seed-baseline-qa/)
+  assert.match(sharedJob, /echo "source_sha=\$source_sha" >> "\$GITHUB_OUTPUT"/)
+  assert.doesNotMatch(sharedJob, /QA_AWS_/)
+  assert.match(seedJob, /needs: \[seed-baseline-qa, seed-baseline-shared\]/)
+  assert.match(seedJob, /needs\.seed-baseline-qa\.result == 'success'/)
+  assert.match(seedJob, /needs\.seed-baseline-shared\.result == 'success'/)
+  assert.doesNotMatch(workflow, /RUNNER_TEMP\/qa-baseline-(images|source-sha)/)
+
+  const validImages = {
+    identity: { repository: 'alergoassist/identity-service', digest: `sha256:${'a'.repeat(64)}` },
+    patient: { repository: 'alergoassist/patient-service', digest: `sha256:${'b'.repeat(64)}` },
+  }
+  const validateImages = (images) => {
+    assert.deepEqual(Object.keys(images).sort(), ['identity', 'patient'])
+    for (const service of ['identity', 'patient']) {
+      assert.equal(images[service].repository, `alergoassist/${service}-service`)
+      assert.match(images[service].digest, /^sha256:[a-f0-9]{64}$/)
+    }
+  }
+  validateImages(validImages)
+  assert.throws(() => validateImages({ ...validImages, patient: { ...validImages.patient, repository: 'alergoassist/identity-service' } }))
+  assert.throws(() => validateImages({ identity: validImages.identity }))
+  assert.throws(() => validateImages({ ...validImages, patient: { ...validImages.patient, digest: '' } }))
+
+  const expectedDigest = validImages.identity.digest
+  const activeTasks = {
+    taskArns: ['arn:aws:ecs:us-east-1:533267218013:task/identity-1'],
+    tasks: [{ lastStatus: 'RUNNING', containers: [{ name: 'identity', imageDigest: expectedDigest }] }],
+  }
+  const hasExpectedActiveDigest = (response, service, digest) =>
+    response.taskArns.length > 0 &&
+    response.tasks.every((task) =>
+      task.lastStatus === 'RUNNING' &&
+      task.containers.filter((container) => container.name === service && container.imageDigest === digest).length === 1,
+    )
+  assert.equal(hasExpectedActiveDigest(activeTasks, 'identity', expectedDigest), true)
+  assert.equal(hasExpectedActiveDigest({ ...activeTasks, tasks: [{ ...activeTasks.tasks[0], containers: [{ name: 'identity', imageDigest: 'sha256:' + 'c'.repeat(64) }] }] }, 'identity', expectedDigest), false)
+  assert.equal(hasExpectedActiveDigest({ ...activeTasks, taskArns: [], tasks: [] }, 'identity', expectedDigest), false)
+
+  const jobResults = { qa: 'success', shared: 'success' }
+  const canRegister = (results) => results.qa === 'success' && results.shared === 'success'
+  assert.equal(canRegister(jobResults), true)
+  assert.equal(canRegister({ ...jobResults, qa: 'failure' }), false)
+  assert.equal(canRegister({ ...jobResults, shared: 'failure' }), false)
+  assert.match(seedJob, /needs\.seed-baseline-qa\.result == 'success'/)
+  assert.match(seedJob, /needs\.seed-baseline-shared\.result == 'success'/)
 })
 
 test('a PR merge commit can carry the explicit baseline marker', () => {

@@ -335,7 +335,7 @@ jobs:
           done < <(jq -r '.[]' <<< "$SERVICES")
           echo "images=$published" >> "$GITHUB_OUTPUT"
 
-  seed-baseline:
+  seed-baseline-qa:
     if: ((github.event_name == 'workflow_dispatch' && inputs.service == 'baseline') || (github.event_name == 'push' && inputs.baseline_recovery == true)) && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -343,12 +343,21 @@ jobs:
     permissions:
       actions: read
       contents: read
-      deployments: write
+    outputs:
+      images: ${{ steps.qa.outputs.images }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify QA credentials are configured
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY" && test -n "$AWS_SESSION_TOKEN"
       - uses: aws-actions/configure-aws-credentials@v5
         with:
           aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
@@ -356,9 +365,11 @@ jobs:
           aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
           allowed-account-ids: 533267218013
-      - name: Verify current QA ECS images
+      - name: Verify active QA ECS images
+        id: qa
         env:
           BASELINE_RECOVERY: ${{ inputs.baseline_recovery }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
@@ -366,18 +377,60 @@ jobs:
             ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
             [[ "$ci_success" == true ]]
           fi
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == 533267218013 ]]
+          aws ecs wait services-stable --cluster alergoassist-qa --services identity patient
           ecs_json="$(aws ecs describe-services --cluster alergoassist-qa --services identity patient --query 'services[].{service:serviceName,taskDefinition:taskDefinition,desired:desiredCount,running:runningCount}' --output json)"
-          jq -e 'length == 2 and all(.[]; .desired > 0 and .running > 0)' <<< "$ecs_json" >/dev/null
+          jq -e 'type == "array" and length == 2 and all(.[]; .desired > 0 and .running > 0)' <<< "$ecs_json" >/dev/null
           images='{}'
           while IFS= read -r service; do
             task_definition="$(jq -r --arg service "$service" '.[] | select(.service == $service) | .taskDefinition' <<< "$ecs_json")"
+            [[ -n "$task_definition" && "$task_definition" != null ]]
             image="$(aws ecs describe-task-definition --task-definition "$task_definition" --query "taskDefinition.containerDefinitions[?name=='$service'].image | [0]" --output text)"
             [[ "$image" =~ ^763348635102\.dkr\.ecr\.us-east-1\.amazonaws\.com/(alergoassist/(identity|patient)-service)@(sha256:[a-f0-9]{64})$ ]]
             repository="${BASH_REMATCH[1]}"
             digest="${BASH_REMATCH[3]}"
+            expected_repository="alergoassist/${service}-service"
+            [[ "$repository" == "$expected_repository" ]]
+            task_arns="$(aws ecs list-tasks --cluster alergoassist-qa --service-name "$service" --desired-status RUNNING --query 'taskArns' --output json)"
+            jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and length > 0)' <<< "$task_arns" >/dev/null
+            task_json="$(aws ecs describe-tasks --cluster alergoassist-qa --tasks $(jq -r '.[]' <<< "$task_arns") --output json)"
+            jq -e --arg service "$service" --arg digest "$digest" '
+              (.tasks | type == "array" and length > 0) and
+              all(.tasks[];
+                .lastStatus == "RUNNING" and
+                ([.containers[] | select(.name == $service and .imageDigest == $digest)] | length) == 1
+              )
+            ' <<< "$task_json" >/dev/null
             images="$(jq -c --arg service "$service" --arg repository "$repository" --arg digest "$digest" '. + {($service): {repository:$repository,digest:$digest}}' <<< "$images")"
           done < <(printf '%s\n' identity patient)
-          printf '%s\n' "$images" > "$RUNNER_TEMP/qa-baseline-images.json"
+          jq -e 'type == "object" and (keys | sort) == ["identity","patient"] and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images" >/dev/null
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+
+  seed-baseline-shared:
+    needs: seed-baseline-qa
+    if: needs.seed-baseline-qa.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: qa-shared
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.shared.outputs.images }}
+      source_sha: ${{ steps.shared.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify Shared credentials are configured
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY" && test -n "$AWS_SESSION_TOKEN"
       - uses: aws-actions/configure-aws-credentials@v5
         with:
           aws-access-key-id: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
@@ -386,19 +439,27 @@ jobs:
           aws-region: us-east-1
           allowed-account-ids: 763348635102
       - name: Verify Shared ECR provenance
+        id: shared
+        env:
+          BASELINE_IMAGES: ${{ needs.seed-baseline-qa.outputs.images }}
         run: |
           set -euo pipefail
-          images="$(cat "$RUNNER_TEMP/qa-baseline-images.json")"
-          identity_tags=""
-          patient_tags=""
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == 763348635102 ]]
+          jq -e 'type == "object" and (keys | sort) == ["identity","patient"] and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
+          identity_tags='[]'
+          patient_tags='[]'
           while IFS= read -r service; do
-            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$images")"
-            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$images")"
-            tags="$(aws ecr describe-images --registry-id 763348635102 --repository-name "$repository" --image-ids imageDigest="$digest" --query 'imageDetails[0].imageTags' --output json)"
-            jq -e 'type == "array" and length > 0' <<< "$tags" >/dev/null
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$BASELINE_IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$BASELINE_IMAGES")"
+            expected_repository="alergoassist/${service}-service"
+            [[ "$repository" == "$expected_repository" ]]
+            image_json="$(aws ecr describe-images --registry-id 763348635102 --repository-name "$repository" --image-ids imageDigest="$digest" --output json)"
+            jq -e --arg digest "$digest" '(.imageDetails | length) == 1 and .[0].imageDigest == $digest and (. [0].imageTags | type == "array" and length > 0)' <<< "$image_json" >/dev/null
+            tags="$(jq -c '.imageDetails[0].imageTags' <<< "$image_json")"
             if [[ "$service" == identity ]]; then identity_tags="$tags"; else patient_tags="$tags"; fi
           done < <(printf '%s\n' identity patient)
-          source_sha=""
+          source_sha=''
           while IFS= read -r candidate; do
             [[ "$candidate" =~ ^[a-f0-9]{40}$ ]] || continue
             jq -e --arg candidate "$candidate" 'index($candidate) != null' <<< "$patient_tags" >/dev/null || continue
@@ -407,10 +468,38 @@ jobs:
             break
           done < <(jq -r '.[]' <<< "$identity_tags")
           [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
-          printf '%s\n' "$source_sha" > "$RUNNER_TEMP/qa-baseline-source-sha"
+          jq -e --arg source "$source_sha" 'all(.[]; index($source) != null)' <<< "[$identity_tags,$patient_tags]" >/dev/null
+          echo "images=$BASELINE_IMAGES" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+
+  seed-baseline:
+    needs: [seed-baseline-qa, seed-baseline-shared]
+    if: >-
+      always() && needs.seed-baseline-qa.result == 'success' && needs.seed-baseline-shared.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.service == 'baseline') || (github.event_name == 'push' && inputs.baseline_recovery == true)) &&
+      github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate verified seed outputs
+        env:
+          BASELINE_IMAGES: ${{ needs.seed-baseline-shared.outputs.images }}
+          BASELINE_SOURCE_SHA: ${{ needs.seed-baseline-shared.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "object" and (keys | sort) == ["identity","patient"] and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
+          [[ "$BASELINE_SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
       - name: Create verified QA baseline marker
         env:
           GH_TOKEN: ${{ github.token }}
+          BASELINE_IMAGES: ${{ needs.seed-baseline-shared.outputs.images }}
+          BASELINE_SOURCE_SHA: ${{ needs.seed-baseline-shared.outputs.source_sha }}
         run: |
           set -euo pipefail
           deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
@@ -418,10 +507,8 @@ jobs:
             status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
             [[ "$status" != success ]] || { echo 'A successful QA application baseline already exists.' >&2; exit 1; }
           done
-          images="$(cat "$RUNNER_TEMP/qa-baseline-images.json")"
-          source_sha="$(cat "$RUNNER_TEMP/qa-baseline-source-sha")"
-          payload="$(jq -cn --argjson images "$images" --arg source "$source_sha" '{images:$images,services:["identity","patient"],frontend:false,source_sha:$source}')"
-          deployment="$(jq -cn --arg ref "$source_sha" --arg environment qa-application-release --argjson payload "$payload" '{ref:$ref,auto_merge:false,required_contexts:[],environment:$environment,payload:$payload}')"
+          payload="$(jq -cn --argjson images "$BASELINE_IMAGES" --arg source "$BASELINE_SOURCE_SHA" '{images:$images,services:["identity","patient"],frontend:false,source_sha:$source}')"
+          deployment="$(jq -cn --arg ref "$BASELINE_SOURCE_SHA" --arg environment qa-application-release --argjson payload "$payload" '{ref:$ref,auto_merge:false,required_contexts:[],environment:$environment,payload:$payload}')"
           deployment_id="$(node scripts/ci/qa-release-freshness.mjs --capture -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<< "$deployment" --jq '.id')"
           node scripts/ci/qa-release-freshness.mjs -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" -f state=success -f environment=qa-application-release -f description='Verified against running QA ECS and Shared ECR images' >/dev/null
 
