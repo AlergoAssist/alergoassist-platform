@@ -210,7 +210,8 @@ test('record-release requires every selected deployment path and preserves pendi
 
 test('infrastructure-only changes run Terraform without publishing ECR or Pages', () => {
   assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' &&\s+needs\.publish-ecr\.result == 'success'/)
-  assert.match(workflow, /needs\.prepare\.outputs\.backend_services == '\[\]' && needs\.prepare\.outputs\.infrastructure == 'true'/)
+  assert.match(workflow, /needs\.prepare\.outputs\.backend_services == '\[\]' && needs\.prepare\.outputs\.terraform_services != '\[\]' &&/)
+  assert.match(workflow, /needs\.prepare\.outputs\.infrastructure == 'true'/)
   const canRunTerraform = ({ backend, infrastructure, compose, terraform }) =>
     (backend || infrastructure) &&
     (backend ? compose === 'success' : compose === 'skipped') &&
@@ -230,13 +231,13 @@ test('effective job gates reject skipped backend publication and failed preparat
 })
 
 test('infrastructure-only preflight receives and accepts an empty image map', () => {
-  assert.match(workflow, /images: \$\{\{ needs\.compose-images\.outputs\.images \|\| '\{\}' \}\}/)
-  const acceptsImageInput = ({ services, imageMap }) =>
-    services.length === 0 ? Object.keys(imageMap).length === 0 : Object.keys(imageMap).length > 0
-  assert.equal(acceptsImageInput({ services: [], imageMap: {} }), true)
-  assert.equal(acceptsImageInput({ services: [], imageMap: { identity: {} } }), false)
-  assert.equal(acceptsImageInput({ services: ['identity'], imageMap: { identity: {} } }), true)
-  assert.match(readFileSync('.github/workflows/terraform-qa.yml', 'utf8'), /Infrastructure-only preflight requires an empty image map/)
+  assert.match(workflow, /terraform_services: \$\{\{ steps\.prepare\.outputs\.terraform_services \}\}/)
+  assert.match(workflow, /images: \$\{\{ needs\.compose-images\.outputs\.images \|\| needs\.prepare\.outputs\.baseline_images \}\}/)
+  assert.match(workflow, /terraform_services="\$\(jq -c '\[\.services\[\] \| select\(\.deployable != false\) \| \.key\] \| sort' \.github\/qa-services\.json\)"/)
+  const acceptsImageInput = ({ services, imageMap }) => services.length > 0 && Object.keys(imageMap).length > 0
+  assert.equal(acceptsImageInput({ services: ['identity', 'patient', 'appointment'], imageMap: { identity: {}, patient: {}, appointment: {} } }), true)
+  assert.equal(acceptsImageInput({ services: [], imageMap: {} }), false)
+  assert.match(workflow, /needs\.prepare\.outputs\.terraform_services != '\[\]'/)
 })
 
 test('baseline validity requires every deployable service and rejects stale or disabled-service maps', () => {

@@ -42,6 +42,7 @@ jobs:
       eligible: ${{ steps.prepare.outputs.eligible }}
       skip: ${{ steps.prepare.outputs.skip }}
       backend_services: ${{ steps.prepare.outputs.backend_services }}
+      terraform_services: ${{ steps.prepare.outputs.terraform_services }}
       frontend: ${{ steps.prepare.outputs.frontend }}
       infrastructure: ${{ steps.prepare.outputs.infrastructure }}
       baseline_sha: ${{ steps.prepare.outputs.baseline_sha }}
@@ -70,6 +71,7 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           services='[]'
+          terraform_services='[]'
           frontend=false
           infrastructure=false
           baseline_sha=''
@@ -90,6 +92,7 @@ jobs:
             emit eligible false
             emit skip true
             emit backend_services '[]'
+            emit terraform_services '[]'
             emit frontend false
             emit infrastructure false
             emit baseline_sha ''
@@ -119,6 +122,7 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services '[]'
+              emit terraform_services '[]'
               emit frontend false
               emit infrastructure false
               emit baseline_sha ''
@@ -164,6 +168,7 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services '[]'
+              emit terraform_services '[]'
               emit frontend false
               emit infrastructure false
               emit baseline_sha ''
@@ -188,6 +193,7 @@ jobs:
                 emit eligible false
                 emit skip true
                 emit backend_services '[]'
+                emit terraform_services '[]'
                 emit frontend false
                 emit infrastructure false
                 emit baseline_sha ''
@@ -203,12 +209,17 @@ jobs:
             services="$(jq -c '.services' <<< "$detected")"
             frontend="$(jq -r '.frontend' <<< "$detected")"
             infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
+            terraform_services="$services"
+            if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$terraform_services")" == 0 ]]; then
+              terraform_services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+            fi
             if [[ "$baseline_valid" == false ]]; then
               if [[ "$(jq -r 'length' <<< "$services")" != 0 ]]; then
                 echo 'No valid QA release baseline exists; backend changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
                 emit eligible false
                 emit skip true
                 emit backend_services '[]'
+                emit terraform_services '[]'
                 emit frontend false
                 emit infrastructure false
                 emit baseline_sha ''
@@ -216,11 +227,12 @@ jobs:
                 emit baseline_recordable false
                 exit 0
               fi
-              if [[ "$frontend" != true ]]; then
-                echo 'No valid QA release baseline exists; documentation-only changes will not create a release marker.' >> "$GITHUB_STEP_SUMMARY"
+              if [[ "$frontend" != true || "$infrastructure" == true ]]; then
+                echo 'No valid QA release baseline exists; backend or infrastructure changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
                 emit eligible false
                 emit skip true
                 emit backend_services '[]'
+                emit terraform_services '[]'
                 emit frontend false
                 emit infrastructure false
                 emit baseline_sha ''
@@ -238,6 +250,7 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services "$services"
+              emit terraform_services "$terraform_services"
               emit frontend "$frontend"
               emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
@@ -250,6 +263,7 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services "$services"
+              emit terraform_services "$terraform_services"
               emit frontend "$frontend"
               emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
@@ -262,6 +276,7 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services "$services"
+              emit terraform_services "$terraform_services"
               emit frontend "$frontend"
               emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
@@ -307,6 +322,7 @@ jobs:
           emit eligible true
           emit skip false
           emit backend_services "$services"
+          emit terraform_services "$terraform_services"
           emit frontend "$frontend"
           emit infrastructure "$infrastructure"
           emit baseline_sha "$baseline_sha"
@@ -624,7 +640,8 @@ jobs:
       always() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
       (((needs.prepare.outputs.backend_services != '[]') && needs.compose-images.result == 'success') ||
-       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure == 'true' &&
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.terraform_services != '[]' &&
+        needs.prepare.outputs.infrastructure == 'true' &&
         needs.compose-images.result == 'skipped'))
     permissions:
       actions: read
@@ -634,8 +651,8 @@ jobs:
     secrets: inherit
     with:
       operation: automatic
-      images: ${{ needs.compose-images.outputs.images || '{}' }}
-      services: ${{ needs.prepare.outputs.backend_services }}
+      images: ${{ needs.compose-images.outputs.images || needs.prepare.outputs.baseline_images }}
+      services: ${{ needs.prepare.outputs.terraform_services }}
 
   publish-pages:
     needs: [prepare, terraform-preflight-and-deploy]
