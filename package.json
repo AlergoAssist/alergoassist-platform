@@ -21,6 +21,10 @@
   "devDependencies": {
     "turbo": "2.11.16"
   },
+  "optionalDependencies": {
+    "@rolldown/binding-linux-x64-gnu": "1.3.4",
+    "@rolldown/binding-win32-x64-msvc": "1.3.4"
+  },
   "overrides": {
     "alergoassist-web": {
       "@capacitor/cli": {
