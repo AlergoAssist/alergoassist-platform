@@ -46,7 +46,7 @@ unset JWT_PRIVATE_PEM
 %{ else ~}
   %{ if appointment ~}
 export APPOINTMENT_JWT_PUBLIC_KEY_PATH="$runtime_dir/jwt-public.pem"
-  %{ else ~}
+%{ else ~}
     %{ if consultation ~}
 printf '%s' "$${GRPC_CERTIFICATE_PEM:?}" > "$runtime_dir/grpc-cert.pem"
 printf '%s' "$${GRPC_PRIVATE_KEY_PEM:?}" > "$runtime_dir/grpc-private-key.pem"
@@ -68,6 +68,11 @@ export IDENTITY_AD_TRUST_STORE_PATH="$runtime_dir/ad-trust.p12"
 export IDENTITY_AD_SERVICE_PASSWORD_FILE="$runtime_dir/ad-password"
 unset AD_TRUSTSTORE_B64 AD_BIND_PASSWORD IDENTITY_AD_TRUST_STORE_PASSWORD
 %{ endif ~}
+%{ if appointment ~}
+printf '%s' "$${PATIENT_TLS_TRUSTSTORE_B64:?}" | base64 -d > "$runtime_dir/identity-trust.p12"
+unset PATIENT_TLS_TRUSTSTORE_B64
+exec java "-Djavax.net.ssl.trustStore=$runtime_dir/identity-trust.p12" "-Djavax.net.ssl.trustStorePassword=$${PATIENT_TLS_TRUSTSTORE_PASSWORD:?}" -Djavax.net.ssl.trustStoreType=PKCS12 -jar /app/service.jar
+%{ else ~}
 %{ if patient_identity_private_ca ~}
 printf '%s' "$${PATIENT_TLS_TRUSTSTORE_B64:?}" | base64 -d > "$runtime_dir/identity-trust.p12"
 unset PATIENT_TLS_TRUSTSTORE_B64
@@ -78,4 +83,5 @@ exec java "-Djavax.net.ssl.trustStore=$runtime_dir/appointment-trust.p12" -Djava
   %{ else ~}
 exec java -jar /app/service.jar
   %{ endif ~}
+%{ endif ~}
 %{ endif ~}
