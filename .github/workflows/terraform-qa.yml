@@ -166,8 +166,18 @@ jobs:
           }
           test "$account" = 533267218013
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
-          jq -e 'type == "object" and ((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"] or (keys | sort) == ["appointment","consultation","identity","patient"])' <<< "$IMAGE_MAP" >/dev/null
           jq -e 'type == "array" and all(.[]; . == "identity" or . == "patient" or . == "appointment" or . == "consultation") and (length == (unique | length))' <<< "$CHANGED_SERVICES" >/dev/null
+          if [[ "$(jq -r 'length' <<< "$CHANGED_SERVICES")" == 0 ]]; then
+            jq -e 'type == "object" and length == 0' <<< "$IMAGE_MAP" >/dev/null || {
+              echo 'Infrastructure-only preflight requires an empty image map.' >&2
+              exit 1
+            }
+          else
+            jq -e 'type == "object" and ((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"] or (keys | sort) == ["appointment","consultation","identity","patient"])' <<< "$IMAGE_MAP" >/dev/null || {
+              echo 'Backend preflight requires immutable images for the selected release baseline.' >&2
+              exit 1
+            }
+          fi
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
           jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
             echo 'QA_DEPLOYMENT_JSON must explicitly keep the QA API Gateway execute endpoint enabled.' >&2
