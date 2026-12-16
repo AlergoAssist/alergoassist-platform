@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 
 const workflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
+const terraformWorkflow = readFileSync('.github/workflows/terraform-qa.yml', 'utf8')
 
 test('an invalid automatic baseline fails closed without expanding to the service catalog', () => {
   assert.match(workflow, /No valid QA release baseline exists; backend changes require explicit baseline recovery/)
@@ -40,6 +41,7 @@ test('prepare evaluates prerequisites on the bound service, not the catalog root
 test('prepare treats deployable=false as a hard skip and never coalesces it to true', () => {
   assert.match(workflow, /\(\.deployable == false\)/)
   assert.match(workflow, /\.deployable != false\)/)
+  assert.match(workflow, /terraform_services="\$\(jq -c --argjson selected "\$terraform_services"/)
   assert.doesNotMatch(workflow, /\.deployable \/\/ true\) == false/)
   assert.doesNotMatch(workflow, /\.deployable \/\/ true\) == true/)
 })
@@ -53,8 +55,28 @@ test('baseline recovery is explicit, read-only against ECS/ECR, and cannot deplo
   assert.match(workflow, /echo "source_sha=\$source_sha" >> "\$GITHUB_OUTPUT"/)
   assert.match(workflow, /--arg ref "\$BASELINE_SOURCE_SHA" --arg environment qa-application-release/)
   assert.match(workflow, /frontend:false/)
-  assert.match(workflow, /A successful QA application baseline already exists/)
+  assert.match(workflow, /A matching successful QA application baseline already exists/)
+  assert.match(workflow, /BASELINE_SERVICES/)
+  assert.match(workflow, /\.payload\.images == \$expected_images and \.payload\.services == \$expected_services/)
+  assert.match(workflow, /echo "services=\$expected_keys" >> "\$GITHUB_OUTPUT"/)
   assert.match(workflow, /emit backend_services '\[\]'/)
+})
+
+test('baseline recovery replaces an incomplete historical marker without falsifying provenance', () => {
+  const active = ['appointment', 'identity', 'patient']
+  const currentImages = Object.fromEntries(active.map((service, index) => [
+    service,
+    { repository: `alergoassist/${service}-service`, digest: `sha256:${String(index + 1).repeat(64)}` },
+  ]))
+  const incomplete = { images: { identity: currentImages.identity, patient: currentImages.patient }, services: ['identity', 'patient'], source_sha: '8392336cb5b1a2f8839eeebfd7ee191d2010af5e' }
+  const matches = (payload, expectedImages, expectedServices, sourceSha) =>
+    JSON.stringify(payload.images) === JSON.stringify(expectedImages) &&
+    JSON.stringify(payload.services) === JSON.stringify(expectedServices) &&
+    payload.source_sha === sourceSha
+  assert.equal(matches(incomplete, currentImages, active, incomplete.source_sha), false)
+  assert.match(workflow, /existing_valid=false/)
+  assert.match(workflow, /git merge-base --is-ancestor "\$candidate" "\$GITHUB_SHA"/)
+  assert.match(workflow, /\[\[ "\$source_sha" =~ \^\[a-f0-9\]\{40\}\$ \]\]/)
 })
 
 test('QA CI can invoke baseline recovery without workflow_dispatch or deployment jobs', () => {
@@ -230,14 +252,33 @@ test('effective job gates reject skipped backend publication and failed preparat
   assert.equal(canCompose({ prepare: 'success', eligible: false, skip: true, backend: ['identity'], publish: 'skipped' }), false)
 })
 
-test('infrastructure-only preflight receives and accepts an empty image map', () => {
+test('infrastructure-only preflight preserves the complete baseline image map without applying', () => {
   assert.match(workflow, /terraform_services: \$\{\{ steps\.prepare\.outputs\.terraform_services \}\}/)
   assert.match(workflow, /images: \$\{\{ needs\.compose-images\.outputs\.images \|\| needs\.prepare\.outputs\.baseline_images \}\}/)
   assert.match(workflow, /terraform_services="\$\(jq -c '\[\.services\[\] \| select\(\.deployable != false\) \| \.key\] \| sort' \.github\/qa-services\.json\)"/)
-  const acceptsImageInput = ({ services, imageMap }) => services.length > 0 && Object.keys(imageMap).length > 0
-  assert.equal(acceptsImageInput({ services: ['identity', 'patient', 'appointment'], imageMap: { identity: {}, patient: {}, appointment: {} } }), true)
+  const active = ['appointment', 'identity', 'patient']
+  const acceptsImageInput = ({ services, imageMap }) =>
+    Object.keys(imageMap).sort().join(',') === active.join(',') &&
+    Object.values(imageMap).every(({ repository, digest }) => typeof repository === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest))
+  const baseline = {
+    identity: { repository: 'alergoassist/identity-service', digest: `sha256:${'a'.repeat(64)}` },
+    patient: { repository: 'alergoassist/patient-service', digest: `sha256:${'b'.repeat(64)}` },
+    appointment: { repository: 'alergoassist/appointment-service', digest: `sha256:${'c'.repeat(64)}` },
+  }
+  assert.equal(acceptsImageInput({ services: [], imageMap: baseline }), true)
   assert.equal(acceptsImageInput({ services: [], imageMap: {} }), false)
+  assert.match(terraformWorkflow, /Infrastructure-only preflight requires the complete immutable baseline image map/)
+  assert.match(terraformWorkflow, /Terraform preflight was a no-op; no apply was run\./)
   assert.match(workflow, /needs\.prepare\.outputs\.terraform_services != '\[\]'/)
+})
+
+test('prepare does not require qa-aws secrets when release automation is disabled', () => {
+  const prepare = workflow.match(/\n  prepare:\r?\n([\s\S]*?)\r?\n  publish-ecr:/)?.[1] ?? ''
+  assert.doesNotMatch(prepare, /secrets\.QA_DEPLOYMENT_JSON/)
+  assert.doesNotMatch(prepare, /environment: qa-aws/)
+  assert.match(prepare, /QA_RELEASE_ENABLED: \$\{\{ vars\.QA_RELEASE_ENABLED \}\}/)
+  assert.match(workflow, /QA_DEPLOYMENT_JSON: \$\{\{ secrets\.QA_DEPLOYMENT_JSON \}\}/)
+  assert.match(workflow, /environment: qa-aws/)
 })
 
 test('baseline validity requires every deployable service and rejects stale or disabled-service maps', () => {

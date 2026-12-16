@@ -13,12 +13,14 @@ test('workflow actions use the approved Node 24 compatible releases', () => {
   assert.match(workflow, /terraform_version: '1\.17\.2'/)
 })
 
-test('manual Terraform QA workflow requires all four immutable service digests', () => {
-  for (const service of ['identity', 'patient', 'appointment', 'consultation']) {
+test('manual Terraform QA workflow requires immutable digests for active services and makes Consultation opt-in', () => {
+  for (const service of ['identity', 'patient', 'appointment']) {
     assert.match(workflow, new RegExp(`${service}_digest:[\\s\\S]{0,180}required: true`))
     assert.match(workflow, new RegExp(`repository:\\"alergoassist/${service}-service\\"`))
   }
-  assert.match(workflow, /\[\"identity\",\"patient\",\"appointment\",\"consultation\"\]/)
+  assert.match(workflow, /consultation_digest:[\s\S]{0,180}required: false/)
+  assert.match(workflow, /with_entries\(select\(\.key as \$key \| \(\$active \| index\(\$key\)\) != null\)\)/)
+  assert.match(workflow, /active_services/)
 })
 
 test('manual plan job never invokes Terraform apply', () => {
@@ -29,9 +31,10 @@ test('manual plan job never invokes Terraform apply', () => {
   assert.match(planJob[1], /terraform[^\n]*\bplan\b/)
 })
 
-test('automatic service selection allows all four catalogued QA services', () => {
+test('automatic service selection allows catalogued QA services and filters disabled Consultation', () => {
   assert.match(workflow, /\. == "identity" or \. == "patient" or \. == "appointment" or \. == "consultation"/)
-  assert.match(workflow, /keys \| sort\) == \["appointment","consultation","identity","patient"\]/)
+  assert.match(workflow, /active catalog services/)
+  assert.match(workflow, /\.key != "consultation" or \$deployment\.consultation_enabled == true/)
 })
 
 test('automatic Consultation selection requires catalog deployment and explicit enablement', () => {
