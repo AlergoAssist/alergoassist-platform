@@ -302,6 +302,18 @@ describe('QA Pages API proxy', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('forwards an authenticated empty POST such as logout without requiring JSON', async () => {
+    const upstream = new Response(null, { status: 204 })
+    const { fetch, send } = fixture(upstream)
+    const response = await send('/api/v1/auth/logout', {
+      method: 'POST',
+      headers: { Origin: web, Authorization: 'Bearer synthetic' },
+    })
+
+    expect(response.status).toBe(204)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
   it('leaves role checks to the backend and preserves deny and throttle responses', async () => {
     const denied = fixture(Response.json({ status: 403 }, { status: 403 }))
     const response = await denied.send('/api/v1/users', {
