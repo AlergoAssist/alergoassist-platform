@@ -16,6 +16,7 @@ test('historical Terraform changes are delegated to the protected preflight', ()
   const infrastructureGate = workflow.match(/elif \[\[ "\$infrastructure" == true[\s\S]*?Terraform source changed since the last release;[\s\S]*?(?=\r?\n\s+fi\r?\n\s+if \[\[)/)?.[0] ?? ''
   assert.match(infrastructureGate, /protected Terraform preflight will validate the plan/)
   assert.doesNotMatch(infrastructureGate, /exit 1/)
+  assert.match(workflow, /needs\.prepare\.outputs\.infrastructure == 'true'/)
 })
 
 test('QA deployment fails closed for catalogued services without deployment infrastructure', () => {
@@ -203,6 +204,17 @@ test('record-release requires every selected deployment path and preserves pendi
   assert.equal(canRecord({ backend: true, frontend: false, baselineRecordable: true, publish: 'skipped', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
   assert.equal(canRecord({ backend: false, frontend: true, baselineRecordable: true, publish: 'skipped', compose: 'skipped', terraform: 'failure', pages: 'success' }), false)
   assert.equal(canRecord({ backend: true, frontend: true, baselineRecordable: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
+})
+
+test('infrastructure-only changes run Terraform without publishing ECR or Pages', () => {
+  assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' \|\| needs\.prepare\.outputs\.infrastructure == 'true'/)
+  const canRunTerraform = ({ backend, infrastructure, compose, terraform }) =>
+    (backend || infrastructure) &&
+    (backend ? compose === 'success' : compose === 'skipped') &&
+    terraform === 'success'
+  assert.equal(canRunTerraform({ backend: false, infrastructure: true, compose: 'skipped', terraform: 'success' }), true)
+  assert.equal(canRunTerraform({ backend: false, infrastructure: true, compose: 'skipped', terraform: 'skipped' }), false)
+  assert.doesNotMatch(workflow, /needs\.prepare\.outputs\.infrastructure == 'true' && needs\.publish-ecr\.result/)
 })
 
 test('a PR merge commit can carry the explicit baseline marker', () => {
