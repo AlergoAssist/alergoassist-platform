@@ -319,6 +319,7 @@ jobs:
             echo "QA deployment will skip CI-only service(s): $blocked_services. Complete the infrastructure block before enabling deployment." >> "$GITHUB_STEP_SUMMARY"
             services="$(jq -c --argjson selected "$services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
           fi
+          terraform_services="$(jq -c --argjson selected "$terraform_services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
           emit eligible true
           emit skip false
           emit backend_services "$services"
@@ -421,6 +422,7 @@ jobs:
       contents: read
     outputs:
       images: ${{ steps.qa.outputs.images }}
+      services: ${{ steps.qa.outputs.services }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -446,6 +448,7 @@ jobs:
         env:
           BASELINE_RECOVERY: ${{ inputs.baseline_recovery }}
           GH_TOKEN: ${{ github.token }}
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
@@ -455,7 +458,8 @@ jobs:
           fi
           account="$(aws sts get-caller-identity --query Account --output text)"
           [[ "$account" == 533267218013 ]]
-          mapfile -t active_services < <(jq -r '.services[] | select(.deployable != false) | .key' .github/qa-services.json)
+          jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           aws ecs wait services-stable --cluster alergoassist-qa --services "${active_services[@]}"
@@ -485,6 +489,7 @@ jobs:
           done < <(printf '%s\n' "${active_services[@]}")
           jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images" >/dev/null
           echo "images=$images" >> "$GITHUB_OUTPUT"
+          echo "services=$expected_keys" >> "$GITHUB_OUTPUT"
 
   seed-baseline-shared:
     needs: seed-baseline-qa
@@ -496,6 +501,7 @@ jobs:
       contents: read
     outputs:
       images: ${{ steps.shared.outputs.images }}
+      services: ${{ steps.shared.outputs.services }}
       source_sha: ${{ steps.shared.outputs.source_sha }}
     steps:
       - uses: actions/checkout@v6
@@ -521,13 +527,14 @@ jobs:
         id: shared
         env:
           BASELINE_IMAGES: ${{ needs.seed-baseline-qa.outputs.images }}
+          BASELINE_SERVICES: ${{ needs.seed-baseline-qa.outputs.services }}
         run: |
           set -euo pipefail
           account="$(aws sts get-caller-identity --query Account --output text)"
           [[ "$account" == 763348635102 ]]
-          mapfile -t active_services < <(jq -r '.services[] | select(.deployable != false) | .key' .github/qa-services.json)
-          ((${#active_services[@]} > 0))
-          expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<< "$BASELINE_SERVICES" >/dev/null
+          mapfile -t active_services < <(jq -r '.[]' <<< "$BASELINE_SERVICES")
+          expected_keys="$(jq -c 'sort' <<< "$BASELINE_SERVICES")"
           jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
           service_tags='{}'
           while IFS= read -r service; do
@@ -560,8 +567,12 @@ jobs:
             source_sha="$candidate"
             break
           done < <(jq -r --arg service "$first_service" '.[$service][]' <<< "$service_tags")
-          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]] || {
+            echo 'Active service images do not share a verified Git ancestor; refusing to create a single-source baseline.' >&2
+            exit 1
+          }
           echo "images=$BASELINE_IMAGES" >> "$GITHUB_OUTPUT"
+          echo "services=$BASELINE_SERVICES" >> "$GITHUB_OUTPUT"
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
 
   seed-baseline:
@@ -582,26 +593,36 @@ jobs:
       - name: Validate verified seed outputs
         env:
           BASELINE_IMAGES: ${{ needs.seed-baseline-shared.outputs.images }}
+          BASELINE_SERVICES: ${{ needs.seed-baseline-shared.outputs.services }}
           BASELINE_SOURCE_SHA: ${{ needs.seed-baseline-shared.outputs.source_sha }}
         run: |
           set -euo pipefail
-          mapfile -t active_services < <(jq -r '.services[] | select(.deployable != false) | .key' .github/qa-services.json)
-          expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<< "$BASELINE_SERVICES" >/dev/null
+          expected_keys="$(jq -c 'sort' <<< "$BASELINE_SERVICES")"
           jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
           [[ "$BASELINE_SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
       - name: Create verified QA baseline marker
         env:
           GH_TOKEN: ${{ github.token }}
           BASELINE_IMAGES: ${{ needs.seed-baseline-shared.outputs.images }}
+          BASELINE_SERVICES: ${{ needs.seed-baseline-shared.outputs.services }}
           BASELINE_SOURCE_SHA: ${{ needs.seed-baseline-shared.outputs.source_sha }}
         run: |
           set -euo pipefail
+          existing_valid=false
           deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
           for deployment_id in $deployment_ids; do
             status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
-            [[ "$status" != success ]] || { echo 'A successful QA application baseline already exists.' >&2; exit 1; }
+            if [[ "$status" == success ]]; then
+              deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id")"
+              if jq -e --argjson expected_images "$BASELINE_IMAGES" --argjson expected_services "$BASELINE_SERVICES" --arg source "$BASELINE_SOURCE_SHA" '.payload.images == $expected_images and .payload.services == $expected_services and .payload.source_sha == $source' <<< "$deployment" >/dev/null; then
+                existing_valid=true
+                break
+              fi
+            fi
           done
-          payload="$(jq -cn --argjson images "$BASELINE_IMAGES" --arg source "$BASELINE_SOURCE_SHA" '{images:$images,services:["identity","patient"],frontend:false,source_sha:$source}')"
+          [[ "$existing_valid" != true ]] || { echo 'A matching successful QA application baseline already exists.' >&2; exit 1; }
+          payload="$(jq -cn --argjson images "$BASELINE_IMAGES" --argjson services "$BASELINE_SERVICES" --arg source "$BASELINE_SOURCE_SHA" '{images:$images,services:$services,frontend:false,source_sha:$source}')"
           deployment="$(jq -cn --arg ref "$BASELINE_SOURCE_SHA" --arg environment qa-application-release --argjson payload "$payload" '{ref:$ref,auto_merge:false,required_contexts:[],environment:$environment,payload:$payload}')"
           deployment_id="$(node scripts/ci/qa-release-freshness.mjs --capture -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<< "$deployment" --jq '.id')"
           node scripts/ci/qa-release-freshness.mjs -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" -f state=success -f environment=qa-application-release -f description='Verified against running QA ECS and Shared ECR images' >/dev/null
