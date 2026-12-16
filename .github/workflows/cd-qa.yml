@@ -43,8 +43,10 @@ jobs:
       skip: ${{ steps.prepare.outputs.skip }}
       backend_services: ${{ steps.prepare.outputs.backend_services }}
       frontend: ${{ steps.prepare.outputs.frontend }}
+      infrastructure: ${{ steps.prepare.outputs.infrastructure }}
       baseline_sha: ${{ steps.prepare.outputs.baseline_sha }}
       baseline_images: ${{ steps.prepare.outputs.baseline_images }}
+      baseline_recordable: ${{ steps.prepare.outputs.baseline_recordable }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -69,16 +71,20 @@ jobs:
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           services='[]'
           frontend=false
+          infrastructure=false
           baseline_sha=''
           baseline_images='{}'
-          bootstrap=false
+          baseline_valid=true
+          baseline_recordable=false
           if [[ "$BASELINE_RECOVERY" == true ]]; then
             emit eligible false
             emit skip true
             emit backend_services '[]'
             emit frontend false
+            emit infrastructure false
             emit baseline_sha ''
             emit baseline_images '{}'
+            emit baseline_recordable false
             exit 0
           fi
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
@@ -104,8 +110,10 @@ jobs:
               emit skip true
               emit backend_services '[]'
               emit frontend false
+              emit infrastructure false
               emit baseline_sha ''
               emit baseline_images '{}'
+              emit baseline_recordable false
               exit 0
             fi
             case "$REQUESTED_SERVICE" in
@@ -132,6 +140,7 @@ jobs:
               if [[ "$REQUESTED_SERVICE" == both && "$REQUESTED_PAGES" == true ]]; then
                 baseline_sha=''
                 baseline_images='{}'
+                baseline_recordable=true
                 echo 'No release baseline exists; this owner-approved bootstrap will publish and deploy both services and Pages.' >> "$GITHUB_STEP_SUMMARY"
               else
                 echo 'No release baseline exists. Bootstrap recovery must select both services and Pages so no existing digest is guessed.' >&2
@@ -146,8 +155,10 @@ jobs:
               emit skip true
               emit backend_services '[]'
               emit frontend false
+              emit infrastructure false
               emit baseline_sha ''
               emit baseline_images '{}'
+              emit baseline_recordable false
               exit 0
             fi
             deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
@@ -160,23 +171,55 @@ jobs:
                 break
               fi
             done
+            baseline_valid=true
             if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! jq -e '((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"] or (keys | sort) == ["appointment","consultation","identity","patient"])' <<< "$baseline_images" >/dev/null; then
               if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]]; then
-                echo 'No QA release baseline exists and the push event has no usable previous SHA.' >&2
-                exit 1
+                echo 'No QA release baseline exists and the push event has no usable previous SHA; no deployment will be selected.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services '[]'
+                emit frontend false
+                emit infrastructure false
+                emit baseline_sha ''
+                emit baseline_images '{}'
+                emit baseline_recordable false
+                exit 0
               fi
               baseline_sha="$PUSH_BEFORE"
               baseline_images='{}'
-              bootstrap=true
+              baseline_valid=false
             fi
             detected="$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --detect "$baseline_sha" "$GITHUB_SHA")"
             services="$(jq -c '.services' <<< "$detected")"
             frontend="$(jq -r '.frontend' <<< "$detected")"
             infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
-            if [[ "$bootstrap" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
-              services="$(jq -c '[.services[].key]' .github/qa-services.json)"
-              frontend=true
-              echo 'No release marker exists; initializing all catalogued services and Pages from this validated QA commit.' >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$baseline_valid" == false ]]; then
+              if [[ "$(jq -r 'length' <<< "$services")" != 0 ]]; then
+                echo 'No valid QA release baseline exists; backend changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services '[]'
+                emit frontend false
+                emit infrastructure false
+                emit baseline_sha ''
+                emit baseline_images '{}'
+                emit baseline_recordable false
+                exit 0
+              fi
+              if [[ "$frontend" != true ]]; then
+                echo 'No valid QA release baseline exists; documentation-only changes will not create a release marker.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services '[]'
+                emit frontend false
+                emit infrastructure false
+                emit baseline_sha ''
+                emit baseline_images '{}'
+                emit baseline_recordable false
+                exit 0
+              fi
+              baseline_sha=''
+              echo 'No valid QA release baseline exists; frontend-only publication is allowed, but no backend baseline will be recorded.' >> "$GITHUB_STEP_SUMMARY"
             elif [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
               echo 'Terraform source changed since the last release; the protected Terraform preflight will validate the plan before any apply or release marker.' >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -186,8 +229,10 @@ jobs:
               emit skip true
               emit backend_services "$services"
               emit frontend "$frontend"
+              emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
+              emit baseline_recordable "$baseline_valid"
               exit 0
             fi
             if [[ "$frontend" == true && "$QA_RELEASE_ENABLED" != true ]]; then
@@ -196,8 +241,10 @@ jobs:
               emit skip true
               emit backend_services "$services"
               emit frontend "$frontend"
+              emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
+              emit baseline_recordable "$baseline_valid"
               exit 0
             fi
             if [[ "$frontend" == true && "$QA_PAGES_ENABLED" != true ]]; then
@@ -206,6 +253,7 @@ jobs:
               emit skip true
               emit backend_services "$services"
               emit frontend "$frontend"
+              emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
               exit 0
@@ -249,8 +297,10 @@ jobs:
           emit skip false
           emit backend_services "$services"
           emit frontend "$frontend"
+          emit infrastructure "$infrastructure"
           emit baseline_sha "$baseline_sha"
           emit baseline_images "$baseline_images"
+          emit baseline_recordable "$baseline_valid"
 
   publish-ecr:
     needs: prepare
@@ -521,7 +571,7 @@ jobs:
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' &&
       (needs.publish-ecr.result == 'success' || needs.publish-ecr.result == 'skipped') &&
-      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+      needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.infrastructure == 'true'
     runs-on: ubuntu-latest
     outputs:
       images: ${{ steps.compose.outputs.images }}
@@ -549,7 +599,9 @@ jobs:
 
   terraform-preflight-and-deploy:
     needs: [prepare, compose-images]
-    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+    if: >-
+      needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.infrastructure == 'true')
     permissions:
       actions: read
       contents: read
@@ -563,7 +615,11 @@ jobs:
 
   publish-pages:
     needs: [prepare, terraform-preflight-and-deploy]
-    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' && needs.terraform-preflight-and-deploy.result == 'success'
+    if: >-
+      always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
+      needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' &&
+      ((needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true') ||
+       needs.terraform-preflight-and-deploy.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: qa-pages
@@ -632,11 +688,16 @@ jobs:
       needs.prepare.outputs.skip != 'true' &&
       ((needs.prepare.outputs.backend_services == '[]' && needs.publish-ecr.result == 'skipped') ||
        (needs.prepare.outputs.backend_services != '[]' && needs.publish-ecr.result == 'success')) &&
-      ((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') && needs.compose-images.result == 'success') &&
-      ((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') && needs.terraform-preflight-and-deploy.result == 'success') &&
+      ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.compose-images.result == 'skipped')) &&
+      (((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.infrastructure == 'true') &&
+        needs.terraform-preflight-and-deploy.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' &&
+        needs.terraform-preflight-and-deploy.result == 'skipped')) &&
       ((needs.prepare.outputs.frontend == 'true' && needs.publish-pages.result == 'success') ||
        (needs.prepare.outputs.frontend != 'true' && needs.publish-pages.result == 'skipped')) &&
-      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') &&
+      needs.prepare.outputs.baseline_recordable == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
