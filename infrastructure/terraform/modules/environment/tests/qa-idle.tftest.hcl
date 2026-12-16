@@ -333,6 +333,8 @@ run "prepare_consultation_with_private_grpc_port" {
       local.workloads.consultation.secret_fields.GRPC_CERTIFICATE_PEM == "grpc_certificate_pem",
       local.workloads.consultation.secret_fields.GRPC_PRIVATE_KEY_PEM == "grpc_private_key_pem",
       local.workloads.consultation.secret_fields.APPOINTMENT_TLS_TRUSTSTORE_B64 == "appointment_tls_truststore_b64",
+      local.workloads.appointment.secret_fields.PATIENT_TLS_TRUSTSTORE_B64 == "identity_tls_truststore_b64",
+      local.workloads.appointment.secret_fields.PATIENT_TLS_TRUSTSTORE_PASSWORD == "identity_tls_truststore_password",
       local.workloads.consultation.envoy_image == "envoyproxy/envoy:v1.31.0",
       strcontains(local.workloads.consultation.envoy_config, "/grpc/consultation/"),
       strcontains(local.workloads.consultation.envoy_config, "/etc/envoy/consultation-ca.pem"),

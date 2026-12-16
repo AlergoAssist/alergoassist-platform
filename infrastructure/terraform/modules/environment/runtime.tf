@@ -153,6 +153,10 @@ locals {
       service == "patient" && local.settings.patient_identity_private_ca ? {
         PATIENT_TLS_TRUSTSTORE_B64 = "identity_tls_truststore_b64"
       } : {},
+      service == "appointment" ? {
+        PATIENT_TLS_TRUSTSTORE_B64      = "identity_tls_truststore_b64"
+        PATIENT_TLS_TRUSTSTORE_PASSWORD = "identity_tls_truststore_password"
+      } : {},
       service == "consultation" ? {
         APPOINTMENT_TLS_TRUSTSTORE_B64 = "appointment_tls_truststore_b64"
         GRPC_CERTIFICATE_PEM           = "grpc_certificate_pem"
