@@ -9,7 +9,7 @@ COPY services/consultation-service/src/main/ services/consultation-service/src/m
 RUN --mount=type=cache,target=/root/.m2/repository,sharing=locked mvn -B -ntp -pl services/consultation-service -am -Dmaven.test.skip=true -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z package
 
 FROM eclipse-temurin:21.0.13.1_2-jre-alpine-3.24@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70 AS runtime
-RUN apk add --no-cache busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 openssl=3.5.10-r0 libexpat=2.11.0-r0 zlib=1.4-r0 sqlite-libs=3.54.1-r0 && addgroup -S -g 10001 app && adduser -S -D -H -u 10001 -G app app
+RUN apk add --no-cache busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34 libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 openssl=3.5.10-r0 libexpat=2.11.0-r0 zlib=1.4-r0 sqlite-libs=3.54.1-r1 && addgroup -S -g 10001 app && adduser -S -D -H -u 10001 -G app app
 WORKDIR /app
 USER 10001:10001
 EXPOSE 8084 9094

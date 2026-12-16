@@ -129,6 +129,24 @@ low coupling between system components.
 
 ## Technology Stack
 
+### Monorepo con Turborepo
+
+El workspace raíz usa npm workspaces para el frontend y los cuatro servicios Maven. Turborepo orquesta las tareas npm; Maven continúa siendo el sistema de build del backend y cada adaptador de servicio delega en el `pom.xml` padre.
+
+Desde la raíz, con Node.js 24 y npm 11:
+
+```bash
+npm ci
+npm run build
+npm run test
+npm run lint
+npm run typecheck
+```
+
+Los filtros permiten ejecutar una sola unidad, por ejemplo `npm run turbo -- run build --filter=@alergoassist/patient-service` o `npm run turbo -- run build --filter=alergoassist-web`. Para inspeccionar el grafo sin ejecutar tareas usa `npm run graph`.
+
+El primer `npm run build` produce un cache miss y genera `frontend/dist` y los `target` Maven. Una segunda ejecución idéntica muestra cache hits. El caché local se guarda en `.turbo/`; no se cachea `test`, porque las pruebas pueden depender de Docker, Testcontainers o servicios externos. Cambios en código, `package-lock.json`, `package.json` o cualquier `pom.xml` invalidan las tareas afectadas.
+
 ### Backend
 
 | Technology | Purpose |
