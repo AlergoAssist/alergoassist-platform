@@ -15,9 +15,9 @@ FROM eclipse-temurin:21.0.13.1_2-jre-alpine-3.24@sha256:5d7689f47d670aca766b9503
 
 # Match the runtime security fixes applied by the existing services.
 RUN apk add --no-cache \
-      busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
+      busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34 \
       libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 openssl=3.5.10-r0 \
-      libexpat=2.11.0-r0 zlib=1.4-r0 sqlite-libs=3.54.1-r0 \
+      libexpat=2.11.0-r0 zlib=1.4-r0 sqlite-libs=3.54.1-r1 \
     && addgroup -S -g 10001 app \
     && adduser -S -D -H -u 10001 -G app app
 WORKDIR /app
