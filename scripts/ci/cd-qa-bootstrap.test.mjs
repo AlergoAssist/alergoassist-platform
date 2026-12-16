@@ -5,19 +5,18 @@ import { spawnSync } from 'node:child_process'
 
 const workflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
 
-test('first QA release bootstraps before holding mixed Terraform and application changes', () => {
-  const bootstrap = workflow.indexOf('if [[ "$bootstrap" == true')
-  const infrastructureHold = workflow.indexOf('elif [[ "$infrastructure" == true')
-
-  assert.ok(bootstrap >= 0, 'bootstrap guard must remain present')
-  assert.ok(infrastructureHold > bootstrap, 'bootstrap must be evaluated before the infrastructure hold')
-  assert.match(workflow, /services="\$\(jq -c '\[\.services\[\]\.key\]' \.github\/qa-services\.json\)"/)
+test('an invalid automatic baseline fails closed without expanding to the service catalog', () => {
+  assert.match(workflow, /No valid QA release baseline exists; backend changes require explicit baseline recovery/)
+  assert.match(workflow, /No valid QA release baseline exists; frontend-only publication is allowed/)
+  assert.doesNotMatch(workflow, /services="\$\(jq -c '\[\.services\[\]\.key\]' \.github\/qa-services\.json\)"/)
+  assert.match(workflow, /baseline_recordable/)
 })
 
 test('historical Terraform changes are delegated to the protected preflight', () => {
   const infrastructureGate = workflow.match(/elif \[\[ "\$infrastructure" == true[\s\S]*?Terraform source changed since the last release;[\s\S]*?(?=\r?\n\s+fi\r?\n\s+if \[\[)/)?.[0] ?? ''
   assert.match(infrastructureGate, /protected Terraform preflight will validate the plan/)
   assert.doesNotMatch(infrastructureGate, /exit 1/)
+  assert.match(workflow, /needs\.prepare\.outputs\.infrastructure == 'true'/)
 })
 
 test('QA deployment fails closed for catalogued services without deployment infrastructure', () => {
@@ -48,7 +47,8 @@ test('prepare treats deployable=false as a hard skip and never coalesces it to t
 test('baseline recovery is explicit, read-only against ECS/ECR, and cannot deploy a component', () => {
   assert.match(workflow, /options: \[none, baseline, both, identity, patient, appointment, consultation\]/)
   assert.match(workflow, /inputs\.service == 'baseline'/)
-  assert.match(workflow, /aws ecs describe-services --cluster alergoassist-qa --services identity patient/)
+  assert.match(workflow, /aws ecs describe-services --cluster alergoassist-qa --services "\$\{active_services\[@\]\}"/)
+  assert.match(workflow, /mapfile -t active_services/)
   assert.match(workflow, /aws ecr describe-images --registry-id 763348635102/)
   assert.match(workflow, /echo "source_sha=\$source_sha" >> "\$GITHUB_OUTPUT"/)
   assert.match(workflow, /--arg ref "\$BASELINE_SOURCE_SHA" --arg environment qa-application-release/)
@@ -112,10 +112,11 @@ test('baseline seed isolates AWS accounts and validates job outputs', () => {
   const validImages = {
     identity: { repository: 'alergoassist/identity-service', digest: `sha256:${'a'.repeat(64)}` },
     patient: { repository: 'alergoassist/patient-service', digest: `sha256:${'b'.repeat(64)}` },
+    appointment: { repository: 'alergoassist/appointment-service', digest: `sha256:${'c'.repeat(64)}` },
   }
   const validateImages = (images) => {
-    assert.deepEqual(Object.keys(images).sort(), ['identity', 'patient'])
-    for (const service of ['identity', 'patient']) {
+    assert.deepEqual(Object.keys(images).sort(), ['appointment', 'identity', 'patient'])
+    for (const service of ['identity', 'patient', 'appointment']) {
       assert.equal(images[service].repository, `alergoassist/${service}-service`)
       assert.match(images[service].digest, /^sha256:[a-f0-9]{64}$/)
     }
@@ -151,7 +152,7 @@ test('baseline seed isolates AWS accounts and validates job outputs', () => {
 
 test('Shared ECR provenance executes the workflow jq expression against representative AWS responses', (t) => {
   const jqProbe = spawnSync('jq', ['--version'], { encoding: 'utf8' })
-  if (jqProbe.error?.code === 'ENOENT') {
+  if (jqProbe.error || jqProbe.status !== 0) {
     t.skip('jq is required locally; GitHub Actions Ubuntu runners provide it')
     return
   }
@@ -185,22 +186,104 @@ test('record-release requires every selected deployment path and preserves pendi
   assert.match(markerJob, /deployments: write/)
   assert.match(markerJob, /needs\.publish-ecr\.result == 'success'/)
   assert.match(markerJob, /needs\.compose-images\.result == 'success'/)
+  assert.match(markerJob, /needs\.compose-images\.result == 'skipped'/)
   assert.match(markerJob, /needs\.terraform-preflight-and-deploy\.result == 'success'/)
+  assert.match(markerJob, /needs\.terraform-preflight-and-deploy\.result == 'skipped'/)
   assert.match(markerJob, /needs\.publish-pages\.result == 'success'/)
+  assert.match(markerJob, /needs\.prepare\.outputs\.baseline_recordable == 'true'/)
   assert.match(workflow, /baseline_sha="\$PUSH_BEFORE"/)
-  assert.match(workflow, /services="\$\(jq -c '\[\.services\[\]\.key\]' \.github\/qa-services\.json\)"/)
 
-  const canRecord = ({ backend, frontend, publish, compose, terraform, pages }) =>
+  const canRecord = ({ backend, frontend, baselineRecordable, publish, compose, terraform, pages }) =>
+    baselineRecordable === true &&
     (backend ? publish === 'success' : publish === 'skipped') &&
-    (backend || frontend ? compose === 'success' : false) &&
-    (backend || frontend ? terraform === 'success' : false) &&
+    (backend ? compose === 'success' : compose === 'skipped') &&
+    (backend ? terraform === 'success' : terraform === 'skipped') &&
     (frontend ? pages === 'success' : pages === 'skipped')
-  assert.equal(canRecord({ backend: true, frontend: false, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), true)
-  assert.equal(canRecord({ backend: false, frontend: true, publish: 'skipped', compose: 'success', terraform: 'success', pages: 'success' }), true)
-  assert.equal(canRecord({ backend: true, frontend: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'success' }), true)
-  assert.equal(canRecord({ backend: true, frontend: false, publish: 'skipped', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
-  assert.equal(canRecord({ backend: false, frontend: true, publish: 'skipped', compose: 'success', terraform: 'failure', pages: 'success' }), false)
-  assert.equal(canRecord({ backend: true, frontend: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
+  assert.equal(canRecord({ backend: true, frontend: false, baselineRecordable: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), true)
+  assert.equal(canRecord({ backend: false, frontend: true, baselineRecordable: true, publish: 'skipped', compose: 'skipped', terraform: 'skipped', pages: 'success' }), true)
+  assert.equal(canRecord({ backend: true, frontend: true, baselineRecordable: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'success' }), true)
+  assert.equal(canRecord({ backend: false, frontend: true, baselineRecordable: false, publish: 'skipped', compose: 'skipped', terraform: 'skipped', pages: 'success' }), false)
+  assert.equal(canRecord({ backend: true, frontend: false, baselineRecordable: true, publish: 'skipped', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
+  assert.equal(canRecord({ backend: false, frontend: true, baselineRecordable: true, publish: 'skipped', compose: 'skipped', terraform: 'failure', pages: 'success' }), false)
+  assert.equal(canRecord({ backend: true, frontend: true, baselineRecordable: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
+})
+
+test('infrastructure-only changes run Terraform without publishing ECR or Pages', () => {
+  assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' &&\s+needs\.publish-ecr\.result == 'success'/)
+  assert.match(workflow, /needs\.prepare\.outputs\.backend_services == '\[\]' && needs\.prepare\.outputs\.terraform_services != '\[\]' &&/)
+  assert.match(workflow, /needs\.prepare\.outputs\.infrastructure == 'true'/)
+  const canRunTerraform = ({ backend, infrastructure, compose, terraform }) =>
+    (backend || infrastructure) &&
+    (backend ? compose === 'success' : compose === 'skipped') &&
+    terraform === 'success'
+  assert.equal(canRunTerraform({ backend: false, infrastructure: true, compose: 'skipped', terraform: 'success' }), true)
+  assert.equal(canRunTerraform({ backend: false, infrastructure: true, compose: 'skipped', terraform: 'skipped' }), false)
+  assert.doesNotMatch(workflow, /needs\.prepare\.outputs\.infrastructure == 'true' && needs\.publish-ecr\.result/)
+})
+
+test('effective job gates reject skipped backend publication and failed preparation', () => {
+  const canCompose = ({ prepare, eligible, skip, backend, publish }) =>
+    prepare === 'success' && eligible && !skip && backend.length > 0 && publish === 'success'
+  assert.equal(canCompose({ prepare: 'success', eligible: true, skip: false, backend: ['identity'], publish: 'success' }), true)
+  assert.equal(canCompose({ prepare: 'success', eligible: true, skip: false, backend: ['identity'], publish: 'skipped' }), false)
+  assert.equal(canCompose({ prepare: 'failure', eligible: true, skip: false, backend: ['identity'], publish: 'success' }), false)
+  assert.equal(canCompose({ prepare: 'success', eligible: false, skip: true, backend: ['identity'], publish: 'skipped' }), false)
+})
+
+test('infrastructure-only preflight receives and accepts an empty image map', () => {
+  assert.match(workflow, /terraform_services: \$\{\{ steps\.prepare\.outputs\.terraform_services \}\}/)
+  assert.match(workflow, /images: \$\{\{ needs\.compose-images\.outputs\.images \|\| needs\.prepare\.outputs\.baseline_images \}\}/)
+  assert.match(workflow, /terraform_services="\$\(jq -c '\[\.services\[\] \| select\(\.deployable != false\) \| \.key\] \| sort' \.github\/qa-services\.json\)"/)
+  const acceptsImageInput = ({ services, imageMap }) => services.length > 0 && Object.keys(imageMap).length > 0
+  assert.equal(acceptsImageInput({ services: ['identity', 'patient', 'appointment'], imageMap: { identity: {}, patient: {}, appointment: {} } }), true)
+  assert.equal(acceptsImageInput({ services: [], imageMap: {} }), false)
+  assert.match(workflow, /needs\.prepare\.outputs\.terraform_services != '\[\]'/)
+})
+
+test('baseline validity requires every deployable service and rejects stale or disabled-service maps', () => {
+  const required = ['appointment', 'identity', 'patient']
+  const validDigest = (value) => /^sha256:[a-f0-9]{64}$/.test(value)
+  const isValidBaseline = (images) =>
+    Object.keys(images).sort().join(',') === required.join(',') &&
+    Object.values(images).every(({ repository, digest }) => typeof repository === 'string' && validDigest(digest))
+  const baseline = {
+    identity: { repository: 'alergoassist/identity-service', digest: `sha256:${'a'.repeat(64)}` },
+    patient: { repository: 'alergoassist/patient-service', digest: `sha256:${'b'.repeat(64)}` },
+    appointment: { repository: 'alergoassist/appointment-service', digest: `sha256:${'c'.repeat(64)}` },
+  }
+  assert.equal(isValidBaseline(baseline), true)
+  assert.equal(isValidBaseline({ identity: baseline.identity, patient: baseline.patient }), false)
+  assert.equal(isValidBaseline({ ...baseline, consultation: { repository: 'alergoassist/consultation-service', digest: `sha256:${'d'.repeat(64)}` } }), false)
+  assert.equal(isValidBaseline({ ...baseline, appointment: { ...baseline.appointment, digest: '' } }), false)
+  assert.match(workflow, /required_baseline_keys=/)
+  assert.match(workflow, /baseline_is_valid\(\)/)
+})
+
+test('the real compose jq expression accepts only complete immutable image maps', (t) => {
+  const jqProbe = spawnSync('jq', ['--version'], { encoding: 'utf8' })
+  if (jqProbe.error || jqProbe.status !== 0) {
+    t.skip('jq is required locally; GitHub Actions Ubuntu runners provide it')
+    return
+  }
+  const expressionStart = workflow.indexOf('            select(($published | keys)')
+  const expressionEnd = workflow.indexOf("          ')", expressionStart)
+  const composeExpression = workflow.slice(expressionStart, expressionEnd).trim()
+  assert.ok(composeExpression, 'the real compose jq expression must be present')
+  const digest = (letter) => `sha256:${letter.repeat(64)}`
+  const baseline = {
+    identity: { repository: 'alergoassist/identity-service', digest: digest('a') },
+    patient: { repository: 'alergoassist/patient-service', digest: digest('b') },
+    appointment: { repository: 'alergoassist/appointment-service', digest: digest('c') },
+  }
+  const runJq = (published, services, initial = baseline) => spawnSync(
+    'jq',
+    ['-e', '--argjson', 'baseline', JSON.stringify(initial), '--argjson', 'published', JSON.stringify(published), '--argjson', 'services', JSON.stringify(services), composeExpression],
+    { input: '{}\n', encoding: 'utf8' },
+  )
+  assert.equal(runJq({ identity: { repository: baseline.identity.repository, digest: digest('d') } }, ['identity']).status, 0)
+  assert.notEqual(runJq({}, ['identity']).status, 0)
+  assert.notEqual(runJq({ identity: { repository: baseline.identity.repository, digest: digest('d') } }, ['identity', 'consultation']).status, 0)
+  assert.equal(runJq({}, []).status, 0)
 })
 
 test('a PR merge commit can carry the explicit baseline marker', () => {

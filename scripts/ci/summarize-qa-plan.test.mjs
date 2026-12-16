@@ -106,9 +106,9 @@ test('manual plan and apply run the strict ECS validator before summarizing chan
 
 test('the automatic path validates the preflight plan and exits before apply when no services are selected', () => {
   const automaticJob = workflow.slice(workflow.indexOf('\n  rollout-automatic:'), workflow.indexOf('\n  plan:'))
-  const validation = automaticJob.indexOf('node scripts/ci/validate-qa-ecs-plan.mjs')
-  const preflight = automaticJob.indexOf('if [[ "$(jq -r \'length\' <<< "$CHANGED_SERVICES")" == 0 ]]; then')
-  const apply = automaticJob.indexOf('apply -input=false -no-color -auto-approve')
+  const validation = automaticJob.search(/node scripts\/ci\/validate-qa-ecs-plan\.mjs/)
+  const preflight = automaticJob.indexOf('Terraform preflight was a no-op; no apply was run.')
+  const apply = automaticJob.search(/apply -input=false -no-color -auto-approve/)
   assert.ok(validation >= 0 && preflight > validation && apply > preflight)
   assert.match(automaticJob.slice(preflight, apply), /\r?\n\s+exit 0\r?\n\s+fi\r?\n/)
 })

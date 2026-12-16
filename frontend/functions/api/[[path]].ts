@@ -109,7 +109,8 @@ export async function onRequest({ request, env }: ProxyContext): Promise<Respons
   if (consultation && mediaType(request.headers) !== grpcContentType) {
     return reject(415, 'Unsupported media type')
   }
-  if (!consultation && request.body && mediaType(request.headers) !== 'application/json') {
+  const requestMediaType = mediaType(request.headers)
+  if (!consultation && requestMediaType !== undefined && requestMediaType !== 'application/json') {
     return reject(415, 'Unsupported media type')
   }
 

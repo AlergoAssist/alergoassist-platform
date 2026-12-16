@@ -42,9 +42,12 @@ jobs:
       eligible: ${{ steps.prepare.outputs.eligible }}
       skip: ${{ steps.prepare.outputs.skip }}
       backend_services: ${{ steps.prepare.outputs.backend_services }}
+      terraform_services: ${{ steps.prepare.outputs.terraform_services }}
       frontend: ${{ steps.prepare.outputs.frontend }}
+      infrastructure: ${{ steps.prepare.outputs.infrastructure }}
       baseline_sha: ${{ steps.prepare.outputs.baseline_sha }}
       baseline_images: ${{ steps.prepare.outputs.baseline_images }}
+      baseline_recordable: ${{ steps.prepare.outputs.baseline_recordable }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -68,17 +71,33 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           services='[]'
+          terraform_services='[]'
           frontend=false
+          infrastructure=false
           baseline_sha=''
           baseline_images='{}'
-          bootstrap=false
+          baseline_valid=true
+          baseline_recordable=false
+          required_baseline_keys="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+          baseline_is_valid() {
+            jq -e --argjson required "$required_baseline_keys" '
+              type == "object" and
+              (keys | sort) == $required and
+              all(.[];
+                (.repository | test("^[a-z0-9]+([._/-][a-z0-9]+)*$")) and
+                (.digest | test("^sha256:[a-f0-9]{64}$")))
+            ' <<< "$baseline_images" >/dev/null
+          }
           if [[ "$BASELINE_RECOVERY" == true ]]; then
             emit eligible false
             emit skip true
             emit backend_services '[]'
+            emit terraform_services '[]'
             emit frontend false
+            emit infrastructure false
             emit baseline_sha ''
             emit baseline_images '{}'
+            emit baseline_recordable false
             exit 0
           fi
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
@@ -103,9 +122,12 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services '[]'
+              emit terraform_services '[]'
               emit frontend false
+              emit infrastructure false
               emit baseline_sha ''
               emit baseline_images '{}'
+              emit baseline_recordable false
               exit 0
             fi
             case "$REQUESTED_SERVICE" in
@@ -128,10 +150,11 @@ jobs:
                 break
               fi
             done
-            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! jq -e '((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"] or (keys | sort) == ["appointment","consultation","identity","patient"])' <<< "$baseline_images" >/dev/null; then
+            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! baseline_is_valid; then
               if [[ "$REQUESTED_SERVICE" == both && "$REQUESTED_PAGES" == true ]]; then
                 baseline_sha=''
                 baseline_images='{}'
+                baseline_recordable=true
                 echo 'No release baseline exists; this owner-approved bootstrap will publish and deploy both services and Pages.' >> "$GITHUB_STEP_SUMMARY"
               else
                 echo 'No release baseline exists. Bootstrap recovery must select both services and Pages so no existing digest is guessed.' >&2
@@ -145,9 +168,12 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services '[]'
+              emit terraform_services '[]'
               emit frontend false
+              emit infrastructure false
               emit baseline_sha ''
               emit baseline_images '{}'
+              emit baseline_recordable false
               exit 0
             fi
             deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
@@ -160,23 +186,62 @@ jobs:
                 break
               fi
             done
-            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! jq -e '((keys | sort) == ["identity","patient"] or (keys | sort) == ["appointment","identity","patient"] or (keys | sort) == ["appointment","consultation","identity","patient"])' <<< "$baseline_images" >/dev/null; then
+            baseline_valid=true
+            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! baseline_is_valid; then
               if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]]; then
-                echo 'No QA release baseline exists and the push event has no usable previous SHA.' >&2
-                exit 1
+                echo 'No QA release baseline exists and the push event has no usable previous SHA; no deployment will be selected.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services '[]'
+                emit terraform_services '[]'
+                emit frontend false
+                emit infrastructure false
+                emit baseline_sha ''
+                emit baseline_images '{}'
+                emit baseline_recordable false
+                exit 0
               fi
               baseline_sha="$PUSH_BEFORE"
               baseline_images='{}'
-              bootstrap=true
+              baseline_valid=false
             fi
             detected="$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --detect "$baseline_sha" "$GITHUB_SHA")"
             services="$(jq -c '.services' <<< "$detected")"
             frontend="$(jq -r '.frontend' <<< "$detected")"
             infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
-            if [[ "$bootstrap" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
-              services="$(jq -c '[.services[].key]' .github/qa-services.json)"
-              frontend=true
-              echo 'No release marker exists; initializing all catalogued services and Pages from this validated QA commit.' >> "$GITHUB_STEP_SUMMARY"
+            terraform_services="$services"
+            if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$terraform_services")" == 0 ]]; then
+              terraform_services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+            fi
+            if [[ "$baseline_valid" == false ]]; then
+              if [[ "$(jq -r 'length' <<< "$services")" != 0 ]]; then
+                echo 'No valid QA release baseline exists; backend changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services '[]'
+                emit terraform_services '[]'
+                emit frontend false
+                emit infrastructure false
+                emit baseline_sha ''
+                emit baseline_images '{}'
+                emit baseline_recordable false
+                exit 0
+              fi
+              if [[ "$frontend" != true || "$infrastructure" == true ]]; then
+                echo 'No valid QA release baseline exists; backend or infrastructure changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services '[]'
+                emit terraform_services '[]'
+                emit frontend false
+                emit infrastructure false
+                emit baseline_sha ''
+                emit baseline_images '{}'
+                emit baseline_recordable false
+                exit 0
+              fi
+              baseline_sha=''
+              echo 'No valid QA release baseline exists; frontend-only publication is allowed, but no backend baseline will be recorded.' >> "$GITHUB_STEP_SUMMARY"
             elif [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
               echo 'Terraform source changed since the last release; the protected Terraform preflight will validate the plan before any apply or release marker.' >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -185,9 +250,12 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services "$services"
+              emit terraform_services "$terraform_services"
               emit frontend "$frontend"
+              emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
+              emit baseline_recordable "$baseline_valid"
               exit 0
             fi
             if [[ "$frontend" == true && "$QA_RELEASE_ENABLED" != true ]]; then
@@ -195,9 +263,12 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services "$services"
+              emit terraform_services "$terraform_services"
               emit frontend "$frontend"
+              emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
+              emit baseline_recordable "$baseline_valid"
               exit 0
             fi
             if [[ "$frontend" == true && "$QA_PAGES_ENABLED" != true ]]; then
@@ -205,9 +276,12 @@ jobs:
               emit eligible false
               emit skip true
               emit backend_services "$services"
+              emit terraform_services "$terraform_services"
               emit frontend "$frontend"
+              emit infrastructure "$infrastructure"
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
+              emit baseline_recordable "$baseline_valid"
               exit 0
             fi
           fi
@@ -248,9 +322,12 @@ jobs:
           emit eligible true
           emit skip false
           emit backend_services "$services"
+          emit terraform_services "$terraform_services"
           emit frontend "$frontend"
+          emit infrastructure "$infrastructure"
           emit baseline_sha "$baseline_sha"
           emit baseline_images "$baseline_images"
+          emit baseline_recordable "$baseline_valid"
 
   publish-ecr:
     needs: prepare
@@ -378,15 +455,18 @@ jobs:
           fi
           account="$(aws sts get-caller-identity --query Account --output text)"
           [[ "$account" == 533267218013 ]]
-          aws ecs wait services-stable --cluster alergoassist-qa --services identity patient
-          ecs_json="$(aws ecs describe-services --cluster alergoassist-qa --services identity patient --query 'services[].{service:serviceName,taskDefinition:taskDefinition,desired:desiredCount,running:runningCount}' --output json)"
-          jq -e 'type == "array" and length == 2 and all(.[]; .desired > 0 and .running > 0)' <<< "$ecs_json" >/dev/null
+          mapfile -t active_services < <(jq -r '.services[] | select(.deployable != false) | .key' .github/qa-services.json)
+          ((${#active_services[@]} > 0))
+          expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          aws ecs wait services-stable --cluster alergoassist-qa --services "${active_services[@]}"
+          ecs_json="$(aws ecs describe-services --cluster alergoassist-qa --services "${active_services[@]}" --query 'services[].{service:serviceName,taskDefinition:taskDefinition,desired:desiredCount,running:runningCount}' --output json)"
+          jq -e --argjson required "$expected_keys" 'type == "array" and (map(.service) | sort) == $required and all(.[]; .desired > 0 and .running > 0)' <<< "$ecs_json" >/dev/null
           images='{}'
           while IFS= read -r service; do
             task_definition="$(jq -r --arg service "$service" '.[] | select(.service == $service) | .taskDefinition' <<< "$ecs_json")"
             [[ -n "$task_definition" && "$task_definition" != null ]]
             image="$(aws ecs describe-task-definition --task-definition "$task_definition" --query "taskDefinition.containerDefinitions[?name=='$service'].image | [0]" --output text)"
-            [[ "$image" =~ ^763348635102\.dkr\.ecr\.us-east-1\.amazonaws\.com/(alergoassist/(identity|patient)-service)@(sha256:[a-f0-9]{64})$ ]]
+            [[ "$image" =~ ^763348635102\.dkr\.ecr\.us-east-1\.amazonaws\.com/(alergoassist/[a-z0-9-]+-service)@(sha256:[a-f0-9]{64})$ ]]
             repository="${BASH_REMATCH[1]}"
             digest="${BASH_REMATCH[3]}"
             expected_repository="alergoassist/${service}-service"
@@ -402,8 +482,8 @@ jobs:
               )
             ' <<< "$task_json" >/dev/null
             images="$(jq -c --arg service "$service" --arg repository "$repository" --arg digest "$digest" '. + {($service): {repository:$repository,digest:$digest}}' <<< "$images")"
-          done < <(printf '%s\n' identity patient)
-          jq -e 'type == "object" and (keys | sort) == ["identity","patient"] and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images" >/dev/null
+          done < <(printf '%s\n' "${active_services[@]}")
+          jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images" >/dev/null
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
   seed-baseline-shared:
@@ -445,9 +525,11 @@ jobs:
           set -euo pipefail
           account="$(aws sts get-caller-identity --query Account --output text)"
           [[ "$account" == 763348635102 ]]
-          jq -e 'type == "object" and (keys | sort) == ["identity","patient"] and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
-          identity_tags='[]'
-          patient_tags='[]'
+          mapfile -t active_services < <(jq -r '.services[] | select(.deployable != false) | .key' .github/qa-services.json)
+          ((${#active_services[@]} > 0))
+          expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
+          service_tags='{}'
           while IFS= read -r service; do
             repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$BASELINE_IMAGES")"
             digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$BASELINE_IMAGES")"
@@ -460,18 +542,25 @@ jobs:
               (.imageDetails[0].imageTags | type == "array" and length > 0 and all(.[]; type == "string" and length > 0))
             ' <<< "$image_json" >/dev/null
             tags="$(jq -c '.imageDetails[0].imageTags' <<< "$image_json")"
-            if [[ "$service" == identity ]]; then identity_tags="$tags"; else patient_tags="$tags"; fi
-          done < <(printf '%s\n' identity patient)
+            service_tags="$(jq -c --arg service "$service" --argjson tags "$tags" '. + {($service): $tags}' <<< "$service_tags")"
+          done < <(printf '%s\n' "${active_services[@]}")
           source_sha=''
+          first_service="${active_services[0]}"
           while IFS= read -r candidate; do
             [[ "$candidate" =~ ^[a-f0-9]{40}$ ]] || continue
-            jq -e --arg candidate "$candidate" 'index($candidate) != null' <<< "$patient_tags" >/dev/null || continue
+            all_services_match=true
+            for service in "${active_services[@]}"; do
+              jq -e --arg service "$service" --arg candidate "$candidate" '.[$service] | index($candidate) != null' <<< "$service_tags" >/dev/null || {
+                all_services_match=false
+                break
+              }
+            done
+            [[ "$all_services_match" == true ]] || continue
             git merge-base --is-ancestor "$candidate" "$GITHUB_SHA" || continue
             source_sha="$candidate"
             break
-          done < <(jq -r '.[]' <<< "$identity_tags")
+          done < <(jq -r --arg service "$first_service" '.[$service][]' <<< "$service_tags")
           [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
-          jq -e --arg source "$source_sha" 'all(.[]; index($source) != null)' <<< "[$identity_tags,$patient_tags]" >/dev/null
           echo "images=$BASELINE_IMAGES" >> "$GITHUB_OUTPUT"
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
 
@@ -496,7 +585,9 @@ jobs:
           BASELINE_SOURCE_SHA: ${{ needs.seed-baseline-shared.outputs.source_sha }}
         run: |
           set -euo pipefail
-          jq -e 'type == "object" and (keys | sort) == ["identity","patient"] and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
+          mapfile -t active_services < <(jq -r '.services[] | select(.deployable != false) | .key' .github/qa-services.json)
+          expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
           [[ "$BASELINE_SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
       - name: Create verified QA baseline marker
         env:
@@ -520,8 +611,8 @@ jobs:
     if: >-
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' &&
-      (needs.publish-ecr.result == 'success' || needs.publish-ecr.result == 'skipped') &&
-      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+      needs.prepare.outputs.backend_services != '[]' &&
+      needs.publish-ecr.result == 'success'
     runs-on: ubuntu-latest
     outputs:
       images: ${{ steps.compose.outputs.images }}
@@ -530,13 +621,9 @@ jobs:
         env:
           BASELINE_IMAGES: ${{ needs.prepare.outputs.baseline_images }}
           PUBLISHED_IMAGES: ${{ needs.publish-ecr.outputs.images }}
-          PUBLISH_RESULT: ${{ needs.publish-ecr.result }}
           BACKEND_SERVICES: ${{ needs.prepare.outputs.backend_services }}
         run: |
           set -euo pipefail
-          if [[ "$PUBLISH_RESULT" == skipped && "$BACKEND_SERVICES" == '[]' ]]; then
-            PUBLISHED_IMAGES='{}'
-          fi
           images="$(jq -cen --argjson baseline "$BASELINE_IMAGES" --argjson published "$PUBLISHED_IMAGES" \
             --argjson services "$BACKEND_SERVICES" '
             select(($published | keys) == ($services | sort))
@@ -549,7 +636,13 @@ jobs:
 
   terraform-preflight-and-deploy:
     needs: [prepare, compose-images]
-    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
+      (((needs.prepare.outputs.backend_services != '[]') && needs.compose-images.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.terraform_services != '[]' &&
+        needs.prepare.outputs.infrastructure == 'true' &&
+        needs.compose-images.result == 'skipped'))
     permissions:
       actions: read
       contents: read
@@ -558,12 +651,16 @@ jobs:
     secrets: inherit
     with:
       operation: automatic
-      images: ${{ needs.compose-images.outputs.images }}
-      services: ${{ needs.prepare.outputs.backend_services }}
+      images: ${{ needs.compose-images.outputs.images || needs.prepare.outputs.baseline_images }}
+      services: ${{ needs.prepare.outputs.terraform_services }}
 
   publish-pages:
     needs: [prepare, terraform-preflight-and-deploy]
-    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' && needs.terraform-preflight-and-deploy.result == 'success'
+    if: >-
+      always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
+      needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' &&
+      ((needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true') ||
+       needs.terraform-preflight-and-deploy.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: qa-pages
@@ -632,11 +729,16 @@ jobs:
       needs.prepare.outputs.skip != 'true' &&
       ((needs.prepare.outputs.backend_services == '[]' && needs.publish-ecr.result == 'skipped') ||
        (needs.prepare.outputs.backend_services != '[]' && needs.publish-ecr.result == 'success')) &&
-      ((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') && needs.compose-images.result == 'success') &&
-      ((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') && needs.terraform-preflight-and-deploy.result == 'success') &&
+      ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.compose-images.result == 'skipped')) &&
+      (((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.infrastructure == 'true') &&
+        needs.terraform-preflight-and-deploy.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' &&
+        needs.terraform-preflight-and-deploy.result == 'skipped')) &&
       ((needs.prepare.outputs.frontend == 'true' && needs.publish-pages.result == 'success') ||
        (needs.prepare.outputs.frontend != 'true' && needs.publish-pages.result == 'skipped')) &&
-      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true')
+      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') &&
+      needs.prepare.outputs.baseline_recordable == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
