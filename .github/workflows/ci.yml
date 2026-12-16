@@ -44,6 +44,24 @@ jobs:
           docker run --rm --network none -v "$scan_root:/scan:ro" -w /scan ghcr.io/gitleaks/gitleaks:v8.30.1 \
             dir . --config .gitleaks.toml --redact=100 --no-banner
 
+  turborepo:
+    name: turborepo-graph
+    needs: secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Validate the Turborepo task graph
+        run: npm run graph
+
   backend:
     needs: [secrets, catalog]
     runs-on: ubuntu-latest
@@ -218,7 +236,7 @@ jobs:
 
   deploy-qa:
     if: github.event_name == 'push' && github.ref == 'refs/heads/qa'
-    needs: [secrets, catalog, backend, frontend]
+    needs: [secrets, catalog, backend, frontend, turborepo]
     permissions:
       actions: read
       contents: read

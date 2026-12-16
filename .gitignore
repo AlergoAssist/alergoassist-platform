@@ -23,6 +23,7 @@ build/
 *.tsbuildinfo
 .npm/
 npm-debug.log*
+.turbo/
 
 # Android and Capacitor
 .gradle/
