@@ -5,13 +5,11 @@ import { spawnSync } from 'node:child_process'
 
 const workflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
 
-test('first QA release bootstraps before holding mixed Terraform and application changes', () => {
-  const bootstrap = workflow.indexOf('if [[ "$bootstrap" == true')
-  const infrastructureHold = workflow.indexOf('elif [[ "$infrastructure" == true')
-
-  assert.ok(bootstrap >= 0, 'bootstrap guard must remain present')
-  assert.ok(infrastructureHold > bootstrap, 'bootstrap must be evaluated before the infrastructure hold')
-  assert.match(workflow, /services="\$\(jq -c '\[\.services\[\]\.key\]' \.github\/qa-services\.json\)"/)
+test('an invalid automatic baseline fails closed without expanding to the service catalog', () => {
+  assert.match(workflow, /No valid QA release baseline exists; backend changes require explicit baseline recovery/)
+  assert.match(workflow, /No valid QA release baseline exists; frontend-only publication is allowed/)
+  assert.doesNotMatch(workflow, /services="\$\(jq -c '\[\.services\[\]\.key\]' \.github\/qa-services\.json\)"/)
+  assert.match(workflow, /baseline_recordable/)
 })
 
 test('historical Terraform changes are delegated to the protected preflight', () => {
@@ -185,22 +183,26 @@ test('record-release requires every selected deployment path and preserves pendi
   assert.match(markerJob, /deployments: write/)
   assert.match(markerJob, /needs\.publish-ecr\.result == 'success'/)
   assert.match(markerJob, /needs\.compose-images\.result == 'success'/)
+  assert.match(markerJob, /needs\.compose-images\.result == 'skipped'/)
   assert.match(markerJob, /needs\.terraform-preflight-and-deploy\.result == 'success'/)
+  assert.match(markerJob, /needs\.terraform-preflight-and-deploy\.result == 'skipped'/)
   assert.match(markerJob, /needs\.publish-pages\.result == 'success'/)
+  assert.match(markerJob, /needs\.prepare\.outputs\.baseline_recordable == 'true'/)
   assert.match(workflow, /baseline_sha="\$PUSH_BEFORE"/)
-  assert.match(workflow, /services="\$\(jq -c '\[\.services\[\]\.key\]' \.github\/qa-services\.json\)"/)
 
-  const canRecord = ({ backend, frontend, publish, compose, terraform, pages }) =>
+  const canRecord = ({ backend, frontend, baselineRecordable, publish, compose, terraform, pages }) =>
+    baselineRecordable === true &&
     (backend ? publish === 'success' : publish === 'skipped') &&
-    (backend || frontend ? compose === 'success' : false) &&
-    (backend || frontend ? terraform === 'success' : false) &&
+    (backend ? compose === 'success' : compose === 'skipped') &&
+    (backend ? terraform === 'success' : terraform === 'skipped') &&
     (frontend ? pages === 'success' : pages === 'skipped')
-  assert.equal(canRecord({ backend: true, frontend: false, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), true)
-  assert.equal(canRecord({ backend: false, frontend: true, publish: 'skipped', compose: 'success', terraform: 'success', pages: 'success' }), true)
-  assert.equal(canRecord({ backend: true, frontend: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'success' }), true)
-  assert.equal(canRecord({ backend: true, frontend: false, publish: 'skipped', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
-  assert.equal(canRecord({ backend: false, frontend: true, publish: 'skipped', compose: 'success', terraform: 'failure', pages: 'success' }), false)
-  assert.equal(canRecord({ backend: true, frontend: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
+  assert.equal(canRecord({ backend: true, frontend: false, baselineRecordable: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), true)
+  assert.equal(canRecord({ backend: false, frontend: true, baselineRecordable: true, publish: 'skipped', compose: 'skipped', terraform: 'skipped', pages: 'success' }), true)
+  assert.equal(canRecord({ backend: true, frontend: true, baselineRecordable: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'success' }), true)
+  assert.equal(canRecord({ backend: false, frontend: true, baselineRecordable: false, publish: 'skipped', compose: 'skipped', terraform: 'skipped', pages: 'success' }), false)
+  assert.equal(canRecord({ backend: true, frontend: false, baselineRecordable: true, publish: 'skipped', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
+  assert.equal(canRecord({ backend: false, frontend: true, baselineRecordable: true, publish: 'skipped', compose: 'skipped', terraform: 'failure', pages: 'success' }), false)
+  assert.equal(canRecord({ backend: true, frontend: true, baselineRecordable: true, publish: 'success', compose: 'success', terraform: 'success', pages: 'skipped' }), false)
 })
 
 test('a PR merge commit can carry the explicit baseline marker', () => {
