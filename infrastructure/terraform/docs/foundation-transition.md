@@ -28,7 +28,9 @@ The roots use partial S3 backend configuration. Future operators must supply the
 
 The following names are architectural targets only. They are intentionally not empty modules and are not created until their resources are in scope:
 
-`data-host`, `database`, `load-balancer`, `api-gateway`, `ecr`, `secrets`, `parameters`, `web-hosting`, `storage`.
+`data-host`, `ecr`, `secrets`, `storage`.
+
+`parameters` is now a non-empty contract module. It publishes only non-sensitive references from existing modules and does not store credentials or secret values.
 
 `platform`, `network`, `security` and `app-cluster` are already non-empty modules. `app-cluster` is conditional and is only selected when `deployment.runtime = "ec2"`; no Data Host, NAT Gateway, CloudFront or new default endpoint family was introduced.
 

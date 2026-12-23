@@ -67,3 +67,8 @@ output "api_gateway_custom_domain" {
   description = "Regional API Gateway custom-domain target for approved external DNS configuration."
   value       = module.environment.api_gateway_custom_domain
 }
+
+output "parameter_names" {
+  description = "Non-sensitive SSM parameter names for QA deployment tooling."
+  value       = module.environment.parameter_names
+}

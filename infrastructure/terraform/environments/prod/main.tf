@@ -61,3 +61,8 @@ output "api_gateway_endpoint" {
   description = "Generated AWS endpoint for the PROD HTTP API. Default invocation remains disabled."
   value       = module.environment.api_gateway_endpoint
 }
+
+output "parameter_names" {
+  description = "Non-sensitive SSM parameter names for PROD deployment tooling."
+  value       = module.environment.parameter_names
+}

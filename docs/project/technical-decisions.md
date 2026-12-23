@@ -24,6 +24,8 @@
 | Reuse the QA release bucket for storage contracts | `qa-releases` remains the single private bucket for Web ingress material, artifacts and backups; no duplicate storage bucket is introduced | Implemented offline |
 | CloudFront is explicit opt-in | S3 remains private and CloudFront is retained only for the approved HTTPS edge; the default Web configuration creates no CloudFront resources | Implemented offline |
 | Keep Cloudflare Pages during migration | Pages Functions currently cover behavior S3 cannot provide, including proxy/authentication, cookies, CSRF and gRPC-Web handling | Confirmed; migration pending |
+| Publish non-sensitive deployment contracts in SSM | The new `parameters` module publishes only IDs, names, ARNs and endpoints under `/alergoassist/<environment>/`; Secrets Manager remains the only credential store | Implemented offline |
+| Omit unavailable-resource parameters | QA inactive and unconfigured capabilities publish no ECS, ASG, ALB, API Gateway or RDS parameter; persistent network references remain available | Implemented offline |
 
 ## IAM boundary
 

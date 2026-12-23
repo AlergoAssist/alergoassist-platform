@@ -470,5 +470,6 @@ output "handoff" {
     http_api_id               = module.api_gateway.api_id
     vpc_link_id               = module.api_gateway.vpc_link_id
     log_groups                = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
+    parameter_names           = module.parameters.parameter_names
   }
 }
