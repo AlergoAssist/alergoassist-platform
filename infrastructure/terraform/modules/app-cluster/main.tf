@@ -65,7 +65,6 @@ resource "aws_security_group" "instance" {
   name        = "${var.name}-ecs-instance"
   description = "Private ECS container instance egress"
   vpc_id      = var.vpc_id
-  egress      = []
 }
 
 resource "aws_vpc_security_group_egress_rule" "instance_https" {

@@ -14,7 +14,6 @@ resource "aws_security_group" "app" {
   name        = "${var.name}-${each.key}"
   description = "Private ${each.key} service"
   vpc_id      = var.vpc_id
-  egress      = []
 }
 
 resource "aws_vpc_security_group_egress_rule" "dns_udp" {

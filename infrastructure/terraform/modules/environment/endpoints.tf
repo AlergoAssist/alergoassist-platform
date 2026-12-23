@@ -51,7 +51,6 @@ resource "aws_security_group" "endpoint" {
   name        = "${local.name}-aws-endpoints"
   description = "Private AWS interface endpoints"
   vpc_id      = local.vpc_id
-  egress      = []
 }
 
 resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {

@@ -39,13 +39,19 @@
 - Final Phase 2.8 validation: 52 Terraform tests passed and 0 failed across all test-bearing modules; all five roots validated with `-backend=false`.
 - Phase 3.2 local validation: root `npm ci` installed 313 packages, `npm run graph` detected five workspaces, Lightning CSS loaded on Linux x64, the frontend build passed, and the Identity Maven build passed through Turbo.
 - Phase 4.1 affected validation: catalog/workflow tests passed 38/38 with 2 local `jq`-dependent cases skipped, `actionlint` passed all workflows, root `npm ci` passed with an isolated temporary cache, Turbo graph passed, and the selective Identity build passed.
+- Phase 5.5.1 offline focused validation: `environment` passed 32 simulated-provider runs, `app-cluster` passed 4 and `database` passed 2. These suites cover the affected ECS, endpoint, security-group and database contracts.
 
 These results use mocked providers and backend-disabled local initialization. They do not prove AWS behavior.
 
+## Deployed and validated in AWS
+
+- The QA network base was applied in account `072800617177` with `runtime = "none"` and `qa_mode = "inactive"`: 29 resources added, 0 changed and 0 destroyed.
+- The QA state uses the independent versioned and encrypted S3 backend. The post-correction consistency plan returned `No changes` with exit code 0; the 29 resources remain intact.
+- No additional AWS operation was performed during the Phase 5.5.1 local correction.
+
 ## Not deployed
 
-- No AWS resource was created or changed.
-- No remote backend was initialized.
+- ECS workloads, RDS, ALB, NAT and API Gateway runtime resources were not activated by the base deployment.
 - NAT, EIP, Internet Gateway and public NAT subnet are only conditional Terraform resources.
 - ECS private control-plane endpoints `ecs`, `ecs-agent` and `ecs-telemetry` were not added automatically.
 - PostgreSQL bootstrap has not been executed against RDS; only the script syntax and offline configuration have been validated.
