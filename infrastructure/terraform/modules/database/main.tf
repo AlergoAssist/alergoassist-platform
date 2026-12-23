@@ -112,7 +112,6 @@ resource "aws_security_group" "db" {
   name        = "${var.name}-db-${each.key}"
   description = "Private PostgreSQL for ${each.key}"
   vpc_id      = var.vpc_id
-  egress      = []
 }
 
 resource "aws_vpc_security_group_ingress_rule" "from_app" {
