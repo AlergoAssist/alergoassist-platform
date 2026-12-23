@@ -1,0 +1,63 @@
+name: Record release provenance
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  deployments: read
+
+concurrency:
+  group: alergoassist-release-provenance
+  cancel-in-progress: false
+
+jobs:
+  provenance:
+    if: github.event.release.target_commitish == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the official tag commit
+        id: tag
+        run: |
+          set -euo pipefail
+          tag_sha="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+          [[ "$tag_sha" =~ ^[a-f0-9]{40}$ ]]
+          echo "sha=$tag_sha" >> "$GITHUB_OUTPUT"
+      - name: Match the release to a validated QA image baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          deployments="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100")"
+          matched=''
+          while IFS= read -r deployment_id; do
+            deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id")"
+            status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+            [[ "$status" == success ]] || continue
+            qa_sha="$(jq -r '.sha' <<< "$deployment")"
+            [[ "$qa_sha" =~ ^[a-f0-9]{40}$ ]] || continue
+            git merge-base --is-ancestor "$qa_sha" "$RELEASE_SHA" || continue
+            jq -e '.payload.images | type == "object" and length > 0 and all(.[]; (.repository | test("^alergoassist/[a-z0-9-]+-service$")) and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$deployment" >/dev/null || continue
+            matched="$deployment"
+            break
+          done < <(jq -r '.[].id' <<< "$deployments")
+          [[ -n "$matched" ]] || { echo 'No successful QA baseline is an ancestor of the official main release tag.' >&2; exit 1; }
+          jq -n --arg version "$GITHUB_REF_NAME" --arg release_sha "$RELEASE_SHA" --argjson deployment "$matched" \
+            '{version:$version,release_sha:$release_sha,qa_deployment_id:$deployment.id,qa_sha:$deployment.sha,images:$deployment.payload.images,services:$deployment.payload.services}' \
+            > "$RUNNER_TEMP/release-provenance.json"
+          cat "$RUNNER_TEMP/release-provenance.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the release provenance manifest
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-provenance-${{ github.event.release.tag_name }}
+          path: ${{ runner.temp }}/release-provenance.json
+          if-no-files-found: error
+          retention-days: 30

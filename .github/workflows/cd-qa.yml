@@ -30,7 +30,7 @@ env:
   SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
 
 concurrency:
-  group: alergoassist-qa-deployment
+  group: alergoassist-qa-operations
   cancel-in-progress: false
 
 jobs:

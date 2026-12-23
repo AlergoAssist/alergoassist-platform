@@ -33,6 +33,9 @@
 | Use the catalog for CI selection | CI derives the affected backend matrix and frontend gate from `.github/qa-services.json`; root workspace changes select all workspace consumers | Implemented offline |
 | Keep CI/CD responsibilities separate | CI validates affected components; QA CD publishes immutable ECR images, invokes the guarded Terraform preflight and records releases without moving Terraform ownership into Turborepo | Implemented offline; AWS validation pending |
 | Do not solve Testcontainers 401 in source | Ryuk authentication requires an approved external registry credential or runner configuration; CI must fail closed rather than disable Ryuk or tests | Blocked pending secure external credential/configuration |
+| Use release-please for official SemVer | It creates a reviewable release PR from Conventional Commits, updates the root Node version/changelog and creates official tags only from `main`; no second release tool is introduced | Implemented offline; GitHub approval pending |
+| Keep QA non-SemVer | QA artifacts continue to use commit SHA and immutable image digest; only approved `main` releases receive official SemVer tags | Implemented in workflow contract |
+| Record release provenance separately | A published `main` tag is matched to a successful ancestor QA deployment and its image/digest map is stored as a small workflow artifact; JAR/APK/desktop binaries remain outside GitHub Releases | Implemented offline; GitHub validation pending |
 
 ## CI/CD boundary
 
@@ -55,3 +58,5 @@ QA CD now consumes `QA_AWS_ACCOUNT_ID` and `SHARED_AWS_ACCOUNT_ID` from protecte
 The current delivery path is selective catalog -> immutable ECR publication -> guarded ECS application deployment -> ECS/ALB health verification -> release marker. Terraform owns the baseline task definition, service wiring, cluster, capacity, network and security; CD owns subsequent task-definition revisions and `update-service`. Terraform ignores only `task_definition`; EC2 `desired_count` remains Terraform-managed so QA inactive can return to active capacity. Fargate retains its `desired_count` ignore because Application Auto Scaling owns that value. Combined application and infrastructure changes fail closed until separated.
 
 PROD promotion is prepared but disabled behind `PROD_DEPLOY_ENABLED`, `PROD_PROMOTION_APPROVER`, the `prod-approval` environment and `enabled=false`. It reads a successful QA deployment marker, copies exact ECR manifests from Shared to PROD with `batch-get-image`/`put-image`, requires immutable destination repositories, and verifies the resulting digest. It does not deploy PROD ECS services because PROD is not provisioned.
+
+Official releases are prepared only by `release-please` on `main`, on the first and fifteenth of each month or by manual dispatch. The generated PR is the approval point; merging it creates the SemVer tag and changelog. QA pushes and QA deployment markers do not create SemVer tags. Release provenance validates that the QA image baseline is an ancestor of the official tag before recording its digests.

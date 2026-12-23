@@ -64,7 +64,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: alergoassist-qa-terraform
+  group: ${{ github.event_name == 'workflow_call' && format('qa-terraform-delegated-{0}', github.run_id) || 'alergoassist-qa-operations' }}
   cancel-in-progress: false
 
 env:

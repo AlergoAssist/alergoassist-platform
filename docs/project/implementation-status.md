@@ -85,6 +85,14 @@ These results use mocked providers and backend-disabled local initialization. Th
 - `cd-prod.yml` contains a disabled same-digest ECR promotion contract. It validates a successful QA release marker and main ancestry, transfers manifests across accounts, requires immutable target repositories and compares source/destination digests. It does not update PROD ECS.
 - Consultation remains excluded by the catalog and PROD promotion validation.
 
+## Phase 4.4 status
+
+- `release-please` is the sole release tool. `release-please-config.json` and `.release-please-manifest.json` define the root `0.1.0` Node package and Conventional Commit release behavior.
+- `.github/workflows/release-please.yml` runs only on `main`, on a quincenal calendar approximation (days 1 and 15) or manual approval, and creates a reviewable release PR before official tags/changelog updates.
+- `.github/workflows/release-provenance.yml` runs only after a published release, matches the official tag to a successful ancestor QA baseline, validates immutable digests and stores a small JSON provenance artifact. It does not build, publish to AWS or upload heavy binaries to GitHub Releases.
+- QA remains SHA/digest-based and does not generate official SemVer releases. Existing JAR, APK, desktop and S3 contracts remain unchanged.
+- QA CD and direct Terraform now share `alergoassist-qa-operations` with `cancel-in-progress: false`; the reusable Terraform call uses a delegated group to avoid self-deadlock while the parent CD lock remains active.
+
 Phase 4.2.1 was validated offline with 58 affected Node contract tests, `actionlint` over all workflow files, `terraform fmt -check -recursive`, QA-root `terraform validate` and `git diff --check`. Its first direct module-test attempt exposed the existing local initialization issue `unknown provider registry.terraform.io/hashicorp/aws`; Phase 4.2.2 resolved it using the temporary-module mechanism below. No remote backend or AWS access was used.
 
 Phase 4.2.2 reused the Phase 2.8 temporary-module mechanism with the QA lockfile: `environment` passed 32 simulated-provider runs and `app-cluster` passed 4. The app-cluster recheck after the desired-count correction passed 4/4. No provider version or repository lockfile was changed.
@@ -92,3 +100,5 @@ Phase 4.2.2 reused the Phase 2.8 temporary-module mechanism with the QA lockfile
 ## CI/CD compatibility
 
 GitHub Actions now consume the root lockfile, the catalog and protected account variables. QA CD passes immutable image digests through its guarded ECS path; Terraform is reserved for infrastructure changes. PROD promotion is prepared but disabled, and AWS authentication, rollback observation and task-definition ownership still require real-environment validation.
+
+SemVer/release validation is offline only: release workflow contracts, branch gates, provenance checks and concurrency contracts are covered by `release-contract.test.mjs`. No release PR, tag, GitHub Release or AWS publication was created.
