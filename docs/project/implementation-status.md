@@ -63,9 +63,9 @@ These results use mocked providers and backend-disabled local initialization. Th
 - Preserve Cloudflare Pages until a replacement for Pages Functions proves HTTPS, cookies, JWT, CSRF, CORS and gRPC-Web compatibility.
 - Validate the updated CI/CD contracts against the exported parameter names and keep service deployment separate from the Terraform lifecycle in an approved AWS environment.
 - Turborepo service catalog integration, per-service CI/CD ownership transfer and deployment orchestration remain pending contracts; the existing catalog and workflows were preserved.
-- The PR #49 backend failures were historical Testcontainers registry authentication failures (`testcontainers/ryuk:0.14.0`, HTTP 401); the PR frontend failure was a missing Linux Lightning CSS native module. Neither was hidden by disabling Ryuk or security controls.
+- The PR #49 backend failure was a Testcontainers registry authentication failure (`testcontainers/ryuk:0.14.0`, HTTP 401); repository Docker Hub credentials exist and CI now authenticates with them before backend verification. Ryuk and security controls remain enabled. The PR frontend failure was a missing Linux Lightning CSS native module.
 - CI consumers now use the root lockfile; the separate frontend lockfile has been removed, while Newman retains its independent lockfile by design.
-- Testcontainers Ryuk remains blocked in hosted CI by HTTP 401 while pulling `testcontainers/ryuk:0.14.0`; no credential was added and Ryuk was not disabled.
+- Testcontainers Ryuk has a credentialed CI path; hosted-runner confirmation remains pending because no remote CI run was started in this phase.
 - CD remains structurally separated: ECR publication, ECS application deployment, Terraform infrastructure changes and release recording consume the catalog and approved SSM contracts without making Turborepo the owner of infrastructure state.
 
 ## Phase 4.2 status
@@ -102,3 +102,11 @@ Phase 4.2.2 reused the Phase 2.8 temporary-module mechanism with the QA lockfile
 GitHub Actions now consume the root lockfile, the catalog and protected account variables. QA CD passes immutable image digests through its guarded ECS path; Terraform is reserved for infrastructure changes. PROD promotion is prepared but disabled, and AWS authentication, rollback observation and task-definition ownership still require real-environment validation.
 
 SemVer/release validation is offline only: release workflow contracts, branch gates, provenance checks and concurrency contracts are covered by `release-contract.test.mjs`. No release PR, tag, GitHub Release or AWS publication was created.
+
+## Phase 4.5.1 status
+
+- The Testcontainers/Ryuk HTTP 401 cause was an authentication gap at the CI runner boundary: repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` existed, but CI did not execute Docker Hub login before Maven/Testcontainers verification.
+- CI now logs into `docker.io` using `--password-stdin` before the affected backend tests. Ryuk, Testcontainers and security controls remain enabled; no secret value is logged or stored in the repository.
+- The two previously skipped `jq`-dependent `cd-qa-bootstrap` tests now pass locally after making the installed `jq` executable visible to the Node test process: 21/21 passed.
+- Release, CD, Terraform and CI contracts remain coherent: official releases are main-only, QA uses SHA/digests, PROD remains disabled, and the common QA operation lock is non-cancelling.
+- No remote CI run was started. Hosted-runner confirmation of Docker Hub authentication remains the only validation pending for this correction.

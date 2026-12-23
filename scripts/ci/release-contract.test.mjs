@@ -6,6 +6,7 @@ const releaseWorkflow = readFileSync('.github/workflows/release-please.yml', 'ut
 const provenanceWorkflow = readFileSync('.github/workflows/release-provenance.yml', 'utf8')
 const qaWorkflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
 const terraformWorkflow = readFileSync('.github/workflows/terraform-qa.yml', 'utf8')
+const ciWorkflow = readFileSync('.github/workflows/ci.yml', 'utf8')
 const config = JSON.parse(readFileSync('release-please-config.json', 'utf8'))
 const manifest = JSON.parse(readFileSync('.release-please-manifest.json', 'utf8'))
 
@@ -40,4 +41,11 @@ test('QA CD and direct Terraform share a non-cancelling environment lock without
   assert.match(terraformWorkflow, /github\.event_name == 'workflow_call'/)
   assert.match(terraformWorkflow, /qa-terraform-delegated-\{0\}/)
   assert.match(terraformWorkflow, /'alergoassist-qa-operations'/)
+})
+
+test('CI authenticates Docker Hub for Testcontainers without disabling Ryuk', () => {
+  assert.match(ciWorkflow, /DOCKERHUB_USERNAME: \$\{\{ secrets\.DOCKERHUB_USERNAME \}\}/)
+  assert.match(ciWorkflow, /DOCKERHUB_TOKEN: \$\{\{ secrets\.DOCKERHUB_TOKEN \}\}/)
+  assert.match(ciWorkflow, /docker login docker\.io --username "\$DOCKERHUB_USERNAME" --password-stdin/)
+  assert.doesNotMatch(ciWorkflow, /TESTCONTAINERS_RYUK_DISABLED|ryuk.*disabled/i)
 })
