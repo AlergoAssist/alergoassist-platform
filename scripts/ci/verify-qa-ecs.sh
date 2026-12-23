@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cluster=alergoassist-qa
+cluster="${QA_CLUSTER_NAME:?QA_CLUSTER_NAME is required}"
+[[ "$cluster" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
 declare -A images=()
 for pair in "$@"; do
   service="${pair%%=*}"

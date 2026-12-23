@@ -1,0 +1,91 @@
+variable "environment" {
+  type = string
+}
+
+variable "authorized_account_id" {
+  type = string
+}
+
+variable "deployment" {
+  description = "Common QA/PROD deployment contract. Runtime-specific implementation remains in the existing environment module."
+  type = object({
+    az_ids          = optional(list(string), ["use1-az1", "use1-az2"])
+    request_peering = optional(bool, false)
+    route_peering   = optional(bool, false)
+    bastion_ip      = optional(string)
+    ad = optional(object({
+      hostname         = string
+      ip               = string
+      base_dn          = string
+      user_search_base = optional(string, "")
+    }))
+    databases                     = optional(bool, false)
+    database_isolation            = optional(string)
+    database_class                = optional(string, "db.t4g.micro")
+    database_multi_az             = optional(bool, false)
+    database_allocated_storage    = optional(number, 20)
+    database_backup_retention     = optional(number, 14)
+    runtime                       = optional(string, "none")
+    appointment_enabled           = optional(bool, false)
+    consultation_enabled          = optional(bool, false)
+    consultation_envoy_image      = optional(string, "envoyproxy/envoy:v1.31.0")
+    consultation_grpc_server_name = optional(string, "consultation")
+    start_fargate                 = optional(bool, false)
+    start_ec2                     = optional(bool, false)
+    qa_mode                       = optional(string, "active")
+    fargate_scaling = optional(object({
+      min_capacity  = optional(number)
+      max_capacity  = optional(number)
+      cpu_target    = optional(number, 60)
+      memory_target = optional(number, 70)
+    }), {})
+    load_balancer = optional(object({
+      certificate_arn = optional(string)
+      tls_server_name = optional(string)
+      qa_pages = optional(object({
+        discovery_certificate_arns = map(string)
+        use_alb_discovery          = optional(bool, false)
+        enable_execute_api         = optional(bool, false)
+      }))
+    }))
+    http_api = optional(object({
+      throttling_rate_limit  = optional(number, 25)
+      throttling_burst_limit = optional(number, 50)
+      nlb_tls_server_names   = optional(map(string), {})
+    }))
+    custom_domain = optional(object({
+      domain_name        = string
+      certificate_arn    = string
+      truststore_uri     = string
+      truststore_version = string
+    }))
+    cors_allowed_origins        = optional(list(string), [])
+    prepare_http_api_endpoint   = optional(bool, false)
+    private_endpoints           = optional(bool, false)
+    nat_gateway                 = optional(bool, false)
+    flow_log_role_arn           = optional(string)
+    log_kms_key_arn             = optional(string)
+    secret_kms_key_arn          = optional(string)
+    dns_suffix                  = optional(string)
+    patient_identity_private_ca = optional(bool, false)
+    private_nlb_discovery       = optional(bool, false)
+    private_nlb_state           = optional(string, "attached")
+    endpoint_az_count           = optional(number, 1)
+    images = optional(map(object({
+      repository = string
+      digest     = string
+    })), {})
+    execution_role_arns         = optional(map(string), {})
+    allow_shared_execution_role = optional(bool, false)
+    ec2 = optional(object({
+      ami_id        = string
+      instance_type = optional(string, "t3.medium")
+      min_size      = optional(number, 1)
+      desired_size  = optional(number, 1)
+      max_size      = optional(number, 1)
+      task_cpu      = optional(map(number), {})
+      task_memory   = optional(map(number), {})
+    }))
+  })
+  default = {}
+}

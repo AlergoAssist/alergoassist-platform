@@ -1,0 +1,10 @@
+{
+  "name": "@alergoassist/consultation-service",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "mvn -B -ntp -f ../../pom.xml -pl services/consultation-service -am -DskipTests -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z package",
+    "test": "mvn -B -ntp -f ../../pom.xml -pl services/consultation-service -am test",
+    "verify": "mvn -B -ntp -f ../../pom.xml -pl services/consultation-service -am clean verify -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z"
+  }
+}

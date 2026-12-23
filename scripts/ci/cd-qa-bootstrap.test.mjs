@@ -49,9 +49,9 @@ test('prepare treats deployable=false as a hard skip and never coalesces it to t
 test('baseline recovery is explicit, read-only against ECS/ECR, and cannot deploy a component', () => {
   assert.match(workflow, /options: \[none, baseline, both, identity, patient, appointment, consultation\]/)
   assert.match(workflow, /inputs\.service == 'baseline'/)
-  assert.match(workflow, /aws ecs describe-services --cluster alergoassist-qa --services "\$\{active_services\[@\]\}"/)
+  assert.match(workflow, /aws ecs describe-services --cluster "\$QA_CLUSTER_NAME" --services "\$\{active_services\[@\]\}"/)
   assert.match(workflow, /mapfile -t active_services/)
-  assert.match(workflow, /aws ecr describe-images --registry-id 763348635102/)
+  assert.match(workflow, /aws ecr describe-images --registry-id "\$SHARED_AWS_ACCOUNT_ID"/)
   assert.match(workflow, /echo "source_sha=\$source_sha" >> "\$GITHUB_OUTPUT"/)
   assert.match(workflow, /--arg ref "\$BASELINE_SOURCE_SHA" --arg environment qa-application-release/)
   assert.match(workflow, /frontend:false/)
@@ -114,18 +114,18 @@ test('baseline seed isolates AWS accounts and validates job outputs', () => {
   const seedJob = workflow.match(/seed-baseline:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
 
   assert.match(qaJob, /environment: qa-aws/)
-  assert.match(qaJob, /allowed-account-ids: 533267218013/)
+  assert.match(qaJob, /allowed-account-ids: \$\{\{ vars\.QA_AWS_ACCOUNT_ID \}\}/)
   assert.match(qaJob, /aws ecs wait services-stable/)
-  assert.match(qaJob, /aws ecs list-tasks --cluster alergoassist-qa --service-name "\$service"/)
-  assert.match(qaJob, /aws ecs describe-tasks --cluster alergoassist-qa --tasks/)
+  assert.match(qaJob, /aws ecs list-tasks --cluster "\$QA_CLUSTER_NAME" --service-name "\$service"/)
+  assert.match(qaJob, /aws ecs describe-tasks --cluster "\$QA_CLUSTER_NAME" --tasks/)
   assert.match(qaJob, /\.imageDigest == \$digest/)
   assert.match(qaJob, /echo "images=\$images" >> "\$GITHUB_OUTPUT"/)
-  assert.doesNotMatch(qaJob, /SHARED_AWS_/)
+  assert.match(qaJob, /SHARED_AWS_ACCOUNT_ID/)
   assert.match(sharedJob, /environment: qa-shared/)
-  assert.match(sharedJob, /allowed-account-ids: 763348635102/)
+  assert.match(sharedJob, /allowed-account-ids: \$\{\{ vars\.SHARED_AWS_ACCOUNT_ID \}\}/)
   assert.match(sharedJob, /needs: seed-baseline-qa/)
   assert.match(sharedJob, /echo "source_sha=\$source_sha" >> "\$GITHUB_OUTPUT"/)
-  assert.doesNotMatch(sharedJob, /QA_AWS_/)
+  assert.match(sharedJob, /SHARED_AWS_ACCOUNT_ID/)
   assert.match(seedJob, /needs: \[seed-baseline-qa, seed-baseline-shared\]/)
   assert.match(seedJob, /needs\.seed-baseline-qa\.result == 'success'/)
   assert.match(seedJob, /needs\.seed-baseline-shared\.result == 'success'/)
@@ -232,7 +232,7 @@ test('record-release requires every selected deployment path and preserves pendi
 
 test('infrastructure-only changes run Terraform without publishing ECR or Pages', () => {
   assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' &&\s+needs\.publish-ecr\.result == 'success'/)
-  assert.match(workflow, /needs\.prepare\.outputs\.backend_services == '\[\]' && needs\.prepare\.outputs\.terraform_services != '\[\]' &&/)
+  assert.match(workflow, /needs\.prepare\.outputs\.backend_services == '\[\]' &&\s+needs\.prepare\.outputs\.terraform_services != '\[\]' &&/)
   assert.match(workflow, /needs\.prepare\.outputs\.infrastructure == 'true'/)
   const canRunTerraform = ({ backend, infrastructure, compose, terraform }) =>
     (backend || infrastructure) &&
@@ -272,8 +272,21 @@ test('infrastructure-only preflight preserves the complete baseline image map wi
   assert.match(workflow, /needs\.prepare\.outputs\.terraform_services != '\[\]'/)
 })
 
+test('application deployment is owned by CD and is blocked while QA is inactive', () => {
+  assert.match(workflow, /qa-mode-gate:/)
+  assert.match(workflow, /\/alergoassist\/qa\/runtime\/qa_mode/)
+  assert.match(workflow, /deploy-qa-ecs:/)
+  assert.match(workflow, /ecs-task-definition-input\.mjs/)
+  assert.match(workflow, /aws ecs register-task-definition/)
+  assert.match(workflow, /aws ecs update-service/)
+  assert.match(workflow, /qa-release-freshness\.mjs -- aws ecs update-service/)
+  assert.match(workflow, /previous_definitions/)
+  assert.match(workflow, /terraform-preflight-and-deploy\.result == 'skipped'/)
+  assert.match(workflow, /Application and infrastructure changes must be released separately/)
+})
+
 test('prepare does not require qa-aws secrets when release automation is disabled', () => {
-  const prepare = workflow.match(/\n  prepare:\r?\n([\s\S]*?)\r?\n  publish-ecr:/)?.[1] ?? ''
+  const prepare = workflow.match(/\n  prepare:\r?\n([\s\S]*?)\r?\n  qa-mode-gate:/)?.[1] ?? ''
   assert.doesNotMatch(prepare, /secrets\.QA_DEPLOYMENT_JSON/)
   assert.doesNotMatch(prepare, /environment: qa-aws/)
   assert.match(prepare, /QA_RELEASE_ENABLED: \$\{\{ vars\.QA_RELEASE_ENABLED \}\}/)

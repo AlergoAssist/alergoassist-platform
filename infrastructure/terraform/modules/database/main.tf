@@ -46,6 +46,24 @@ variable "multi_az" {
   type = bool
 }
 
+variable "allocated_storage" {
+  type = number
+
+  validation {
+    condition     = var.allocated_storage >= 20 && floor(var.allocated_storage) == var.allocated_storage
+    error_message = "allocated_storage must be a whole number of at least 20 GiB."
+  }
+}
+
+variable "backup_retention_period" {
+  type = number
+
+  validation {
+    condition     = var.backup_retention_period >= 0 && var.backup_retention_period <= 35 && floor(var.backup_retention_period) == var.backup_retention_period
+    error_message = "backup_retention_period must be a whole number between 0 and 35 days."
+  }
+}
+
 variable "log_kms_key_arn" {
   type     = string
   nullable = true
@@ -94,6 +112,7 @@ resource "aws_security_group" "db" {
   name        = "${var.name}-db-${each.key}"
   description = "Private PostgreSQL for ${each.key}"
   vpc_id      = var.vpc_id
+  egress      = []
 }
 
 resource "aws_vpc_security_group_ingress_rule" "from_app" {
@@ -145,7 +164,7 @@ resource "aws_db_instance" "postgres" {
   engine_lifecycle_support              = "open-source-rds-extended-support-disabled"
   instance_class                        = var.instance_class
   multi_az                              = var.multi_az
-  allocated_storage                     = 20
+  allocated_storage                     = var.allocated_storage
   storage_type                          = "gp3"
   storage_encrypted                     = true
   username                              = "alergo_admin"
@@ -155,7 +174,7 @@ resource "aws_db_instance" "postgres" {
   vpc_security_group_ids                = [aws_security_group.db[each.key].id]
   publicly_accessible                   = false
   auto_minor_version_upgrade            = true
-  backup_retention_period               = 14
+  backup_retention_period               = var.backup_retention_period
   enabled_cloudwatch_logs_exports       = local.log_types
   database_insights_mode                = "standard"
   performance_insights_enabled          = true
@@ -190,4 +209,15 @@ output "admin_secrets" {
 
 output "instance_ids" {
   value = { for instance, db in aws_db_instance.postgres : instance => db.identifier }
+}
+
+output "logical_database_contract" {
+  description = "Non-secret logical database and role contract. Creation and grants require an approved private PostgreSQL bootstrap operator."
+  value = {
+    for service, instance in local.placement : service => {
+      instance = instance
+      database = "${service}_db"
+      role     = "${service}_app"
+    }
+  }
 }

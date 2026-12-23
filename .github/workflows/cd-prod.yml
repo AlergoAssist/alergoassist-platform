@@ -1,20 +1,120 @@
-name: CD PROD (disabled)
+name: Promote QA images to PROD (disabled)
 
 on:
   workflow_dispatch:
     inputs:
       enabled:
-        description: Production deployment is intentionally disabled pending owner authorization
+        description: Production promotion remains disabled until owner authorization
         type: boolean
         required: true
         default: false
+      qa_release_id:
+        description: Successful qa-application-release deployment ID to promote
+        type: string
+        required: true
 
 permissions:
+  actions: read
   contents: read
+  deployments: read
+
+env:
+  AWS_REGION: us-east-1
+  SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+  PROD_AWS_ACCOUNT_ID: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+
+concurrency:
+  group: alergoassist-prod-promotion
+  cancel-in-progress: false
 
 jobs:
-  disabled:
-    if: inputs.enabled == true && vars.PROD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+  promote:
+    if: >-
+      inputs.enabled == true && vars.PROD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
+      vars.PROD_PROMOTION_APPROVER != '' && github.actor == vars.PROD_PROMOTION_APPROVER
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod-approval
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
     steps:
-      - run: echo 'Production deployment requires an approved qa-to-main pull request and separate owner authorization.' && exit 1
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read and validate the successful QA release marker
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_RELEASE_ID: ${{ inputs.qa_release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$QA_RELEASE_ID" =~ ^[0-9]+$ ]]
+          deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$QA_RELEASE_ID")"
+          [[ "$(jq -r '.environment' <<< "$deployment")" == qa-application-release ]]
+          source_sha="$(jq -r '.sha' <<< "$deployment")"
+          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$QA_RELEASE_ID/statuses?per_page=1" --jq '.[0].state // empty')"
+          [[ "$status" == success ]]
+          payload="$(jq -c '.payload' <<< "$deployment")"
+          jq -e '.images | type == "object" and length > 0 and all(.[]; (.repository | test("^alergoassist/[a-z0-9-]+-service$")) and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$payload" >/dev/null
+          jq -e '.services | type == "array" and length > 0 and all(.[]; . == "identity" or . == "patient" or . == "appointment")' <<< "$payload" >/dev/null
+          echo "images=$(jq -c '.images' <<< "$payload")" >> "$GITHUB_OUTPUT"
+          echo "services=$(jq -c '.services' <<< "$payload")" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+      - name: Copy exact image manifests from Shared ECR
+        env:
+          IMAGES: ${{ steps.release.outputs.images }}
+          SERVICES: ${{ steps.release.outputs.services }}
+        run: |
+          set -euo pipefail
+          test -n "$SHARED_AWS_ACCOUNT_ID" && test -n "$PROD_AWS_ACCOUNT_ID"
+          work="$RUNNER_TEMP/prod-promotion"
+          mkdir -m 700 -p "$work"
+          echo "$work" > "$RUNNER_TEMP/prod-promotion-path"
+          while IFS= read -r service; do
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$IMAGES")"
+            aws ecr batch-get-image --registry-id "$SHARED_AWS_ACCOUNT_ID" --repository-name "$repository" \
+              --image-ids imageDigest="$digest" --query 'images[0].imageManifest' --output text > "$work/$service.manifest.json"
+            jq -e 'type == "object" and (.schemaVersion == 2 or .mediaType != null)' "$work/$service.manifest.json" >/dev/null
+          done < <(jq -r '.[]' <<< "$SERVICES")
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Register exact manifests in PROD ECR and verify digests
+        env:
+          IMAGES: ${{ steps.release.outputs.images }}
+          SERVICES: ${{ steps.release.outputs.services }}
+        run: |
+          set -euo pipefail
+          work="$(tr -d '\r\n' < "$RUNNER_TEMP/prod-promotion-path")"
+          while IFS= read -r service; do
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$IMAGES")"
+            mutability="$(aws ecr describe-repositories --registry-id "$PROD_AWS_ACCOUNT_ID" --repository-names "$repository" --query 'repositories[0].imageTagMutability' --output text)"
+            test "$mutability" = IMMUTABLE
+            existing="$(aws ecr describe-images --registry-id "$PROD_AWS_ACCOUNT_ID" --repository-name "$repository" --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+            if [[ "$existing" != None && -n "$existing" ]]; then
+              test "$existing" = "$digest"
+              continue
+            fi
+            aws ecr put-image --registry-id "$PROD_AWS_ACCOUNT_ID" --repository-name "$repository" \
+              --image-tag "$GITHUB_SHA" --image-manifest "file://$work/$service.manifest.json" >/dev/null
+            copied="$(aws ecr describe-images --registry-id "$PROD_AWS_ACCOUNT_ID" --repository-name "$repository" \
+              --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+            test "$copied" = "$digest"
+          done < <(jq -r '.[]' <<< "$SERVICES")

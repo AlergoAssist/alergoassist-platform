@@ -26,11 +26,30 @@ locals {
     local.consultation_enabled ? ["consultation"] : [],
   ))
   active_runtime = local.settings.runtime != "none"
+  runtime_active = local.settings.runtime == "fargate" ? local.settings.start_fargate && (var.name != "qa" || local.settings.qa_mode == "active") : local.settings.runtime == "ec2" ? local.settings.start_ec2 && (var.name != "qa" || local.settings.qa_mode == "active") : false
   fargate        = local.settings.runtime == "fargate"
   ec2            = local.settings.runtime == "ec2"
+  nat_active     = var.name == "qa" && local.ec2 && local.runtime_active && local.settings.nat_gateway
   endpoints      = local.active_runtime && local.settings.private_endpoints
   isolation      = coalesce(local.settings.database_isolation, var.name == "prod" ? "physical" : "logical")
   namespace      = local.active_runtime ? "${var.name}.${coalesce(local.settings.dns_suffix, "invalid")}" : null
+
+  vpc_id                 = module.network.vpc_id
+  app_route_table_id     = module.network.app_route_table_id
+  data_route_table_id    = module.network.data_route_table_id
+  app_security_group_ids = module.security.app_security_group_ids
+  app_subnets = {
+    for key, id in module.network.app_subnet_ids : key => {
+      id         = id
+      cidr_block = module.network.app_subnet_cidrs[key]
+    }
+  }
+  data_subnets = {
+    for key, id in module.network.data_subnet_ids : key => {
+      id         = id
+      cidr_block = module.network.data_subnet_cidrs[key]
+    }
+  }
 
   subnets = {
     for index, az in local.settings.az_ids : tostring(index) => {
@@ -61,12 +80,34 @@ locals {
 resource "terraform_data" "guardrails" {
   lifecycle {
     precondition {
-      condition     = length(local.settings.az_ids) == 2 && length(distinct(local.settings.az_ids)) == 2 && alltrue([for az in local.settings.az_ids : can(regex("^use1-az[0-9]+$", az))])
-      error_message = "Choose two distinct us-east-1 Availability Zone IDs."
+      condition     = length(local.settings.az_ids) >= 2 && length(local.settings.az_ids) <= 3 && length(distinct(local.settings.az_ids)) == length(local.settings.az_ids) && (var.name == "prod" || length(local.settings.az_ids) == 2) && alltrue([for az in local.settings.az_ids : can(regex("^use1-az[0-9]+$", az))])
+      error_message = "Choose two AZs for QA or two/three distinct us-east-1 AZs for PROD."
+    }
+    precondition {
+      condition     = contains(["active", "inactive"], local.settings.qa_mode) && (var.name == "qa" || local.settings.qa_mode == "active")
+      error_message = "qa_mode must be active or inactive for QA, and active for PROD."
     }
     precondition {
       condition     = contains(["none", "fargate", "ec2"], local.settings.runtime) && contains(["physical", "logical"], local.isolation)
       error_message = "Select a supported runtime and database isolation mode."
+    }
+    precondition {
+      condition     = var.name != "qa" || local.isolation == "logical"
+      error_message = "QA uses one shared physical RDS instance with logical database and role isolation."
+    }
+    precondition {
+      condition     = var.name != "qa" || !local.settings.database_multi_az
+      error_message = "QA RDS is Single-AZ in this phase; enable Multi-AZ only for the approved PROD profile."
+    }
+    precondition {
+      condition = (
+        local.settings.database_allocated_storage >= 20 &&
+        floor(local.settings.database_allocated_storage) == local.settings.database_allocated_storage &&
+        local.settings.database_backup_retention >= 0 &&
+        local.settings.database_backup_retention <= 35 &&
+        floor(local.settings.database_backup_retention) == local.settings.database_backup_retention
+      )
+      error_message = "Database storage must be a whole number of at least 20 GiB and backup retention must be 0..35 whole days."
     }
     precondition {
       condition     = (!local.settings.route_peering || local.settings.request_peering) && (local.settings.ad == null || local.settings.route_peering) && (local.settings.bastion_ip == null || local.settings.route_peering)
@@ -82,12 +123,16 @@ resource "terraform_data" "guardrails" {
     precondition {
       condition = contains([1, 2], local.settings.endpoint_az_count) && (
         !local.settings.private_endpoints || local.active_runtime
-      ) && (!local.settings.start_fargate || (local.fargate && local.endpoints))
+      ) && (!local.runtime_active || local.ec2 || (local.fargate && local.endpoints))
       error_message = "Select one or two endpoint AZs. Private endpoints require a runtime and starting Fargate requires its endpoints."
     }
     precondition {
-      condition     = !local.settings.start_fargate || var.name != "prod" || local.settings.endpoint_az_count == 2
+      condition     = !local.runtime_active || local.ec2 || var.name != "prod" || local.settings.endpoint_az_count == 2
       error_message = "Active PROD Fargate requires workloads and AWS interface endpoints in both Availability Zones."
+    }
+    precondition {
+      condition     = !local.ec2 || !local.runtime_active || local.settings.private_endpoints || local.nat_active
+      error_message = "Active ECS on EC2 requires private AWS endpoints or the explicit QA NAT profile."
     }
     precondition {
       condition = !local.settings.database_multi_az || (
@@ -219,112 +264,95 @@ resource "terraform_data" "guardrails" {
       error_message = "Detach or remove the NLB only at zero capacity in the legacy profile or after selecting ALB discovery in QA Pages."
     }
     precondition {
-      condition = local.fargate ? (
+      condition = (local.fargate || local.ec2) ? (
         toset(keys(local.settings.execution_role_arns)) == local.services &&
         alltrue([for arn in values(local.settings.execution_role_arns) :
           can(regex("^arn:aws:iam::${var.account_id}:role/[A-Za-z0-9_+=,.@/-]+$", arn))
         ])
       ) : length(local.settings.execution_role_arns) == 0
-      error_message = "Fargate requires a pre-existing, same-account execution role ARN for each service."
+      error_message = "Fargate and EC2 require a pre-existing, same-account execution role ARN for each service."
     }
     precondition {
       condition = (!local.settings.allow_shared_execution_role || (var.name == "qa" && local.fargate)) && (
-        !local.fargate || length(distinct(values(local.settings.execution_role_arns))) == length(local.services) || local.settings.allow_shared_execution_role
+        (!local.fargate && !local.ec2) || length(distinct(values(local.settings.execution_role_arns))) == length(local.services) || local.settings.allow_shared_execution_role
       )
       error_message = "Use separate execution roles for each enabled service. A shared execution role can only be explicitly accepted for QA Fargate."
     }
     precondition {
       condition = local.ec2 ? try(
         can(regex("^ami-[a-f0-9]{17}$", local.settings.ec2.ami_id)) &&
-        toset(keys(local.settings.ec2.instance_profiles)) == local.services &&
-        length(distinct(values(local.settings.ec2.instance_profiles))) == length(local.services), false
+        local.settings.ec2.min_size >= 0 &&
+        local.settings.ec2.desired_size >= local.settings.ec2.min_size &&
+        local.settings.ec2.max_size >= local.settings.ec2.desired_size &&
+        local.settings.ec2.desired_size <= 10 &&
+        alltrue([for cpu in values(local.settings.ec2.task_cpu) : cpu > 0 && floor(cpu) == cpu]) &&
+        alltrue([for memory in values(local.settings.ec2.task_memory) : memory > 0 && floor(memory) == memory]), false
       ) : local.settings.ec2 == null
-      error_message = "EC2 requires an approved x86-64 AMI and distinct existing instance profiles for every enabled service."
+      error_message = "EC2 requires an approved x86-64 ECS AMI and coherent non-negative ASG capacity and task resource values."
     }
   }
 }
 
-resource "aws_vpc" "this" {
-  cidr_block           = var.cidr
-  enable_dns_support   = true
-  enable_dns_hostnames = true
-  tags                 = { Name = local.name }
+module "network" {
+  source = "../network"
+
+  name              = local.name
+  account_id        = var.account_id
+  cidr              = var.cidr
+  az_ids            = local.settings.az_ids
+  request_peering   = local.settings.request_peering
+  route_peering     = local.settings.route_peering
+  bastion_ip        = local.settings.bastion_ip
+  ad                = local.settings.ad
+  shared_account_id = local.shared_account
+  shared_vpc_id     = local.shared_vpc
+  shared_cidr       = local.shared_cidr
+  nat_enabled       = local.nat_active
 
   depends_on = [terraform_data.guardrails]
 }
 
-resource "aws_subnet" "app" {
-  for_each                = local.subnets
-  vpc_id                  = aws_vpc.this.id
-  availability_zone_id    = each.value.az
-  cidr_block              = each.value.app
-  map_public_ip_on_launch = false
-  tags                    = { Name = "${local.name}-app-${each.key}" }
+module "security" {
+  source = "../security"
+
+  name            = local.name
+  vpc_id          = module.network.vpc_id
+  vpc_cidr        = var.cidr
+  services        = local.services
+  ports           = local.ports
+  bastion_ip      = local.settings.bastion_ip
+  ad              = local.settings.ad
+  internet_egress = local.nat_active
+
+  depends_on = [terraform_data.guardrails, module.network]
 }
 
-resource "aws_subnet" "data" {
-  for_each                = local.subnets
-  vpc_id                  = aws_vpc.this.id
-  availability_zone_id    = each.value.az
-  cidr_block              = each.value.data
-  map_public_ip_on_launch = false
-  tags                    = { Name = "${local.name}-data-${each.key}" }
-}
+module "app_cluster" {
+  source = "../app-cluster"
 
-resource "aws_route_table" "app" {
-  vpc_id = aws_vpc.this.id
-  tags   = { Name = "${local.name}-app" }
-}
+  name                     = local.name
+  environment_name         = var.name
+  region                   = local.region
+  enabled                  = local.ec2
+  active                   = local.runtime_active
+  vpc_id                   = local.vpc_id
+  subnet_ids               = [for subnet in local.app_subnets : subnet.id]
+  security_group_ids       = local.app_security_group_ids
+  task_execution_role_arns = local.settings.execution_role_arns
+  workloads                = local.workloads
+  target_group_arns        = module.load_balancer.target_group_arns
+  discovery_service_arns   = local.cloud_map ? { for service, discovery in aws_service_discovery_service.app : service => discovery.arn } : {}
+  ami_id                   = try(local.settings.ec2.ami_id, null)
+  instance_type            = try(local.settings.ec2.instance_type, "t3.medium")
+  min_size                 = try(local.settings.ec2.min_size, 1)
+  desired_size             = try(local.settings.ec2.desired_size, 1)
+  max_size                 = try(local.settings.ec2.max_size, 1)
+  task_cpu                 = try(local.settings.ec2.task_cpu, {})
+  task_memory              = try(local.settings.ec2.task_memory, {})
+  task_count               = local.scaling_min
+  log_group_arns           = { for service, group in aws_cloudwatch_log_group.app : service => group.arn }
+  secret_arns              = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
+  ecr_repository_arns      = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.shared_account}:repository/${image.repository}"]
 
-resource "aws_route_table" "data" {
-  vpc_id = aws_vpc.this.id
-  tags   = { Name = "${local.name}-data" }
-}
-
-resource "aws_route_table_association" "app" {
-  for_each       = aws_subnet.app
-  subnet_id      = each.value.id
-  route_table_id = aws_route_table.app.id
-}
-
-resource "aws_route_table_association" "data" {
-  for_each       = aws_subnet.data
-  subnet_id      = each.value.id
-  route_table_id = aws_route_table.data.id
-}
-
-resource "aws_default_security_group" "closed" {
-  vpc_id = aws_vpc.this.id
-}
-
-resource "aws_vpc_peering_connection" "shared" {
-  count         = local.settings.request_peering ? 1 : 0
-  vpc_id        = aws_vpc.this.id
-  peer_vpc_id   = local.shared_vpc
-  peer_owner_id = local.shared_account
-  auto_accept   = false
-  tags          = { Name = "${local.name}-shared" }
-}
-
-data "aws_vpc_peering_connection" "active" {
-  count         = local.settings.route_peering ? 1 : 0
-  id            = aws_vpc_peering_connection.shared[0].id
-  owner_id      = var.account_id
-  peer_owner_id = local.shared_account
-  peer_vpc_id   = local.shared_vpc
-  status        = "active"
-}
-
-resource "aws_route" "ad" {
-  count                     = local.settings.route_peering && local.settings.ad != null ? 1 : 0
-  route_table_id            = aws_route_table.app.id
-  destination_cidr_block    = "${local.settings.ad.ip}/32"
-  vpc_peering_connection_id = data.aws_vpc_peering_connection.active[0].id
-}
-
-resource "aws_route" "bastion" {
-  count                     = local.settings.route_peering && local.settings.bastion_ip != null ? 1 : 0
-  route_table_id            = aws_route_table.data.id
-  destination_cidr_block    = "${local.settings.bastion_ip}/32"
-  vpc_peering_connection_id = data.aws_vpc_peering_connection.active[0].id
+  depends_on = [terraform_data.guardrails, module.network, module.security]
 }

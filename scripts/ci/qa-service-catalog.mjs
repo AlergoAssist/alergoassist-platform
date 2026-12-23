@@ -18,6 +18,7 @@ export function validateCatalog(catalog) {
 
   if (!isSafeRepositoryPath(catalog.catalogPath)
     || !Array.isArray(catalog.sharedBackendPaths)
+    || !Array.isArray(catalog.sharedWorkspacePaths)
     || !Array.isArray(catalog.frontendPaths)
     || !Array.isArray(catalog.infrastructurePaths)) {
     throw new Error('QA service catalog contains invalid path metadata.')
@@ -105,6 +106,9 @@ export function detectComponents(changedPaths, catalog) {
     if (catalog.sharedBackendPaths.some((root) => matches(path, root))) {
       for (const service of catalog.services) services.add(service.key)
     }
+    if (catalog.sharedWorkspacePaths.some((root) => matches(path, root))) {
+      for (const service of catalog.services) services.add(service.key)
+    }
     for (const service of catalog.services) {
       if (service.sourcePaths.some((root) => matches(path, root))) services.add(service.key)
     }
@@ -112,7 +116,8 @@ export function detectComponents(changedPaths, catalog) {
 
   return {
     services: [...services].sort(),
-    frontend: changedPaths.some((path) => catalog.frontendPaths.some((root) => matches(path, root))),
+    frontend: changedPaths.some((path) => catalog.frontendPaths.some((root) => matches(path, root))
+      || catalog.sharedWorkspacePaths.some((root) => matches(path, root))),
     infrastructure: changedPaths.some((path) => catalog.infrastructurePaths.some((root) => matches(path, root))),
   }
 }

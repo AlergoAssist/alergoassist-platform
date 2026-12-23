@@ -130,6 +130,7 @@ test('passes every replica ARN as a separate argument for all supported services
     '    *) return 23 ;;',
     '  esac',
     '}',
+    'QA_CLUSTER_NAME=qa-test-cluster',
     'source scripts/ci/verify-qa-ecs.sh "$@"',
   ].join('\n')
 

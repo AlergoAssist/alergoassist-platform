@@ -214,7 +214,7 @@ resource "aws_cloudwatch_log_group" "app" {
 resource "aws_service_discovery_private_dns_namespace" "app" {
   count = local.cloud_map ? 1 : 0
   name  = local.namespace
-  vpc   = aws_vpc.this.id
+  vpc   = local.vpc_id
 }
 
 resource "aws_service_discovery_service" "app" {
@@ -375,7 +375,7 @@ resource "aws_ecs_service" "app" {
   task_definition                    = aws_ecs_task_definition.app[each.key].arn
   launch_type                        = "FARGATE"
   platform_version                   = "LATEST"
-  desired_count                      = local.settings.start_fargate ? local.scaling_min : 0
+  desired_count                      = local.runtime_active ? local.scaling_min : 0
   enable_execute_command             = false
   availability_zone_rebalancing      = "ENABLED"
   deployment_minimum_healthy_percent = 100
@@ -386,14 +386,14 @@ resource "aws_ecs_service" "app" {
 
   network_configuration {
     subnets          = local.fargate_subnet_ids
-    security_groups  = [aws_security_group.app[each.key].id]
+    security_groups  = [local.app_security_group_ids[each.key]]
     assign_public_ip = false
   }
 
   dynamic "load_balancer" {
     for_each = concat(
       local.load_balancer ? [{
-        arn            = aws_lb_target_group.app[each.key].arn
+        arn            = module.load_balancer.target_group_arns[each.key]
         container_name = each.value.edge_container_name
         container_port = each.value.edge_port
       }] : [],
@@ -424,18 +424,18 @@ resource "aws_ecs_service" "app" {
 
   lifecycle {
     # Application Auto Scaling owns desired capacity after service creation.
-    ignore_changes = [desired_count]
+    # CD administra las revisiones de aplicación después de crear la línea base.
+    ignore_changes = [task_definition, desired_count]
   }
 
   depends_on = [
-    aws_route_table_association.app,
+    module.network,
+    module.security,
     aws_vpc_endpoint.interface,
     aws_vpc_security_group_ingress_rule.endpoints_from_app,
     aws_vpc_security_group_egress_rule.app_to_endpoints,
     aws_vpc_security_group_egress_rule.app_to_s3,
-    aws_lb_listener_rule.api,
-    aws_vpc_security_group_ingress_rule.app_from_alb,
-    aws_vpc_security_group_egress_rule.alb_to_app,
+    module.load_balancer,
     aws_lb_listener.discovery,
     aws_vpc_security_group_ingress_rule.app_from_discovery,
     aws_vpc_security_group_egress_rule.discovery_to_app,
@@ -444,77 +444,33 @@ resource "aws_ecs_service" "app" {
   ]
 }
 
-resource "aws_instance" "app" {
-  for_each                    = local.ec2 ? local.workloads : {}
-  ami                         = try(local.settings.ec2.ami_id, null)
-  instance_type               = try(local.settings.ec2.instance_type, null)
-  iam_instance_profile        = try(local.settings.ec2.instance_profiles[each.key], null)
-  subnet_id                   = aws_subnet.app["0"].id
-  vpc_security_group_ids      = [aws_security_group.app[each.key].id]
-  associate_public_ip_address = false
-  ebs_optimized               = true
-
-  dynamic "credit_specification" {
-    for_each = startswith(try(local.settings.ec2.instance_type, ""), "t") ? [true] : []
-    content {
-      cpu_credits = "standard"
-    }
-  }
-
-  metadata_options {
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 1
-  }
-
-  root_block_device {
-    encrypted   = true
-    volume_type = "gp3"
-    volume_size = 20
-  }
-
-  tags = { Name = "${local.name}-${each.key}" }
-}
-
-resource "aws_route53_zone" "ec2" {
-  count = local.ec2 ? 1 : 0
-  name  = local.namespace
-
-  vpc {
-    vpc_id = aws_vpc.this.id
-  }
-}
-
-resource "aws_route53_record" "ec2" {
-  for_each = aws_instance.app
-  zone_id  = aws_route53_zone.ec2[0].zone_id
-  name     = "${each.key}.${local.namespace}"
-  type     = "A"
-  ttl      = 30
-  records  = [each.value.private_ip]
-}
-
 output "handoff" {
   value = {
-    vpc_id              = aws_vpc.this.id
-    peering_id          = try(aws_vpc_peering_connection.shared[0].id, null)
-    vpc_cidr            = var.cidr
-    application_subnets = [for subnet in aws_subnet.app : subnet.cidr_block]
-    application_sg_ids  = { for service, sg in aws_security_group.app : service => sg.id }
-    database_isolation  = local.isolation
-    databases           = try(module.database[0].services, {})
-    database_admin_arns = try(module.database[0].admin_secrets, {})
-    database_instances  = try(module.database[0].instance_ids, {})
-    runtime_secret_arns = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
-    private_dns         = local.active_runtime ? { for service in local.services : service => "${service}.${local.namespace}" } : {}
-    ec2_instance_ids    = { for service, instance in aws_instance.app : service => instance.id }
-    ec2_workloads       = local.ec2 ? local.workloads : {}
-    ecs_cluster         = try(aws_ecs_cluster.app[0].name, null)
-    ecs_services        = { for service, config in aws_ecs_service.app : service => config.name }
-    interface_endpoints = { for name, endpoint in aws_vpc_endpoint.interface : name => endpoint.id }
-    internal_alb_arn    = try(aws_lb.app[0].arn, null)
-    target_group_arns   = { for service, group in aws_lb_target_group.app : service => group.arn }
-    http_api_id         = try(aws_apigatewayv2_api.app[0].id, null)
-    vpc_link_id         = try(aws_apigatewayv2_vpc_link.app[0].id, null)
-    log_groups          = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
+    vpc_id                    = local.vpc_id
+    peering_id                = module.network.peering_id
+    nat_gateway_id            = module.network.nat_gateway_id
+    vpc_cidr                  = var.cidr
+    application_subnets       = values(module.network.app_subnet_cidrs)
+    application_sg_ids        = module.security.app_security_group_ids
+    database_isolation        = local.isolation
+    databases                 = try(module.database[0].services, {})
+    logical_database_contract = try(module.database[0].logical_database_contract, {})
+    database_admin_arns       = try(module.database[0].admin_secrets, {})
+    database_instances        = try(module.database[0].instance_ids, {})
+    runtime_secret_arns       = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
+    private_dns               = local.active_runtime ? { for service in local.services : service => "${service}.${local.namespace}" } : {}
+    ec2_instance_ids          = {}
+    ec2_workloads             = local.ec2 ? local.workloads : {}
+    ecs_cluster               = try(aws_ecs_cluster.app[0].name, module.app_cluster.cluster_name)
+    ecs_services              = merge({ for service, config in aws_ecs_service.app : service => config.name }, module.app_cluster.service_names)
+    ec2_capacity_provider     = module.app_cluster.capacity_provider_name
+    ec2_autoscaling_group     = module.app_cluster.autoscaling_group_name
+    interface_endpoints       = { for name, endpoint in aws_vpc_endpoint.interface : name => endpoint.id }
+    internal_alb_arn          = module.load_balancer.arn
+    target_group_arns         = module.load_balancer.target_group_arns
+    http_api_id               = module.api_gateway.api_id
+    vpc_link_id               = module.api_gateway.vpc_link_id
+    log_groups                = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
+    parameter_names           = module.parameters.parameter_names
   }
 }

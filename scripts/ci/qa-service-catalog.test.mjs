@@ -21,6 +21,12 @@ test('shared Maven configuration rebuilds every backend service', () => {
   assert.deepEqual(detectComponents(['backend/pom.xml'], catalog).services, ['appointment', 'consultation', 'identity', 'patient'])
 })
 
+test('shared workspace configuration rebuilds every service and frontend', () => {
+  assert.deepEqual(detectComponents(['package-lock.json'], catalog), {
+    services: ['appointment', 'consultation', 'identity', 'patient'], frontend: true, infrastructure: false,
+  })
+})
+
 test('Appointment is selected for CI and QA deployment', () => {
   assert.deepEqual(validationMatrix(catalog).find((service) => service.service === 'appointment'), {
     service: 'appointment', module: 'appointment-service',

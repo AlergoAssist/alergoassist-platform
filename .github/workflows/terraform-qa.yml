@@ -64,11 +64,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'alergoassist-qa-delivery' || format('qa-terraform-call-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'workflow_call' && format('qa-terraform-delegated-{0}', github.run_id) || 'alergoassist-qa-operations' }}
   cancel-in-progress: false
 
 env:
   AWS_REGION: us-east-1
+  QA_AWS_ACCOUNT_ID: ${{ vars.QA_AWS_ACCOUNT_ID }}
+  SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
   AWS_RETRY_MODE: standard
   AWS_MAX_ATTEMPTS: '3'
   AWS_PAGER: ''
@@ -145,7 +147,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: 533267218013
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
       - name: Plan, constrain and apply only changed ECS images
         env:
           GH_TOKEN: ${{ github.token }}
@@ -164,7 +166,9 @@ jobs:
             echo 'AWS Academy QA credentials are expired or invalid; renew the temporary credential trio in qa-aws.' >&2
             exit 1
           }
-          test "$account" = 533267218013
+          test -n "$QA_AWS_ACCOUNT_ID" && test "$account" = "$QA_AWS_ACCOUNT_ID"
+          QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$QA_CLUSTER_NAME" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
           jq -e 'type == "array" and all(.[]; . == "identity" or . == "patient" or . == "appointment" or . == "consultation") and (length == (unique | length))' <<< "$CHANGED_SERVICES" >/dev/null
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
@@ -228,12 +232,12 @@ jobs:
           fi
           node scripts/ci/qa-release-freshness.mjs -- terraform -chdir=infrastructure/terraform/environments/qa apply -input=false -no-color -auto-approve "$work/qa.tfplan"
           mapfile -t services < <(jq -r '.[]' <<< "$CHANGED_SERVICES")
-          aws ecs wait services-stable --cluster alergoassist-qa --services "${services[@]}"
+          aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${services[@]}"
           image_args=()
           while IFS= read -r service; do
             image_args+=("$service=$(jq -r --arg service "$service" '.[$service] | .repository + "@" + .digest' <<< "$IMAGE_MAP")")
           done < <(jq -r '.[]' <<< "$CHANGED_SERVICES")
-          bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
+          QA_CLUSTER_NAME="$QA_CLUSTER_NAME" bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
 
   plan:
     if: github.event_name == 'workflow_dispatch' && inputs.operation == 'plan' && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true'
@@ -257,7 +261,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: 533267218013
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
       - name: Generate a sanitized, guarded Terraform summary
         env:
           GH_TOKEN: ${{ github.token }}
@@ -275,7 +279,9 @@ jobs:
           mkdir -m 700 -p "$work"
           trap 'rm -rf "$work"' EXIT
           account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || { echo 'AWS Academy QA credentials are expired or invalid.' >&2; exit 1; }
-          test "$account" = 533267218013
+          test -n "$QA_AWS_ACCOUNT_ID" && test "$account" = "$QA_AWS_ACCOUNT_ID"
+          QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$QA_CLUSTER_NAME" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$IDENTITY_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$PATIENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$APPOINTMENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
           [[ "$ci_success" == true ]] || { echo 'The exact QA commit has no successful CI run.' >&2; exit 1; }
@@ -404,7 +410,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: 533267218013
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
       - name: Re-plan against the same state and apply only the matching safe summary
         env:
           GH_TOKEN: ${{ github.token }}
@@ -423,7 +429,9 @@ jobs:
           mkdir -m 700 -p "$work"
           trap 'rm -rf "$work"' EXIT
           account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || { echo 'AWS Academy QA credentials are expired or invalid.' >&2; exit 1; }
-          test "$account" = 533267218013
+          test -n "$QA_AWS_ACCOUNT_ID" && test "$account" = "$QA_AWS_ACCOUNT_ID"
+          QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$QA_CLUSTER_NAME" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
           jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
             echo 'QA_DEPLOYMENT_JSON must explicitly keep the QA API Gateway execute endpoint enabled.' >&2
@@ -471,10 +479,10 @@ jobs:
           test "$(sha256sum "$work/summary.json" | cut -d ' ' -f 1)" = "$PLAN_SUMMARY_SHA256"
           jq -e '.safe == true and .sensitive_changes == false' "$work/summary.json" >/dev/null
           node scripts/ci/qa-release-freshness.mjs -- terraform -chdir=infrastructure/terraform/environments/qa apply -input=false -no-color -auto-approve "$work/qa.tfplan"
-          aws ecs wait services-stable --cluster alergoassist-qa --services "${active_services[@]}"
-          registry='763348635102.dkr.ecr.us-east-1.amazonaws.com'
+          aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
+          registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com"
           image_args=()
           while IFS= read -r service; do
             image_args+=("$service=$(jq -r --arg service "$service" '.[$service] | .repository + "@" + .digest' <<< "$images_json")")
           done < <(jq -r '.[]' <<< "$active_keys")
-          bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
+          QA_CLUSTER_NAME="$QA_CLUSTER_NAME" bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
