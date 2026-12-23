@@ -36,7 +36,7 @@
 
 ## CI/CD boundary
 
-The intended delivery sequence remains separate and is not implemented in this phase: the catalog selects affected services, CI runs their tests and builds, a future release job publishes immutable ECR images, Terraform performs its approved preflight/apply lifecycle, and a release job records the service/image baseline. Turborepo coordinates workspace tasks only; it does not own Terraform state, AWS credentials or release promotion.
+The delivery sequence is separate: the catalog selects affected services, CI runs their tests and builds, QA CD publishes immutable ECR images and updates ECS directly, Terraform handles infrastructure-only changes, and a release job records the service/image baseline. Turborepo coordinates workspace tasks only; it does not own Terraform state, AWS credentials or release promotion.
 
 ## IAM boundary
 
@@ -52,4 +52,6 @@ The NAT profile uses one public NAT subnet, one Internet Gateway, one EIP, one N
 
 QA CD now consumes `QA_AWS_ACCOUNT_ID` and `SHARED_AWS_ACCOUNT_ID` from protected GitHub variables and fails closed when the caller identity does not match. The ECS cluster name is read from the non-sensitive SSM contract `/alergoassist/qa/ecs/cluster_name`; no former QA account or literal cluster name is part of the workflow contract.
 
-The current delivery path remains: selective catalog -> immutable ECR publication -> guarded Terraform QA preflight/apply -> ECS stability and image verification -> release marker. Terraform still owns ECS task definitions and services, so independent `aws ecs update-service` promotion is not introduced. PROD promotion of the same digest remains a future controlled workflow, not an implemented deployment.
+The current delivery path is selective catalog -> immutable ECR publication -> guarded ECS application deployment -> ECS/ALB health verification -> release marker. Terraform owns the baseline task definition, service wiring, cluster, capacity, network and security; CD owns subsequent task-definition revisions and `update-service`. Terraform ignores only `task_definition`; EC2 `desired_count` remains Terraform-managed so QA inactive can return to active capacity. Fargate retains its `desired_count` ignore because Application Auto Scaling owns that value. Combined application and infrastructure changes fail closed until separated.
+
+PROD promotion is prepared but disabled behind `PROD_DEPLOY_ENABLED`, `PROD_PROMOTION_APPROVER`, the `prod-approval` environment and `enabled=false`. It reads a successful QA deployment marker, copies exact ECR manifests from Shared to PROD with `batch-get-image`/`put-image`, requires immutable destination repositories, and verifies the resulting digest. It does not deploy PROD ECS services because PROD is not provisioned.

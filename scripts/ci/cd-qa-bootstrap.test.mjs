@@ -232,7 +232,7 @@ test('record-release requires every selected deployment path and preserves pendi
 
 test('infrastructure-only changes run Terraform without publishing ECR or Pages', () => {
   assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' &&\s+needs\.publish-ecr\.result == 'success'/)
-  assert.match(workflow, /needs\.prepare\.outputs\.backend_services == '\[\]' && needs\.prepare\.outputs\.terraform_services != '\[\]' &&/)
+  assert.match(workflow, /needs\.prepare\.outputs\.backend_services == '\[\]' &&\s+needs\.prepare\.outputs\.terraform_services != '\[\]' &&/)
   assert.match(workflow, /needs\.prepare\.outputs\.infrastructure == 'true'/)
   const canRunTerraform = ({ backend, infrastructure, compose, terraform }) =>
     (backend || infrastructure) &&
@@ -272,8 +272,21 @@ test('infrastructure-only preflight preserves the complete baseline image map wi
   assert.match(workflow, /needs\.prepare\.outputs\.terraform_services != '\[\]'/)
 })
 
+test('application deployment is owned by CD and is blocked while QA is inactive', () => {
+  assert.match(workflow, /qa-mode-gate:/)
+  assert.match(workflow, /\/alergoassist\/qa\/runtime\/qa_mode/)
+  assert.match(workflow, /deploy-qa-ecs:/)
+  assert.match(workflow, /ecs-task-definition-input\.mjs/)
+  assert.match(workflow, /aws ecs register-task-definition/)
+  assert.match(workflow, /aws ecs update-service/)
+  assert.match(workflow, /qa-release-freshness\.mjs -- aws ecs update-service/)
+  assert.match(workflow, /previous_definitions/)
+  assert.match(workflow, /terraform-preflight-and-deploy\.result == 'skipped'/)
+  assert.match(workflow, /Application and infrastructure changes must be released separately/)
+})
+
 test('prepare does not require qa-aws secrets when release automation is disabled', () => {
-  const prepare = workflow.match(/\n  prepare:\r?\n([\s\S]*?)\r?\n  publish-ecr:/)?.[1] ?? ''
+  const prepare = workflow.match(/\n  prepare:\r?\n([\s\S]*?)\r?\n  qa-mode-gate:/)?.[1] ?? ''
   assert.doesNotMatch(prepare, /secrets\.QA_DEPLOYMENT_JSON/)
   assert.doesNotMatch(prepare, /environment: qa-aws/)
   assert.match(prepare, /QA_RELEASE_ENABLED: \$\{\{ vars\.QA_RELEASE_ENABLED \}\}/)

@@ -413,6 +413,7 @@ resource "aws_ecs_service" "app" {
   }
 
   lifecycle {
-    ignore_changes = [desired_count]
+    # CD administra las revisiones de aplicación después de crear la línea base.
+    ignore_changes = [task_definition]
   }
 }

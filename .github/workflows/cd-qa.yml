@@ -30,7 +30,7 @@ env:
   SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'alergoassist-qa-delivery' || format('qa-delivery-call-{0}', github.run_id) }}
+  group: alergoassist-qa-deployment
   cancel-in-progress: false
 
 jobs:
@@ -217,6 +217,19 @@ jobs:
             if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$terraform_services")" == 0 ]]; then
               terraform_services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
             fi
+            if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$services")" != 0 ]]; then
+              echo 'Application and infrastructure changes must be released separately; refusing to update ECS without an infrastructure preflight.' >> "$GITHUB_STEP_SUMMARY"
+              emit eligible false
+              emit skip true
+              emit backend_services '[]'
+              emit terraform_services "$terraform_services"
+              emit frontend false
+              emit infrastructure true
+              emit baseline_sha "$baseline_sha"
+              emit baseline_images "$baseline_images"
+              emit baseline_recordable false
+              exit 0
+            fi
             if [[ "$baseline_valid" == false ]]; then
               if [[ "$(jq -r 'length' <<< "$services")" != 0 ]]; then
                 echo 'No valid QA release baseline exists; backend changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
@@ -334,9 +347,31 @@ jobs:
           emit baseline_images "$baseline_images"
           emit baseline_recordable "$baseline_valid"
 
-  publish-ecr:
+  qa-mode-gate:
     needs: prepare
     if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.backend_services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: qa-aws
+    permissions:
+      contents: read
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Require active QA before publishing or deploying
+        run: |
+          set -euo pipefail
+          mode="$(aws ssm get-parameter --name /alergoassist/qa/runtime/qa_mode --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$mode" == active ]] || { echo 'QA is inactive; application publication and deployment are blocked.' >&2; exit 1; }
+
+  publish-ecr:
+    needs: [prepare, qa-mode-gate]
+    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.backend_services != '[]' && needs.qa-mode-gate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: qa-shared
@@ -451,6 +486,8 @@ jobs:
         id: contract
         run: |
           set -euo pipefail
+          qa_mode="$(aws ssm get-parameter --name /alergoassist/qa/runtime/qa_mode --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$qa_mode" == active ]]
           cluster_name="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
           [[ "$cluster_name" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
           echo "cluster_name=$cluster_name" >> "$GITHUB_OUTPUT"
@@ -672,10 +709,10 @@ jobs:
     if: >-
       always() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
-      (((needs.prepare.outputs.backend_services != '[]') && needs.compose-images.result == 'success') ||
-       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.terraform_services != '[]' &&
-        needs.prepare.outputs.infrastructure == 'true' &&
-        needs.compose-images.result == 'skipped'))
+      needs.prepare.outputs.backend_services == '[]' &&
+      needs.prepare.outputs.terraform_services != '[]' &&
+      needs.prepare.outputs.infrastructure == 'true' &&
+      needs.compose-images.result == 'skipped'
     permissions:
       actions: read
       contents: read
@@ -687,13 +724,106 @@ jobs:
       images: ${{ needs.compose-images.outputs.images || needs.prepare.outputs.baseline_images }}
       services: ${{ needs.prepare.outputs.terraform_services }}
 
+  deploy-qa-ecs:
+    needs: [prepare, qa-mode-gate, compose-images]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
+      needs.prepare.outputs.backend_services != '[]' && needs.qa-mode-gate.result == 'success' && needs.compose-images.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: qa-aws
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Read the non-sensitive QA deployment contract
+        id: contract
+        run: |
+          set -euo pipefail
+          qa_mode="$(aws ssm get-parameter --name /alergoassist/qa/runtime/qa_mode --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$qa_mode" == active ]]
+          cluster_name="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$cluster_name" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
+          echo "cluster_name=$cluster_name" >> "$GITHUB_OUTPUT"
+      - name: Register and deploy immutable task-definition revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_CLUSTER_NAME: ${{ steps.contract.outputs.cluster_name }}
+          SERVICES: ${{ needs.prepare.outputs.backend_services }}
+          IMAGES: ${{ needs.compose-images.outputs.images }}
+        run: |
+          set -euo pipefail
+          test -n "$QA_AWS_ACCOUNT_ID" && test -n "$SHARED_AWS_ACCOUNT_ID"
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<< "$SERVICES" >/dev/null
+          jq -e 'type == "object"' <<< "$IMAGES" >/dev/null
+          work="$RUNNER_TEMP/qa-ecs-deploy"
+          mkdir -m 700 -p "$work"
+          trap 'rm -rf "$work"' EXIT
+          declare -A previous_definitions=()
+          updated_services=()
+          rollback() {
+            status=$?
+            for service in "${updated_services[@]}"; do
+              node scripts/ci/qa-release-freshness.mjs -- aws ecs update-service \
+                --cluster "$QA_CLUSTER_NAME" --service "$service" --task-definition "${previous_definitions[$service]}" \
+                --force-new-deployment >/dev/null || true
+            done
+            exit "$status"
+          }
+          trap rollback EXIT
+          while IFS= read -r service; do
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$IMAGES")"
+            [[ "$repository" =~ ^alergoassist/[a-z0-9-]+-service$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            task_definition="$(aws ecs describe-services --cluster "$QA_CLUSTER_NAME" --services "$service" --query 'services[0].taskDefinition' --output text)"
+            [[ "$task_definition" != None && -n "$task_definition" ]]
+            previous_definitions["$service"]="$task_definition"
+            source="$work/$service-source.json"
+            input="$work/$service-input.json"
+            aws ecs describe-task-definition --task-definition "$task_definition" --query 'taskDefinition' --output json > "$source"
+            node scripts/ci/ecs-task-definition-input.mjs "$source" "$input" "$service" "$repository" "$digest" "$SHARED_AWS_ACCOUNT_ID"
+            new_task_definition="$(node scripts/ci/qa-release-freshness.mjs --capture -- aws ecs register-task-definition --cli-input-json "file://$input" --query 'taskDefinition.taskDefinitionArn' --output text)"
+            [[ "$new_task_definition" =~ ^arn:aws:ecs:.*:task-definition/[^:]+:[0-9]+$ ]]
+            node scripts/ci/qa-release-freshness.mjs -- aws ecs update-service --cluster "$QA_CLUSTER_NAME" --service "$service" --task-definition "$new_task_definition" --force-new-deployment >/dev/null
+            updated_services+=("$service")
+            printf '%s: %s@%s\n' "$service" "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.[]' <<< "$SERVICES")
+          mapfile -t active_services < <(jq -r '.[]' <<< "$SERVICES")
+          node scripts/ci/qa-release-freshness.mjs -- aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
+          target_groups="$(aws ssm get-parameter --name /alergoassist/qa/alb/target_group_arns --query 'Parameter.Value' --output text 2>/dev/null || true)"
+          if [[ -n "$target_groups" && "$target_groups" != None ]]; then
+            jq -e 'type == "object" and all(.[]; type == "string" and startswith("arn:") )' <<< "$target_groups" >/dev/null
+            while IFS= read -r target_group; do
+              health="$(aws elbv2 describe-target-health --target-group-arn "$target_group" --query 'targetHealthDescriptions[].targetHealth.state' --output json)"
+              jq -e 'type == "array" and length > 0 and all(.[]; . == "healthy")' <<< "$health" >/dev/null
+            done < <(jq -r '.[]' <<< "$target_groups")
+          fi
+          image_args=()
+          while IFS= read -r service; do
+            image_args+=("$service=$(jq -r --arg service "$service" '.[$service] | .repository + "@" + .digest' <<< "$IMAGES")")
+          done < <(jq -r '.[]' <<< "$SERVICES")
+          bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
+          trap - EXIT
+
   publish-pages:
-    needs: [prepare, terraform-preflight-and-deploy]
+    needs: [prepare, deploy-qa-ecs, terraform-preflight-and-deploy]
     if: >-
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' &&
-      ((needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true') ||
-       needs.terraform-preflight-and-deploy.result == 'success')
+      ((needs.prepare.outputs.backend_services != '[]' && needs.deploy-qa-ecs.result == 'success' && needs.prepare.outputs.infrastructure != 'true') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: qa-pages
@@ -756,7 +886,7 @@ jobs:
           retention-days: 7
 
   record-release:
-    needs: [prepare, publish-ecr, compose-images, terraform-preflight-and-deploy, publish-pages]
+    needs: [prepare, publish-ecr, compose-images, deploy-qa-ecs, terraform-preflight-and-deploy, publish-pages]
     if: >-
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' &&
@@ -764,7 +894,9 @@ jobs:
        (needs.prepare.outputs.backend_services != '[]' && needs.publish-ecr.result == 'success')) &&
       ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
        (needs.prepare.outputs.backend_services == '[]' && needs.compose-images.result == 'skipped')) &&
-      (((needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.infrastructure == 'true') &&
+      ((needs.prepare.outputs.backend_services != '[]' && needs.prepare.outputs.infrastructure != 'true' &&
+        needs.deploy-qa-ecs.result == 'success' && needs.terraform-preflight-and-deploy.result == 'skipped') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure == 'true' &&
         needs.terraform-preflight-and-deploy.result == 'success') ||
        (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' &&
         needs.terraform-preflight-and-deploy.result == 'skipped')) &&

@@ -66,7 +66,7 @@ These results use mocked providers and backend-disabled local initialization. Th
 - The PR #49 backend failures were historical Testcontainers registry authentication failures (`testcontainers/ryuk:0.14.0`, HTTP 401); the PR frontend failure was a missing Linux Lightning CSS native module. Neither was hidden by disabling Ryuk or security controls.
 - CI consumers now use the root lockfile; the separate frontend lockfile has been removed, while Newman retains its independent lockfile by design.
 - Testcontainers Ryuk remains blocked in hosted CI by HTTP 401 while pulling `testcontainers/ryuk:0.14.0`; no credential was added and Ryuk was not disabled.
-- CD remains structurally separated: future ECR publication, Terraform preflight/apply, and release recording must consume the catalog and approved SSM contracts without making Turborepo the owner of infrastructure state.
+- CD remains structurally separated: ECR publication, ECS application deployment, Terraform infrastructure changes and release recording consume the catalog and approved SSM contracts without making Turborepo the owner of infrastructure state.
 
 ## Phase 4.2 status
 
@@ -76,8 +76,19 @@ These results use mocked providers and backend-disabled local initialization. Th
 - No PROD deployment workflow was enabled. Same-digest promotion, independent ECS task-definition ownership, and rollback observation in AWS remain pending design approval and real-environment validation.
 - `cd-prod.yml` remains fail-closed/disabled; no image publication, deployment or AWS access was performed in this phase.
 
-Phase 4.2 was validated offline with 53 affected Node contract tests, `actionlint` over all workflow files, and `git diff --check`. These checks do not prove AWS IAM, SSM, ECR, ECS stability or rollback behavior.
+## Phase 4.2.1 status
+
+- Terraform ignores only the active ECS service task-definition revision. EC2 `desired_count` remains Terraform-managed for QA inactive/reactivation; Fargate retains its existing desired-count ignore because Application Auto Scaling owns that value.
+- QA CD has a separate `qa-mode-gate`, registers immutable task-definition revisions from the active definition, updates ECS directly, waits for service stability and ALB target health when the ALB contract exists, and rolls back updated services to their captured revisions on failure.
+- QA application publication is blocked before ECR access when `/alergoassist/qa/runtime/qa_mode` is not `active`. The parameter is non-sensitive and emitted by Terraform for QA.
+- QA CD and Terraform use stable, separate concurrency groups. The freshness guard protects register, update, wait and rollback operations against a newer QA head.
+- `cd-prod.yml` contains a disabled same-digest ECR promotion contract. It validates a successful QA release marker and main ancestry, transfers manifests across accounts, requires immutable target repositories and compares source/destination digests. It does not update PROD ECS.
+- Consultation remains excluded by the catalog and PROD promotion validation.
+
+Phase 4.2.1 was validated offline with 58 affected Node contract tests, `actionlint` over all workflow files, `terraform fmt -check -recursive`, QA-root `terraform validate` and `git diff --check`. Its first direct module-test attempt exposed the existing local initialization issue `unknown provider registry.terraform.io/hashicorp/aws`; Phase 4.2.2 resolved it using the temporary-module mechanism below. No remote backend or AWS access was used.
+
+Phase 4.2.2 reused the Phase 2.8 temporary-module mechanism with the QA lockfile: `environment` passed 32 simulated-provider runs and `app-cluster` passed 4. The app-cluster recheck after the desired-count correction passed 4/4. No provider version or repository lockfile was changed.
 
 ## CI/CD compatibility
 
-GitHub Actions now consume the root lockfile, the catalog and protected account variables. QA CD passes immutable image digests through the guarded Terraform path. PROD promotion, AWS authentication validation, rollback observation and independent task-definition ownership remain pending; Terraform retains ownership of cluster, ASG, Capacity Provider, networking and service wiring.
+GitHub Actions now consume the root lockfile, the catalog and protected account variables. QA CD passes immutable image digests through its guarded ECS path; Terraform is reserved for infrastructure changes. PROD promotion is prepared but disabled, and AWS authentication, rollback observation and task-definition ownership still require real-environment validation.

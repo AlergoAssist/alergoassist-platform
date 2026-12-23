@@ -15,6 +15,10 @@ module "parameters" {
       value   = jsonencode(module.network.data_subnet_ids)
       enabled = true
     }
+    "runtime/qa_mode" = {
+      value   = local.settings.qa_mode
+      enabled = var.name == "qa"
+    }
     "security/application_sg_ids" = {
       value   = jsonencode(module.security.app_security_group_ids)
       enabled = true
