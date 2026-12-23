@@ -1,11 +1,16 @@
 mock_provider "aws" {}
 
+variables {
+  authorized_account_id = "111111111111"
+  release_bucket_name   = "alergoassist-qa-v2-releases-test"
+}
+
 override_resource {
   target          = aws_s3_bucket.releases
   override_during = plan
   values = {
-    id  = "alergoassist-qa-releases-533267218013"
-    arn = "arn:aws:s3:::alergoassist-qa-releases-533267218013"
+    id  = "alergoassist-qa-v2-releases-test"
+    arn = "arn:aws:s3:::alergoassist-qa-v2-releases-test"
   }
 }
 
@@ -13,7 +18,7 @@ run "private_release_bucket" {
   command = plan
 
   assert {
-    condition     = output.release_bucket == "alergoassist-qa-releases-533267218013" && !aws_s3_bucket.releases.force_destroy
+    condition     = output.release_bucket == "alergoassist-qa-v2-releases-test" && !aws_s3_bucket.releases.force_destroy
     error_message = "The QA release bucket must use its dedicated name and prevent forced removal of stored releases."
   }
 
@@ -45,8 +50,8 @@ run "private_release_bucket" {
         Principal = "*"
         Action    = "s3:*"
         Resource = [
-          "arn:aws:s3:::alergoassist-qa-releases-533267218013",
-          "arn:aws:s3:::alergoassist-qa-releases-533267218013/*",
+          "arn:aws:s3:::alergoassist-qa-v2-releases-test",
+          "arn:aws:s3:::alergoassist-qa-v2-releases-test/*",
         ]
         Condition = {
           Bool = { "aws:SecureTransport" = "false" }

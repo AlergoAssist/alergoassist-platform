@@ -1,14 +1,14 @@
-# KAN-21 Terraform infrastructure
+# AlergoAssist Terraform infrastructure
 
-Each root has an independent provider, dependency lock and S3 backend. Both provider and backend restrict the caller to the intended account in us-east-1. Before live initialization, supply an approved existing bucket owned by that account and an explicit state key, for example `alergoassist/qa/terraform.tfstate`. Use bucket versioning, Block Public Access, TLS-only access, encryption and a policy that isolates each root and grants access only to its operators. The root enables server-side encryption and S3 lockfiles. Keep credentials in the approved AWS credential mechanism and outside backend arguments, source and plans. Keep real variables, plans and any recovery copies private. Backend buckets are a deployment prerequisite, with their creation and ownership handled separately. If a protected backend is unavailable, stop before live initialization. [S3 backend permissions and locking](https://developer.hashicorp.com/terraform/language/backend/s3)
+Each root has an independent provider, dependency lock and partial S3 backend configuration. The backend bucket and state key are supplied explicitly during an approved initialization; no root assumes the exhausted QA account or its old state. The AWS provider uses `allowed_account_ids = [var.authorized_account_id]`, so the caller must both configure the approved account and authenticate to that same account. Shared remains a separate root and is not part of the replacement QA bootstrap. See [foundation transition](docs/foundation-transition.md) and [backend bootstrap contract](docs/backend-bootstrap.md).
 
 | Root | Account and VPC | Resources |
 | --- | --- | --- |
 | `environments/shared` | `763348635102`, existing `vpc-08123a133190500c0` (`172.31.0.0/16`) | Opt-in peering acceptance, return routes in selected existing route tables, and scoped ingress rules on the existing AD security group. Outputs read-only ECR policy fragments for the repository owner. |
-| `environments/qa` | `533267218013`, `10.10.0.0/16` | Two AZs, one Single-AZ PostgreSQL instance with two logical databases, and one initial Fargate task per service when active. Optional internal ALB and private HTTP API integration. The EC2 fallback remains available. |
+| `environments/qa` | Explicit `authorized_account_id`, `10.10.0.0/16` | Common platform contract, QA active/inactive mode, existing private network/database/Fargate/ALB/API capabilities. No legacy QA account is assumed. |
 | `environments/prod` | `767398101419`, `10.20.0.0/16` | Two AZs, separate Identity and Patient PostgreSQL instances, and at least two Fargate tasks per service when active. The HA configuration uses a Multi-AZ standby for each database, endpoints in both AZs, and the optional ALB and private HTTP API integration. |
 
-`modules/environment` provides the network, service security groups, private AWS endpoints, DNS, runtime secret metadata, compute and optional ingress. `modules/database` provides private PostgreSQL 16, forced TLS and database networking. The environment networks have no internet or NAT gateways. Workloads and databases use private IPs. The Shared VPC, ECR repositories, AD and Bastion remain with their existing owners.
+`modules/platform` validates the common QA/PROD contract and account guardrails. `modules/environment` provides the existing network, service security groups, private AWS endpoints, DNS, runtime secret metadata, compute and optional ingress. `modules/database` provides private PostgreSQL 16, forced TLS and database networking. `modules/web-hosting` remains the existing web capability. ECS over EC2, Data Host, ECR ownership, secrets/parameters extraction and storage consolidation are intentionally outside this foundation phase. The Shared VPC, ECR repositories, AD and Bastion remain with their existing owners.
 
 ### Consultation Service preparation
 
@@ -45,12 +45,12 @@ Before starting the task, publish the runtime secret outside Terraform with `db_
 
 ## Inputs and activation
 
-Paid environment resources are opt-in. `databases = true` creates RDS and one runtime secret per enabled service. `runtime = "fargate"` prepares Cloud Map, log groups, the free S3 gateway endpoint, task definitions and the baseline services at zero capacity; QA can additionally opt into Appointment and the prepared Consultation workload. `private_endpoints = true` adds the paid AWS interface endpoints. `start_fargate = true` requires those endpoints and raises the service capacity. The optional `load_balancer` object enables the ALB and its target groups with Fargate configured, even at zero tasks. The optional `http_api` object enables the stage and VPC Link V2 and requires the ALB. Omit either object or set it to `null` to disable it. `runtime = "ec2"` creates two hosts for manual application startup. The network defaults to two application subnets (`.10.0/24`, `.11.0/24`), two data subnets (`.20.0/24`, `.21.0/24`), route tables and workload SGs.
+Paid environment resources are opt-in. `databases = true` creates RDS and one runtime secret per enabled service. `runtime = "fargate"` prepares Cloud Map, log groups, the free S3 gateway endpoint, task definitions and the baseline services at zero capacity; QA can additionally opt into Appointment and the prepared Consultation workload. `private_endpoints = true` adds the existing interface endpoints. `start_fargate = true` requires those endpoints and raises the service capacity. In QA, `qa_mode = "inactive"` forces task capacity to zero without destroying databases, secrets, networking or state; `qa_mode = "active"` preserves the prior activation behavior. The optional `load_balancer` object enables the existing ALB and its target groups. The optional `http_api` object enables the stage and VPC Link V2 and requires the ALB. ECS over EC2 and Data Host are not implemented in this phase.
 
 | Mode | Workload and network settings | Database settings |
 | --- | --- | --- |
 | Cold idle | Default inputs. No runtime, interface endpoints, ALB, VPC link or API. | No databases or runtime secrets. Use only before provisioning. |
-| Prepared idle | Keep Fargate selected and set `start_fargate = false`. After tasks drain, remove the independently controlled API, ALB and interface endpoints as needed. The S3 gateway, services, secrets, DNS and app logs remain. | Keep the database topology configured. Temporarily stop PostgreSQL during lab windows only when approved. |
+| Prepared idle | Keep the runtime topology and set `qa_mode = "inactive"` or `start_fargate = false`. Capacity goes to zero without automatic data destruction. | Keep the database topology configured; stopping databases remains an explicit operational action outside this phase. |
 | QA demonstration | `start_fargate = true`, `private_endpoints = true` and `endpoint_az_count = 1` by default. Starts with one task per service. Prepare ALB and API optionally. | Keep `database_multi_az = false` and logical isolation for the normal academic configuration. |
 | PROD HA demonstration | `start_fargate = true`, `private_endpoints = true` and `endpoint_az_count = 2`. Starts with two tasks per service. Enable the ALB for the full ingress topology and prepare the private API if approved. | Use physical isolation and `database_multi_az = true`. Fund both standbys and retain this setting between windows. |
 
@@ -62,10 +62,11 @@ Set non-secret deployment inputs in a local `.tfvars` file. A Fargate preparatio
 deployment = {
   databases  = true
   runtime    = "fargate"
+  qa_mode    = "active"
   dns_suffix = "example.com"
   execution_role_arns = {
-    identity = "arn:aws:iam::533267218013:role/ApprovedIdentityExecutionRole"
-    patient  = "arn:aws:iam::533267218013:role/ApprovedPatientExecutionRole"
+    identity = "arn:aws:iam::<AUTHORIZED_ACCOUNT_ID>:role/ApprovedIdentityExecutionRole"
+    patient  = "arn:aws:iam::<AUTHORIZED_ACCOUNT_ID>:role/ApprovedPatientExecutionRole"
   }
 }
 ```

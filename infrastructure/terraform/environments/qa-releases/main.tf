@@ -2,12 +2,9 @@ terraform {
   required_version = ">= 1.10, < 2.0"
 
   backend "s3" {
-    bucket              = "alergoassist-tfstate-533267218013"
-    key                 = "alergoassist/qa/releases/terraform.tfstate"
-    region              = "us-east-1"
-    allowed_account_ids = ["533267218013"]
-    encrypt             = true
-    use_lockfile        = true
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
   }
 
   required_providers {
@@ -20,7 +17,7 @@ terraform {
 
 provider "aws" {
   region              = "us-east-1"
-  allowed_account_ids = ["533267218013"]
+  allowed_account_ids = [var.authorized_account_id]
 
   default_tags {
     tags = {
@@ -31,8 +28,28 @@ provider "aws" {
   }
 }
 
+variable "authorized_account_id" {
+  description = "AWS account authorized for QA release storage. Supply explicitly for the replacement QA account."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.authorized_account_id))
+    error_message = "authorized_account_id must be a twelve-digit AWS account ID."
+  }
+}
+
+variable "release_bucket_name" {
+  description = "Private versioned release bucket created in the authorized QA account."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.release_bucket_name))
+    error_message = "release_bucket_name must be a valid S3 bucket name."
+  }
+}
+
 resource "aws_s3_bucket" "releases" {
-  bucket        = "alergoassist-qa-releases-533267218013"
+  bucket        = var.release_bucket_name
   force_destroy = false
 
   lifecycle {

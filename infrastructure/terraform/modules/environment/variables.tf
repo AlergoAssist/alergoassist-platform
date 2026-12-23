@@ -33,6 +33,7 @@ variable "deployment" {
     consultation_envoy_image      = optional(string, "envoyproxy/envoy:v1.31.0")
     consultation_grpc_server_name = optional(string, "consultation")
     start_fargate                 = optional(bool, false)
+    qa_mode                       = optional(string, "active")
     fargate_scaling = optional(object({
       min_capacity  = optional(number)
       max_capacity  = optional(number)

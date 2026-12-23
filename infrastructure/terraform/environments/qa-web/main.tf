@@ -2,12 +2,9 @@ terraform {
   required_version = ">= 1.10, < 2.0"
 
   backend "s3" {
-    bucket              = "alergoassist-tfstate-533267218013"
-    key                 = "alergoassist/qa/web/terraform.tfstate"
-    region              = "us-east-1"
-    allowed_account_ids = ["533267218013"]
-    encrypt             = true
-    use_lockfile        = true
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
   }
 
   required_providers {
@@ -20,7 +17,7 @@ terraform {
 
 provider "aws" {
   region              = "us-east-1"
-  allowed_account_ids = ["533267218013"]
+  allowed_account_ids = [var.authorized_account_id]
 
   default_tags {
     tags = {
@@ -28,6 +25,26 @@ provider "aws" {
       Environment = "qa"
       ManagedBy   = "Terraform"
     }
+  }
+}
+
+variable "authorized_account_id" {
+  description = "AWS account authorized for QA web hosting. Supply explicitly for the replacement QA account."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.authorized_account_id))
+    error_message = "authorized_account_id must be a twelve-digit AWS account ID."
+  }
+}
+
+variable "release_bucket_name" {
+  description = "QA release bucket used for the versioned Cloudflare CA bundle."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.release_bucket_name))
+    error_message = "release_bucket_name must be a valid S3 bucket name."
   }
 }
 
@@ -51,14 +68,14 @@ variable "active_release" {
 module "web" {
   source         = "../../modules/web-hosting"
   environment    = "qa"
-  account_id     = "533267218013"
+  account_id     = var.authorized_account_id
   active_release = var.active_release
   site = var.site == null ? null : {
     domain_name     = var.site.domain_name
     api_domain_name = var.site.api_domain_name
     certificate_arn = var.site.certificate_arn
     trust_store = {
-      bucket  = "alergoassist-qa-releases-533267218013"
+      bucket  = var.release_bucket_name
       key     = "web-ingress/cloudflare-ca.pem"
       version = var.site.truststore_version
     }

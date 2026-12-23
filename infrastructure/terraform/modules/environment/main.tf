@@ -26,6 +26,7 @@ locals {
     local.consultation_enabled ? ["consultation"] : [],
   ))
   active_runtime = local.settings.runtime != "none"
+  runtime_active = local.settings.start_fargate && (var.name != "qa" || local.settings.qa_mode == "active")
   fargate        = local.settings.runtime == "fargate"
   ec2            = local.settings.runtime == "ec2"
   endpoints      = local.active_runtime && local.settings.private_endpoints
@@ -65,6 +66,10 @@ resource "terraform_data" "guardrails" {
       error_message = "Choose two distinct us-east-1 Availability Zone IDs."
     }
     precondition {
+      condition     = contains(["active", "inactive"], local.settings.qa_mode) && (var.name == "qa" || local.settings.qa_mode == "active")
+      error_message = "qa_mode must be active or inactive for QA, and active for PROD."
+    }
+    precondition {
       condition     = contains(["none", "fargate", "ec2"], local.settings.runtime) && contains(["physical", "logical"], local.isolation)
       error_message = "Select a supported runtime and database isolation mode."
     }
@@ -82,7 +87,7 @@ resource "terraform_data" "guardrails" {
     precondition {
       condition = contains([1, 2], local.settings.endpoint_az_count) && (
         !local.settings.private_endpoints || local.active_runtime
-      ) && (!local.settings.start_fargate || (local.fargate && local.endpoints))
+      ) && (!local.runtime_active || (local.fargate && local.endpoints))
       error_message = "Select one or two endpoint AZs. Private endpoints require a runtime and starting Fargate requires its endpoints."
     }
     precondition {

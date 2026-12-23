@@ -2,10 +2,9 @@ terraform {
   required_version = ">= 1.10, < 2.0"
 
   backend "s3" {
-    region              = "us-east-1"
-    allowed_account_ids = ["767398101419"]
-    encrypt             = true
-    use_lockfile        = true
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
   }
 
   required_providers {
@@ -18,7 +17,7 @@ terraform {
 
 provider "aws" {
   region              = "us-east-1"
-  allowed_account_ids = ["767398101419"]
+  allowed_account_ids = [var.authorized_account_id]
 
   default_tags {
     tags = {
@@ -29,12 +28,28 @@ provider "aws" {
   }
 }
 
+module "platform" {
+  source                = "../../modules/platform"
+  environment           = "prod"
+  authorized_account_id = var.authorized_account_id
+  deployment            = var.deployment
+}
+
 module "environment" {
   source     = "../../modules/environment"
   name       = "prod"
-  account_id = "767398101419"
+  account_id = module.platform.authorized_account_id
   cidr       = "10.20.0.0/16"
-  deployment = var.deployment
+  deployment = module.platform.deployment
+}
+
+output "platform_contract" {
+  description = "Validated non-secret environment contract metadata."
+  value = {
+    environment           = module.platform.environment
+    authorized_account_id = module.platform.authorized_account_id
+    qa_mode               = module.platform.deployment.qa_mode
+  }
 }
 
 output "handoff" {

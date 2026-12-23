@@ -435,3 +435,36 @@ run "reject_consultation_without_valid_digest" {
 
   expect_failures = [terraform_data.guardrails]
 }
+
+run "qa_inactive_forces_zero_capacity_and_retains_database" {
+  command = plan
+
+  variables {
+    deployment = merge(var.deployment, {
+      qa_mode       = "inactive"
+      start_fargate = true
+    })
+  }
+
+  assert {
+    condition = (
+      alltrue([for service in aws_ecs_service.app : service.desired_count == 0]) &&
+      alltrue([for target in aws_appautoscaling_target.app : target.min_capacity == 0 && target.max_capacity == 0]) &&
+      length(module.database[0].instance_ids) == 1
+    )
+    error_message = "QA inactive mode must suspend task capacity and retain the database resource."
+  }
+}
+
+run "reject_inactive_prod_mode" {
+  command = plan
+
+  variables {
+    name = "prod"
+    deployment = merge(var.deployment, {
+      qa_mode = "inactive"
+    })
+  }
+
+  expect_failures = [terraform_data.guardrails]
+}

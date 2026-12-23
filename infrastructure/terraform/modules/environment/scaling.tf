@@ -10,7 +10,7 @@ locals {
   scaling_policies = {
     for pair in setproduct(local.services, keys(local.scaling_metrics)) :
     "${pair[0]}/${pair[1]}" => { service = pair[0], metric = pair[1] }
-    if local.fargate && (local.settings.start_fargate || local.qa_pages)
+    if local.fargate && (local.runtime_active || local.qa_pages)
   }
 }
 
@@ -21,12 +21,12 @@ resource "aws_appautoscaling_target" "app" {
   resource_id        = "service/${aws_ecs_cluster.app[0].name}/${each.value.name}"
 
   # Updating an existing target clamps the current desired count to these bounds.
-  min_capacity = local.settings.start_fargate ? local.scaling_min : 0
-  max_capacity = local.settings.start_fargate ? local.scaling_max : 0
+  min_capacity = local.runtime_active ? local.scaling_min : 0
+  max_capacity = local.runtime_active ? local.scaling_max : 0
 
   suspended_state {
-    dynamic_scaling_in_suspended  = !local.settings.start_fargate
-    dynamic_scaling_out_suspended = !local.settings.start_fargate
+    dynamic_scaling_in_suspended  = !local.runtime_active
+    dynamic_scaling_out_suspended = !local.runtime_active
     scheduled_scaling_suspended   = true
   }
 }

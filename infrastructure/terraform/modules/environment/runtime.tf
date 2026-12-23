@@ -375,7 +375,7 @@ resource "aws_ecs_service" "app" {
   task_definition                    = aws_ecs_task_definition.app[each.key].arn
   launch_type                        = "FARGATE"
   platform_version                   = "LATEST"
-  desired_count                      = local.settings.start_fargate ? local.scaling_min : 0
+  desired_count                      = local.runtime_active ? local.scaling_min : 0
   enable_execute_command             = false
   availability_zone_rebalancing      = "ENABLED"
   deployment_minimum_healthy_percent = 100

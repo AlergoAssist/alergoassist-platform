@@ -1,3 +1,13 @@
+variable "authorized_account_id" {
+  description = "AWS account authorized for the new QA environment. Supply explicitly; no legacy account is assumed."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.authorized_account_id))
+    error_message = "authorized_account_id must be a twelve-digit AWS account ID."
+  }
+}
+
 variable "deployment" {
   description = "Optional database, peering, workload, scaling and ingress settings."
   type = object({
@@ -21,6 +31,7 @@ variable "deployment" {
     consultation_envoy_image      = optional(string, "envoyproxy/envoy:v1.31.0")
     consultation_grpc_server_name = optional(string, "consultation")
     start_fargate                 = optional(bool, false)
+    qa_mode                       = optional(string, "active")
     fargate_scaling = optional(object({
       min_capacity  = optional(number)
       max_capacity  = optional(number)
