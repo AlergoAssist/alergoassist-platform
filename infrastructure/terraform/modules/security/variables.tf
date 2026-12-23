@@ -6,6 +6,10 @@ variable "vpc_id" {
   type = string
 }
 
+variable "vpc_cidr" {
+  type = string
+}
+
 variable "services" {
   type = set(string)
 }
@@ -28,4 +32,9 @@ variable "ad" {
   })
   default  = null
   nullable = true
+}
+
+variable "internet_egress" {
+  type    = bool
+  default = false
 }

@@ -2,7 +2,7 @@ locals {
   private_nlb_discovery = local.fargate && local.settings.private_nlb_discovery
   private_nlb_present   = local.private_nlb_discovery && local.settings.private_nlb_state != "removed"
   private_nlb_attached  = local.private_nlb_present && local.settings.private_nlb_state == "attached"
-  cloud_map             = local.fargate && !local.private_nlb_discovery
+  cloud_map             = local.active_runtime && !local.private_nlb_discovery
   fargate_subnet_ids    = [for key, subnet in local.app_subnets : subnet.id if var.name == "prod" || tonumber(key) < local.settings.endpoint_az_count]
 
   enabled_service_ports = {

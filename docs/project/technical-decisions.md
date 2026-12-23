@@ -1,0 +1,25 @@
+# Technical decisions
+
+## Confirmed decisions
+
+| Decision | Rationale | Status |
+| --- | --- | --- |
+| Keep ECS on EC2 | Approved runtime target with one shared ASG and Capacity Provider | Implemented offline |
+| Keep `awsvpc` | Preserves task SGs, private IPs, Cloud Map and existing ALB IP targets | Implemented offline; AWS capacity pending |
+| Keep Cloud Map and one internal ALB | Preserves private discovery and current ingress contracts | Implemented in Terraform |
+| Do not adopt bridge automatically | It would require public subnet/IGW design, target-group changes and port-collision review | Decision pending approval |
+| Separate IAM roles | Host role, task execution roles and optional application task roles have distinct responsibilities | Implemented offline |
+| No application Task Role by default | No confirmed application AWS API requirement exists | Implemented offline |
+| QA NAT is conditional | A single NAT path is cheaper than nine Interface Endpoints for the economic QA profile, but is only prepared, not deployed | Implemented offline |
+| Private endpoints remain optional | They remain available when `private_endpoints=true`; they are not created together with the NAT profile | Implemented offline |
+| Shared is a separate owner | Peering acceptance, return routes, AD and Bastion remain Shared responsibilities | Confirmed; unchanged |
+
+## IAM boundary
+
+The Container Instance Role is limited to ECS agent registration/control-plane actions, SSM channels and the ECR pull actions required by an EC2 container host. Task Execution Role ARNs are supplied per service and are responsible for task image/log/secret operations. Applications receive no Task Role unless a future requirement identifies a specific AWS API use.
+
+The Linux x86-64 launch configuration retains IMDSv2 and enables ECS task IMDS blocking for `awsvpc`. The Windows-specific `ECS_ENABLE_AWSLOGS_EXECUTIONROLE_OVERRIDE` setting is not enabled because the current runtime is Linux; its need with the approved AMI remains an AWS validation item.
+
+## Connectivity boundary
+
+The NAT profile uses one public NAT subnet, one Internet Gateway, one EIP, one NAT Gateway and a private application route. It is enabled only when QA, EC2, `start_ec2=true`, `qa_mode=active` and `nat_gateway=true`. Inactive QA removes that conditional path while retaining the VPC, private subnets, databases, secrets and state. This is a Terraform design; no AWS resource has been created.

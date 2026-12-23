@@ -51,6 +51,7 @@ resource "aws_security_group" "endpoint" {
   name        = "${local.name}-aws-endpoints"
   description = "Private AWS interface endpoints"
   vpc_id      = local.vpc_id
+  egress      = []
 }
 
 resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {
@@ -67,6 +68,26 @@ resource "aws_vpc_security_group_egress_rule" "app_to_endpoints" {
   for_each                     = local.endpoints ? local.services : toset([])
   description                  = "HTTPS to environment interface endpoints"
   security_group_id            = local.app_security_group_ids[each.key]
+  referenced_security_group_id = aws_security_group.endpoint[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = 443
+  to_port                      = 443
+}
+
+resource "aws_vpc_security_group_ingress_rule" "ecs_instance_to_endpoints" {
+  count                        = local.ec2 && local.endpoints ? 1 : 0
+  description                  = "HTTPS from the ECS container instance"
+  security_group_id            = aws_security_group.endpoint[0].id
+  referenced_security_group_id = module.app_cluster.instance_security_group_id
+  ip_protocol                  = "tcp"
+  from_port                    = 443
+  to_port                      = 443
+}
+
+resource "aws_vpc_security_group_egress_rule" "ecs_instance_to_endpoints" {
+  count                        = local.ec2 && local.endpoints ? 1 : 0
+  description                  = "HTTPS to private AWS endpoints"
+  security_group_id            = module.app_cluster.instance_security_group_id
   referenced_security_group_id = aws_security_group.endpoint[0].id
   ip_protocol                  = "tcp"
   from_port                    = 443

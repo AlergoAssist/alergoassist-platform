@@ -26,9 +26,10 @@ locals {
     local.consultation_enabled ? ["consultation"] : [],
   ))
   active_runtime = local.settings.runtime != "none"
-  runtime_active = local.settings.start_fargate && (var.name != "qa" || local.settings.qa_mode == "active")
+  runtime_active = local.settings.runtime == "fargate" ? local.settings.start_fargate && (var.name != "qa" || local.settings.qa_mode == "active") : local.settings.runtime == "ec2" ? local.settings.start_ec2 && (var.name != "qa" || local.settings.qa_mode == "active") : false
   fargate        = local.settings.runtime == "fargate"
   ec2            = local.settings.runtime == "ec2"
+  nat_active     = var.name == "qa" && local.ec2 && local.runtime_active && local.settings.nat_gateway
   endpoints      = local.active_runtime && local.settings.private_endpoints
   isolation      = coalesce(local.settings.database_isolation, var.name == "prod" ? "physical" : "logical")
   namespace      = local.active_runtime ? "${var.name}.${coalesce(local.settings.dns_suffix, "invalid")}" : null
@@ -104,12 +105,16 @@ resource "terraform_data" "guardrails" {
     precondition {
       condition = contains([1, 2], local.settings.endpoint_az_count) && (
         !local.settings.private_endpoints || local.active_runtime
-      ) && (!local.runtime_active || (local.fargate && local.endpoints))
+      ) && (!local.runtime_active || local.ec2 || (local.fargate && local.endpoints))
       error_message = "Select one or two endpoint AZs. Private endpoints require a runtime and starting Fargate requires its endpoints."
     }
     precondition {
-      condition     = !local.settings.start_fargate || var.name != "prod" || local.settings.endpoint_az_count == 2
+      condition     = !local.runtime_active || local.ec2 || var.name != "prod" || local.settings.endpoint_az_count == 2
       error_message = "Active PROD Fargate requires workloads and AWS interface endpoints in both Availability Zones."
+    }
+    precondition {
+      condition     = !local.ec2 || !local.runtime_active || local.settings.private_endpoints || local.nat_active
+      error_message = "Active ECS on EC2 requires private AWS endpoints or the explicit QA NAT profile."
     }
     precondition {
       condition = !local.settings.database_multi_az || (
@@ -241,27 +246,31 @@ resource "terraform_data" "guardrails" {
       error_message = "Detach or remove the NLB only at zero capacity in the legacy profile or after selecting ALB discovery in QA Pages."
     }
     precondition {
-      condition = local.fargate ? (
+      condition = (local.fargate || local.ec2) ? (
         toset(keys(local.settings.execution_role_arns)) == local.services &&
         alltrue([for arn in values(local.settings.execution_role_arns) :
           can(regex("^arn:aws:iam::${var.account_id}:role/[A-Za-z0-9_+=,.@/-]+$", arn))
         ])
       ) : length(local.settings.execution_role_arns) == 0
-      error_message = "Fargate requires a pre-existing, same-account execution role ARN for each service."
+      error_message = "Fargate and EC2 require a pre-existing, same-account execution role ARN for each service."
     }
     precondition {
       condition = (!local.settings.allow_shared_execution_role || (var.name == "qa" && local.fargate)) && (
-        !local.fargate || length(distinct(values(local.settings.execution_role_arns))) == length(local.services) || local.settings.allow_shared_execution_role
+        (!local.fargate && !local.ec2) || length(distinct(values(local.settings.execution_role_arns))) == length(local.services) || local.settings.allow_shared_execution_role
       )
       error_message = "Use separate execution roles for each enabled service. A shared execution role can only be explicitly accepted for QA Fargate."
     }
     precondition {
       condition = local.ec2 ? try(
         can(regex("^ami-[a-f0-9]{17}$", local.settings.ec2.ami_id)) &&
-        toset(keys(local.settings.ec2.instance_profiles)) == local.services &&
-        length(distinct(values(local.settings.ec2.instance_profiles))) == length(local.services), false
+        local.settings.ec2.min_size >= 0 &&
+        local.settings.ec2.desired_size >= local.settings.ec2.min_size &&
+        local.settings.ec2.max_size >= local.settings.ec2.desired_size &&
+        local.settings.ec2.desired_size <= 10 &&
+        alltrue([for cpu in values(local.settings.ec2.task_cpu) : cpu > 0 && floor(cpu) == cpu]) &&
+        alltrue([for memory in values(local.settings.ec2.task_memory) : memory > 0 && floor(memory) == memory]), false
       ) : local.settings.ec2 == null
-      error_message = "EC2 requires an approved x86-64 AMI and distinct existing instance profiles for every enabled service."
+      error_message = "EC2 requires an approved x86-64 ECS AMI and coherent non-negative ASG capacity and task resource values."
     }
   }
 }
@@ -280,6 +289,7 @@ module "network" {
   shared_account_id = local.shared_account
   shared_vpc_id     = local.shared_vpc
   shared_cidr       = local.shared_cidr
+  nat_enabled       = local.nat_active
 
   depends_on = [terraform_data.guardrails]
 }
@@ -287,12 +297,44 @@ module "network" {
 module "security" {
   source = "../security"
 
-  name       = local.name
-  vpc_id     = module.network.vpc_id
-  services   = local.services
-  ports      = local.ports
-  bastion_ip = local.settings.bastion_ip
-  ad         = local.settings.ad
+  name            = local.name
+  vpc_id          = module.network.vpc_id
+  vpc_cidr        = var.cidr
+  services        = local.services
+  ports           = local.ports
+  bastion_ip      = local.settings.bastion_ip
+  ad              = local.settings.ad
+  internet_egress = local.nat_active
 
   depends_on = [terraform_data.guardrails, module.network]
+}
+
+module "app_cluster" {
+  source = "../app-cluster"
+
+  name                     = local.name
+  environment_name         = var.name
+  region                   = local.region
+  enabled                  = local.ec2
+  active                   = local.runtime_active
+  vpc_id                   = local.vpc_id
+  subnet_ids               = [for subnet in local.app_subnets : subnet.id]
+  security_group_ids       = local.app_security_group_ids
+  task_execution_role_arns = local.settings.execution_role_arns
+  workloads                = local.workloads
+  target_group_arns        = local.load_balancer ? { for service, group in aws_lb_target_group.app : service => group.arn } : {}
+  discovery_service_arns   = local.cloud_map ? { for service, discovery in aws_service_discovery_service.app : service => discovery.arn } : {}
+  ami_id                   = try(local.settings.ec2.ami_id, null)
+  instance_type            = try(local.settings.ec2.instance_type, "t3.medium")
+  min_size                 = try(local.settings.ec2.min_size, 1)
+  desired_size             = try(local.settings.ec2.desired_size, 1)
+  max_size                 = try(local.settings.ec2.max_size, 1)
+  task_cpu                 = try(local.settings.ec2.task_cpu, {})
+  task_memory              = try(local.settings.ec2.task_memory, {})
+  task_count               = local.scaling_min
+  log_group_arns           = { for service, group in aws_cloudwatch_log_group.app : service => group.arn }
+  secret_arns              = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
+  ecr_repository_arns      = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.shared_account}:repository/${image.repository}"]
+
+  depends_on = [terraform_data.guardrails, module.network, module.security]
 }

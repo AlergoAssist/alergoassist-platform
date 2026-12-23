@@ -82,6 +82,61 @@ resource "aws_route_table" "data" {
   tags   = { Name = "${var.name}-data" }
 }
 
+resource "aws_internet_gateway" "nat" {
+  count  = var.nat_enabled ? 1 : 0
+  vpc_id = aws_vpc.this.id
+  tags   = { Name = "${var.name}-nat-egress" }
+}
+
+resource "aws_subnet" "public_nat" {
+  count                   = var.nat_enabled ? 1 : 0
+  vpc_id                  = aws_vpc.this.id
+  availability_zone_id    = var.az_ids[0]
+  cidr_block              = cidrsubnet(var.cidr, 8, 1)
+  map_public_ip_on_launch = true
+  tags                    = { Name = "${var.name}-nat-public" }
+}
+
+resource "aws_route_table" "public_nat" {
+  count  = var.nat_enabled ? 1 : 0
+  vpc_id = aws_vpc.this.id
+  tags   = { Name = "${var.name}-nat-public" }
+}
+
+resource "aws_route" "public_nat_default" {
+  count                  = var.nat_enabled ? 1 : 0
+  route_table_id         = aws_route_table.public_nat[0].id
+  destination_cidr_block = "0.0.0.0/0"
+  gateway_id             = aws_internet_gateway.nat[0].id
+}
+
+resource "aws_route_table_association" "public_nat" {
+  count          = var.nat_enabled ? 1 : 0
+  subnet_id      = aws_subnet.public_nat[0].id
+  route_table_id = aws_route_table.public_nat[0].id
+}
+
+resource "aws_eip" "nat" {
+  count  = var.nat_enabled ? 1 : 0
+  domain = "vpc"
+  tags   = { Name = "${var.name}-nat" }
+}
+
+resource "aws_nat_gateway" "this" {
+  count         = var.nat_enabled ? 1 : 0
+  allocation_id = aws_eip.nat[0].id
+  subnet_id     = aws_subnet.public_nat[0].id
+  tags          = { Name = "${var.name}-nat" }
+  depends_on    = [aws_internet_gateway.nat]
+}
+
+resource "aws_route" "nat" {
+  count                  = var.nat_enabled ? 1 : 0
+  route_table_id         = aws_route_table.app.id
+  destination_cidr_block = "0.0.0.0/0"
+  nat_gateway_id         = aws_nat_gateway.this[0].id
+}
+
 resource "aws_route_table_association" "app" {
   for_each       = aws_subnet.app
   subnet_id      = each.value.id
@@ -189,4 +244,12 @@ output "data_route_table_id" {
 
 output "peering_id" {
   value = try(aws_vpc_peering_connection.shared[0].id, null)
+}
+
+output "nat_gateway_id" {
+  value = try(aws_nat_gateway.this[0].id, null)
+}
+
+output "nat_enabled" {
+  value = var.nat_enabled
 }

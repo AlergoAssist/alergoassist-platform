@@ -28,9 +28,9 @@ The roots use partial S3 backend configuration. Future operators must supply the
 
 The following names are architectural targets only. They are intentionally not empty modules and are not created until their resources are in scope:
 
-`app-cluster`, `data-host`, `database`, `load-balancer`, `api-gateway`, `ecr`, `secrets`, `parameters`, `web-hosting`, `storage`.
+`data-host`, `database`, `load-balancer`, `api-gateway`, `ecr`, `secrets`, `parameters`, `web-hosting`, `storage`.
 
-`platform`, `network` and `security` are already non-empty foundation modules. They remain intentionally small; no ECS-on-EC2, Auto Scaling Group, Data Host, NAT Gateway, NLB, CloudFront or new endpoint family was introduced by this transition.
+`platform`, `network`, `security` and `app-cluster` are already non-empty modules. `app-cluster` is conditional and is only selected when `deployment.runtime = "ec2"`; no Data Host, NAT Gateway, CloudFront or new default endpoint family was introduced.
 
 Existing functional code stays in place until a later change can replace it with equivalent behavior and acceptance criteria.
 

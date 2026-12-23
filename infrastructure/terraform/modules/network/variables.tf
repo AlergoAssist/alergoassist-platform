@@ -49,3 +49,8 @@ variable "shared_vpc_id" {
 variable "shared_cidr" {
   type = string
 }
+
+variable "nat_enabled" {
+  type    = bool
+  default = false
+}

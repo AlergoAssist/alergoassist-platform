@@ -165,7 +165,6 @@ run "cold_idle" {
       length(aws_appautoscaling_target.app) == 0, length(aws_appautoscaling_policy.app) == 0,
       length(aws_lb.app) == 0, length(aws_apigatewayv2_api.app) == 0,
       length(aws_apigatewayv2_vpc_link.app) == 0, length(aws_cloudwatch_log_group.http_api) == 0,
-      length(aws_instance.app) == 0,
     ])
     error_message = "Default idle must create no workload, database, ingress or endpoint resources."
   }
