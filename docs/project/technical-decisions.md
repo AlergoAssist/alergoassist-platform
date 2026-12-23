@@ -26,6 +26,7 @@
 | Keep Cloudflare Pages during migration | Pages Functions currently cover behavior S3 cannot provide, including proxy/authentication, cookies, CSRF and gRPC-Web handling | Confirmed; migration pending |
 | Publish non-sensitive deployment contracts in SSM | The new `parameters` module publishes only IDs, names, ARNs and endpoints under `/alergoassist/<environment>/`; Secrets Manager remains the only credential store | Implemented offline |
 | Omit unavailable-resource parameters | QA inactive and unconfigured capabilities publish no ECS, ASG, ALB, API Gateway or RDS parameter; persistent network references remain available | Implemented offline |
+| Close the integrated Terraform foundation | Validate all roots with disabled backends and run every existing Terraform test once after the 2.1-2.7 changes; no AWS plan or state operation is part of this closure | Validated offline; AWS validation pending |
 
 ## IAM boundary
 

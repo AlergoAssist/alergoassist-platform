@@ -21,6 +21,7 @@
 - The existing QA release bucket now exposes private storage prefixes for Web ingress material, artifacts and backups with configurable lifecycle retention.
 - `web-hosting` keeps the existing CloudFront path but requires explicit `enable_cloudfront = true`; the default creates no CloudFront edge resources.
 - `parameters` publishes non-sensitive network, security, ECS, ASG, ALB, API Gateway and RDS references under environment-scoped SSM paths.
+- The integrated Terraform suite passed offline after phases 2.1 through 2.7; no AWS resources were contacted or changed.
 
 ## Validated offline
 
@@ -32,6 +33,7 @@
 - Environment tests cover the extracted ALB/API Gateway resources, the optional NLB compatibility path and QA inactive ALB removal.
 - Web-hosting and QA release tests cover the CloudFront opt-in and private versioned storage lifecycle contract.
 - `parameters` tests cover enabled-only publication, and the affected `environment` suite passes with QA inactive/resource absence behavior preserved.
+- Final Phase 2.8 validation: 52 Terraform tests passed and 0 failed across all test-bearing modules; all five roots validated with `-backend=false`.
 
 These results use mocked providers and backend-disabled local initialization. They do not prove AWS behavior.
 
@@ -55,6 +57,7 @@ These results use mocked providers and backend-disabled local initialization. Th
 - Validate the S3 upload/read lifecycle and CloudFront HTTPS edge in AWS after an approved frontend migration design.
 - Preserve Cloudflare Pages until a replacement for Pages Functions proves HTTPS, cookies, JWT, CSRF, CORS and gRPC-Web compatibility.
 - Update CI/CD later to read the exported parameter names and keep service deployment separate from Terraform lifecycle; workflows were intentionally not changed.
+- Turborepo service catalog integration, per-service CI/CD ownership transfer and deployment orchestration remain pending contracts; the existing catalog and workflows were preserved.
 
 ## CI/CD compatibility
 
