@@ -30,6 +30,13 @@
 | Use npm workspaces with Turborepo | The root workspace contains the existing frontend and one metadata package per backend microservice; Maven, Gradle and Cargo remain the specialized build tools | Implemented locally; CI adoption pending |
 | Keep one root npm lockfile | The root `package-lock.json` is the dependency contract for workspace installation; the existing frontend lockfile remains a compatibility consumer until CI is migrated deliberately | Implemented locally; CI migration pending |
 | Pin native Linux frontend bindings | `lightningcss-linux-x64-gnu` and `lightningcss-linux-x64-musl` are explicit optional root dependencies so Linux installation does not rely on incidental transitive resolution | Implemented locally; Linux CI verification pending |
+| Use the catalog for CI selection | CI derives the affected backend matrix and frontend gate from `.github/qa-services.json`; root workspace changes select all workspace consumers | Implemented offline |
+| Keep CI responsibilities separate | CI validates and builds affected components; a later CD layer may publish ECR images, invoke Terraform preflight and record releases without moving Terraform ownership into Turborepo | Implemented in structure; CD migration pending |
+| Do not solve Testcontainers 401 in source | Ryuk authentication requires an approved external registry credential or runner configuration; CI must fail closed rather than disable Ryuk or tests | Blocked pending secure external credential/configuration |
+
+## CI/CD boundary
+
+The intended delivery sequence remains separate and is not implemented in this phase: the catalog selects affected services, CI runs their tests and builds, a future release job publishes immutable ECR images, Terraform performs its approved preflight/apply lifecycle, and a release job records the service/image baseline. Turborepo coordinates workspace tasks only; it does not own Terraform state, AWS credentials or release promotion.
 
 ## IAM boundary
 

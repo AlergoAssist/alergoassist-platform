@@ -23,6 +23,8 @@
 - `parameters` publishes non-sensitive network, security, ECS, ASG, ALB, API Gateway and RDS references under environment-scoped SSM paths.
 - The integrated Terraform suite passed offline after phases 2.1 through 2.7; no AWS resources were contacted or changed.
 - Turborepo workspace metadata is integrated locally with the existing frontend and four backend service packages; the QA service catalog remains the only service catalog.
+- CI now derives affected services and frontend execution from the single catalog, installs the root workspace lockfile, and invokes Maven verification through Turborepo for selected backend services.
+- `frontend/package-lock.json` was removed after all workflow consumers were migrated to the root lockfile; Newman keeps its independent functional-test lockfile.
 
 ## Validated offline
 
@@ -36,6 +38,7 @@
 - `parameters` tests cover enabled-only publication, and the affected `environment` suite passes with QA inactive/resource absence behavior preserved.
 - Final Phase 2.8 validation: 52 Terraform tests passed and 0 failed across all test-bearing modules; all five roots validated with `-backend=false`.
 - Phase 3.2 local validation: root `npm ci` installed 313 packages, `npm run graph` detected five workspaces, Lightning CSS loaded on Linux x64, the frontend build passed, and the Identity Maven build passed through Turbo.
+- Phase 4.1 affected validation: catalog/workflow tests passed 38/38 with 2 local `jq`-dependent cases skipped, `actionlint` passed all workflows, root `npm ci` passed with an isolated temporary cache, Turbo graph passed, and the selective Identity build passed.
 
 These results use mocked providers and backend-disabled local initialization. They do not prove AWS behavior.
 
@@ -61,7 +64,9 @@ These results use mocked providers and backend-disabled local initialization. Th
 - Update CI/CD later to read the exported parameter names and keep service deployment separate from Terraform lifecycle; workflows were intentionally not changed.
 - Turborepo service catalog integration, per-service CI/CD ownership transfer and deployment orchestration remain pending contracts; the existing catalog and workflows were preserved.
 - The PR #49 backend failures were historical Testcontainers registry authentication failures (`testcontainers/ryuk:0.14.0`, HTTP 401); the PR frontend failure was a missing Linux Lightning CSS native module. Neither was hidden by disabling Ryuk or security controls.
-- The root lockfile is ready locally, but CI still has a separate frontend `npm ci` consumer and must migrate deliberately before the old lockfile can be retired.
+- CI consumers now use the root lockfile; the separate frontend lockfile has been removed, while Newman retains its independent lockfile by design.
+- Testcontainers Ryuk remains blocked in hosted CI by HTTP 401 while pulling `testcontainers/ryuk:0.14.0`; no credential was added and Ryuk was not disabled.
+- CD remains structurally separated: future ECR publication, Terraform preflight/apply, and release recording must consume the catalog and approved SSM contracts without making Turborepo the owner of infrastructure state.
 
 ## CI/CD compatibility
 

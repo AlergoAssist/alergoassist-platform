@@ -8,7 +8,6 @@
     "backend/**/pom.xml",
     "backend/.mvn/**",
     "frontend/package.json",
-    "frontend/package-lock.json",
     "frontend/vite.config.ts",
     "frontend/tsconfig*.json",
     "frontend/src-tauri/Cargo.toml",
@@ -18,6 +17,10 @@
     "build": {
       "dependsOn": [],
       "outputs": ["target/**", "dist/**", "desktop-dist/**"]
+    },
+    "verify": {
+      "cache": false,
+      "outputs": ["target/**"]
     },
     "test": {
       "cache": false,

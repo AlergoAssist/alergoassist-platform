@@ -2,6 +2,7 @@
   "version": 1,
   "catalogPath": ".github/qa-services.json",
   "sharedBackendPaths": ["backend/pom.xml"],
+  "sharedWorkspacePaths": ["package.json", "package-lock.json", "turbo.json"],
   "frontendPaths": ["frontend"],
   "infrastructurePaths": ["infrastructure/terraform"],
   "validationServices": [],
