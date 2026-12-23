@@ -28,7 +28,7 @@ jobs:
       - id: catalog
         name: Validate the explicit QA service catalog
         run: |
-          node --test scripts/ci/qa-service-catalog.test.mjs scripts/ci/validate-qa-ecs-plan.test.mjs scripts/ci/summarize-qa-plan.test.mjs scripts/ci/qa-release-freshness.test.mjs scripts/ci/terraform-qa-workflow.test.mjs scripts/ci/verify-qa-ecs-tasks.test.mjs scripts/ci/cd-qa-bootstrap.test.mjs scripts/ci/ecs-task-definition-input.test.mjs scripts/ci/cd-prod-promotion.test.mjs scripts/ci/release-contract.test.mjs
+          node --test scripts/ci/qa-service-catalog.test.mjs scripts/ci/validate-qa-ecs-plan.test.mjs scripts/ci/summarize-qa-plan.test.mjs scripts/ci/qa-release-freshness.test.mjs scripts/ci/terraform-qa-workflow.test.mjs scripts/ci/verify-qa-ecs-tasks.test.mjs scripts/ci/cd-qa-bootstrap.test.mjs scripts/ci/ecs-task-definition-input.test.mjs scripts/ci/cd-prod-promotion.test.mjs scripts/ci/release-contract.test.mjs scripts/ci/ci-aggregate-contract.test.mjs
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             base="$GITHUB_EVENT_BASE_SHA"
           else
@@ -158,6 +158,39 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  backend_validation:
+    name: Backend Build and Validation
+    if: ${{ always() }}
+    needs: [catalog, secrets, backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the selective backend result
+        env:
+          CATALOG_RESULT: ${{ needs.catalog.result }}
+          SECRETS_RESULT: ${{ needs.secrets.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+          BACKEND_MATRIX: ${{ needs.catalog.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          if [[ "$CATALOG_RESULT" != "success" || "$SECRETS_RESULT" != "success" ]]; then
+            echo "Backend prerequisites failed: catalog=$CATALOG_RESULT secrets=$SECRETS_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$BACKEND_MATRIX" == "[]" ]]; then
+            [[ "$BACKEND_RESULT" == "skipped" ]] || {
+              echo "Backend was expected to be skipped, but result was $BACKEND_RESULT." >&2
+              exit 1
+            }
+            echo "No backend changes were detected; selective backend validation is not required."
+            exit 0
+          fi
+          [[ "$BACKEND_RESULT" == "success" ]] || {
+            echo "Selective backend validation did not succeed: $BACKEND_RESULT" >&2
+            exit 1
+          }
+          echo "All affected backend services passed selective validation."
+
   frontend_web:
     name: frontend-web
     if: needs.catalog.outputs.frontend == 'true'
@@ -239,8 +272,9 @@ jobs:
           ALERGOASSIST_DESKTOP_ENV: local
 
   frontend:
+    name: Frontend Build and Validation
     if: ${{ always() }}
-    needs: [catalog, frontend_web, frontend_desktop]
+    needs: [catalog, secrets, frontend_web, frontend_desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -248,7 +282,13 @@ jobs:
         env:
           WEB_RESULT: ${{ needs.frontend_web.result }}
           DESKTOP_RESULT: ${{ needs.frontend_desktop.result }}
+          CATALOG_RESULT: ${{ needs.catalog.result }}
+          SECRETS_RESULT: ${{ needs.secrets.result }}
         run: |
+          if [[ "$CATALOG_RESULT" != "success" || "$SECRETS_RESULT" != "success" ]]; then
+            echo "Frontend prerequisites failed: catalog=$CATALOG_RESULT secrets=$SECRETS_RESULT"
+            exit 1
+          fi
           if [[ "${{ needs.catalog.outputs.frontend }}" != "true" ]]; then
             echo "No frontend files were affected."
             exit 0
