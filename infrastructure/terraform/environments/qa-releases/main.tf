@@ -48,6 +48,28 @@ variable "release_bucket_name" {
   }
 }
 
+variable "artifact_retention_days" {
+  description = "Retention for replaceable APK, desktop and build artifacts under artifacts/."
+  type        = number
+  default     = 365
+
+  validation {
+    condition     = var.artifact_retention_days >= 1 && var.artifact_retention_days <= 3650 && floor(var.artifact_retention_days) == var.artifact_retention_days
+    error_message = "artifact_retention_days must be a whole number between 1 and 3650."
+  }
+}
+
+variable "backup_retention_days" {
+  description = "Retention for backup objects under backups/."
+  type        = number
+  default     = 365
+
+  validation {
+    condition     = var.backup_retention_days >= 1 && var.backup_retention_days <= 3650 && floor(var.backup_retention_days) == var.backup_retention_days
+    error_message = "backup_retention_days must be a whole number between 1 and 3650."
+  }
+}
+
 resource "aws_s3_bucket" "releases" {
   bucket        = var.release_bucket_name
   force_destroy = false
@@ -92,6 +114,40 @@ resource "aws_s3_bucket_versioning" "releases" {
   }
 }
 
+resource "aws_s3_bucket_lifecycle_configuration" "releases" {
+  bucket = aws_s3_bucket.releases.id
+
+  rule {
+    id     = "expire-replaceable-artifacts"
+    status = "Enabled"
+
+    filter { prefix = "artifacts/" }
+
+    expiration {
+      days = var.artifact_retention_days
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.artifact_retention_days
+    }
+  }
+
+  rule {
+    id     = "expire-backups"
+    status = "Enabled"
+
+    filter { prefix = "backups/" }
+
+    expiration {
+      days = var.backup_retention_days
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.backup_retention_days
+    }
+  }
+}
+
 resource "aws_s3_bucket_policy" "releases" {
   bucket = aws_s3_bucket.releases.id
   policy = jsonencode({
@@ -112,4 +168,13 @@ resource "aws_s3_bucket_policy" "releases" {
 output "release_bucket" {
   description = "Private QA bucket for release JARs and manifests."
   value       = aws_s3_bucket.releases.bucket
+}
+
+output "storage_contract" {
+  description = "Non-secret prefixes for the private QA storage contract."
+  value = {
+    web_ingress = "web-ingress/"
+    artifacts   = "artifacts/"
+    backups     = "backups/"
+  }
 }

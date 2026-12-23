@@ -21,6 +21,9 @@
 | ALB and HTTP API have dedicated modules | `load-balancer` owns the single internal ALB, target groups, listeners and path rules; `api-gateway` owns HTTP API, VPC Link, routes, throttling and access logs | Implemented offline |
 | API Gateway uses ALB by default | The optional legacy NLB integration remains only for the approved private discovery profile; normal HTTP API traffic uses one ALB VPC Link | Implemented offline |
 | QA inactive removes ALB | QA inactive removes ALB and its listeners/target groups while preserving VPC, ECS definitions, databases, secrets and state | Implemented offline; AWS cost behavior pending |
+| Reuse the QA release bucket for storage contracts | `qa-releases` remains the single private bucket for Web ingress material, artifacts and backups; no duplicate storage bucket is introduced | Implemented offline |
+| CloudFront is explicit opt-in | S3 remains private and CloudFront is retained only for the approved HTTPS edge; the default Web configuration creates no CloudFront resources | Implemented offline |
+| Keep Cloudflare Pages during migration | Pages Functions currently cover behavior S3 cannot provide, including proxy/authentication, cookies, CSRF and gRPC-Web handling | Confirmed; migration pending |
 
 ## IAM boundary
 

@@ -65,11 +65,18 @@ variable "active_release" {
   default     = null
 }
 
+variable "enable_cloudfront" {
+  description = "Explicitly enable the existing CloudFront edge after the web migration is approved."
+  type        = bool
+  default     = false
+}
+
 module "web" {
-  source         = "../../modules/web-hosting"
-  environment    = "qa"
-  account_id     = var.authorized_account_id
-  active_release = var.active_release
+  source            = "../../modules/web-hosting"
+  environment       = "qa"
+  account_id        = var.authorized_account_id
+  active_release    = var.active_release
+  enable_cloudfront = var.enable_cloudfront
   site = var.site == null ? null : {
     domain_name     = var.site.domain_name
     api_domain_name = var.site.api_domain_name

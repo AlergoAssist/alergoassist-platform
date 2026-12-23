@@ -36,7 +36,9 @@ run "private_release_bucket" {
   assert {
     condition = (
       one(one(aws_s3_bucket_server_side_encryption_configuration.releases.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
-      aws_s3_bucket_versioning.releases.versioning_configuration[0].status == "Enabled"
+      aws_s3_bucket_versioning.releases.versioning_configuration[0].status == "Enabled" &&
+      aws_s3_bucket_lifecycle_configuration.releases.rule[0].status == "Enabled" &&
+      aws_s3_bucket_lifecycle_configuration.releases.rule[1].status == "Enabled"
     )
     error_message = "The release bucket must use SSE-S3 and keep object versions."
   }

@@ -3,7 +3,7 @@ locals {
   bucket_name = "${local.name}-${var.account_id}"
   bucket_arn  = "arn:aws:s3:::${local.bucket_name}"
   origin_id   = "private-web-bucket"
-  enabled     = var.site != null && var.active_release != null
+  enabled     = var.enable_cloudfront && var.site != null && var.active_release != null
 }
 
 # Academy denies the provider's Object Lock read on aws_s3_bucket in QA.
@@ -43,6 +43,7 @@ resource "aws_s3_bucket_versioning" "web" {
 }
 
 resource "aws_cloudfront_origin_access_control" "web" {
+  count                             = local.enabled ? 1 : 0
   name                              = local.name
   origin_access_control_origin_type = "s3"
   signing_behavior                  = "always"
@@ -50,6 +51,7 @@ resource "aws_cloudfront_origin_access_control" "web" {
 }
 
 resource "aws_cloudfront_cache_policy" "web" {
+  count       = local.enabled ? 1 : 0
   name        = local.name
   min_ttl     = 0
   default_ttl = 0
@@ -74,7 +76,8 @@ resource "aws_cloudfront_cache_policy" "web" {
 }
 
 resource "aws_cloudfront_response_headers_policy" "web" {
-  name = local.name
+  count = local.enabled ? 1 : 0
+  name  = local.name
 
   security_headers_config {
     content_security_policy {
@@ -106,6 +109,7 @@ resource "aws_cloudfront_response_headers_policy" "web" {
 }
 
 resource "aws_cloudfront_function" "web" {
+  count   = local.enabled ? 1 : 0
   name    = local.name
   runtime = "cloudfront-js-2.0"
   publish = true
@@ -116,7 +120,7 @@ resource "aws_cloudfront_function" "web" {
 }
 
 resource "aws_cloudfront_trust_store" "web" {
-  count = var.site == null ? 0 : 1
+  count = local.enabled ? 1 : 0
   name  = local.name
 
   ca_certificates_bundle_source {
@@ -130,7 +134,8 @@ resource "aws_cloudfront_trust_store" "web" {
 }
 
 resource "aws_cloudfront_distribution" "web" {
-  enabled         = local.enabled
+  count           = local.enabled ? 1 : 0
+  enabled         = true
   aliases         = var.site == null ? [] : [var.site.domain_name]
   comment         = local.name
   is_ipv6_enabled = true
@@ -140,7 +145,7 @@ resource "aws_cloudfront_distribution" "web" {
   origin {
     domain_name              = "${local.bucket_name}.s3.us-east-1.amazonaws.com"
     origin_id                = local.origin_id
-    origin_access_control_id = aws_cloudfront_origin_access_control.web.id
+    origin_access_control_id = aws_cloudfront_origin_access_control.web[0].id
 
     s3_origin_config {
       origin_access_identity = ""
@@ -153,12 +158,12 @@ resource "aws_cloudfront_distribution" "web" {
     allowed_methods            = ["GET", "HEAD"]
     cached_methods             = ["GET", "HEAD"]
     compress                   = true
-    cache_policy_id            = aws_cloudfront_cache_policy.web.id
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.web.id
+    cache_policy_id            = aws_cloudfront_cache_policy.web[0].id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.web[0].id
 
     function_association {
       event_type   = "viewer-request"
-      function_arn = aws_cloudfront_function.web.arn
+      function_arn = aws_cloudfront_function.web[0].arn
     }
   }
 
@@ -203,7 +208,7 @@ resource "aws_s3_bucket_policy" "web" {
   bucket = local.bucket_name
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "DenyInsecureTransport"
         Effect    = "Deny"
@@ -213,18 +218,16 @@ resource "aws_s3_bucket_policy" "web" {
         Condition = {
           Bool = { "aws:SecureTransport" = "false" }
         }
-      },
-      {
+        }], local.enabled ? [{
         Sid       = "ReadPublishedWebContent"
         Effect    = "Allow"
         Principal = { Service = "cloudfront.amazonaws.com" }
         Action    = "s3:GetObject"
         Resource  = ["${local.bucket_arn}/releases/*/index.html", "${local.bucket_arn}/releases/*/assets/*"]
         Condition = {
-          StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.web.arn }
+          StringEquals = { "AWS:SourceArn" = try(aws_cloudfront_distribution.web[0].arn, null) }
         }
-      }
-    ]
+    }] : [])
   })
 }
 
@@ -235,12 +238,12 @@ output "web_bucket" {
 
 output "distribution_id" {
   description = "CloudFront distribution ID for readiness checks."
-  value       = aws_cloudfront_distribution.web.id
+  value       = try(aws_cloudfront_distribution.web[0].id, null)
 }
 
 output "distribution_dns_name" {
   description = "CloudFront DNS target for the approved proxied Cloudflare Web record."
-  value       = aws_cloudfront_distribution.web.domain_name
+  value       = try(aws_cloudfront_distribution.web[0].domain_name, null)
 }
 
 output "active_release" {

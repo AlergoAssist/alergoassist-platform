@@ -68,3 +68,9 @@ variable "active_release" {
     error_message = "An active Web release requires the approved site configuration and a lowercase 40-character Git SHA."
   }
 }
+
+variable "enable_cloudfront" {
+  description = "Explicit opt-in for the existing CloudFront HTTPS edge."
+  type        = bool
+  default     = false
+}

@@ -10,8 +10,7 @@ run "disabled_without_public_inputs" {
 
   assert {
     condition = (
-      !aws_cloudfront_distribution.web.enabled &&
-      length(aws_cloudfront_distribution.web.aliases) == 0 &&
+      length(aws_cloudfront_distribution.web) == 0 &&
       length(aws_cloudfront_trust_store.web) == 0 &&
       output.web_bucket == "alergoassist-qa-web-533267218013"
     )
@@ -23,7 +22,7 @@ run "private_origin_and_cloudflare_mtls" {
   command = plan
 
   override_resource {
-    target          = aws_cloudfront_distribution.web
+    target          = aws_cloudfront_distribution.web[0]
     override_during = plan
     values = {
       arn = "arn:aws:cloudfront::533267218013:distribution/EQA123"
@@ -31,7 +30,8 @@ run "private_origin_and_cloudflare_mtls" {
   }
 
   variables {
-    active_release = "dc2eac93410388840ced2eff31bd85025286973a"
+    active_release    = "dc2eac93410388840ced2eff31bd85025286973a"
+    enable_cloudfront = true
     site = {
       domain_name     = "web.example.test"
       api_domain_name = "api.example.test"
@@ -59,9 +59,9 @@ run "private_origin_and_cloudflare_mtls" {
 
   assert {
     condition = (
-      aws_cloudfront_origin_access_control.web.signing_behavior == "always" &&
-      aws_cloudfront_origin_access_control.web.signing_protocol == "sigv4" &&
-      one(aws_cloudfront_distribution.web.origin).domain_name == "alergoassist-qa-web-533267218013.s3.us-east-1.amazonaws.com" &&
+      aws_cloudfront_origin_access_control.web[0].signing_behavior == "always" &&
+      aws_cloudfront_origin_access_control.web[0].signing_protocol == "sigv4" &&
+      one(aws_cloudfront_distribution.web[0].origin).domain_name == "alergoassist-qa-web-533267218013.s3.us-east-1.amazonaws.com" &&
       jsondecode(aws_s3_bucket_policy.web.policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false" &&
       jsondecode(aws_s3_bucket_policy.web.policy).Statement[1].Principal.Service == "cloudfront.amazonaws.com" &&
       jsondecode(aws_s3_bucket_policy.web.policy).Statement[1].Action == "s3:GetObject" &&
@@ -76,17 +76,17 @@ run "private_origin_and_cloudflare_mtls" {
 
   assert {
     condition = (
-      aws_cloudfront_distribution.web.enabled &&
-      one(aws_cloudfront_distribution.web.aliases) == "web.example.test" &&
-      one(aws_cloudfront_distribution.web.viewer_mtls_config).mode == "verify" &&
-      !one(one(aws_cloudfront_distribution.web.viewer_mtls_config).trust_store_config).ignore_certificate_expiry &&
-      one(aws_cloudfront_distribution.web.viewer_certificate).minimum_protocol_version == "TLSv1.2_2021" &&
-      one(aws_cloudfront_distribution.web.default_cache_behavior).viewer_protocol_policy == "https-only" &&
-      toset(one(aws_cloudfront_distribution.web.default_cache_behavior).allowed_methods) == toset(["GET", "HEAD"]) &&
+      aws_cloudfront_distribution.web[0].enabled &&
+      one(aws_cloudfront_distribution.web[0].aliases) == "web.example.test" &&
+      one(aws_cloudfront_distribution.web[0].viewer_mtls_config).mode == "verify" &&
+      !one(one(aws_cloudfront_distribution.web[0].viewer_mtls_config).trust_store_config).ignore_certificate_expiry &&
+      one(aws_cloudfront_distribution.web[0].viewer_certificate).minimum_protocol_version == "TLSv1.2_2021" &&
+      one(aws_cloudfront_distribution.web[0].default_cache_behavior).viewer_protocol_policy == "https-only" &&
+      toset(one(aws_cloudfront_distribution.web[0].default_cache_behavior).allowed_methods) == toset(["GET", "HEAD"]) &&
       one(one(aws_cloudfront_trust_store.web[0].ca_certificates_bundle_source).ca_certificates_bundle_s3_location).version == "mock-version" &&
-      aws_cloudfront_cache_policy.web.min_ttl == 0 &&
-      one(one(aws_cloudfront_cache_policy.web.parameters_in_cache_key_and_forwarded_to_origin).cookies_config).cookie_behavior == "none" &&
-      length(aws_cloudfront_distribution.web.custom_error_response) == 0 &&
+      aws_cloudfront_cache_policy.web[0].min_ttl == 0 &&
+      one(one(aws_cloudfront_cache_policy.web[0].parameters_in_cache_key_and_forwarded_to_origin).cookies_config).cookie_behavior == "none" &&
+      length(aws_cloudfront_distribution.web[0].custom_error_response) == 0 &&
       output.active_release == "dc2eac93410388840ced2eff31bd85025286973a"
     )
     error_message = "Publication must require Cloudflare mTLS, HTTPS, and a verified release while respecting origin cache controls."
@@ -112,7 +112,7 @@ run "production_module_reuse" {
   }
 
   assert {
-    condition     = output.web_bucket == "alergoassist-prod-web-767398101419" && !aws_cloudfront_distribution.web.enabled
+    condition     = output.web_bucket == "alergoassist-prod-web-767398101419" && length(aws_cloudfront_distribution.web) == 0
     error_message = "The module must derive a separate bucket and default to a disabled distribution for PROD."
   }
 }
