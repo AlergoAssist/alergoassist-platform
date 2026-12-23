@@ -92,6 +92,24 @@ resource "terraform_data" "guardrails" {
       error_message = "Select a supported runtime and database isolation mode."
     }
     precondition {
+      condition     = var.name != "qa" || local.isolation == "logical"
+      error_message = "QA uses one shared physical RDS instance with logical database and role isolation."
+    }
+    precondition {
+      condition     = var.name != "qa" || !local.settings.database_multi_az
+      error_message = "QA RDS is Single-AZ in this phase; enable Multi-AZ only for the approved PROD profile."
+    }
+    precondition {
+      condition = (
+        local.settings.database_allocated_storage >= 20 &&
+        floor(local.settings.database_allocated_storage) == local.settings.database_allocated_storage &&
+        local.settings.database_backup_retention >= 0 &&
+        local.settings.database_backup_retention <= 35 &&
+        floor(local.settings.database_backup_retention) == local.settings.database_backup_retention
+      )
+      error_message = "Database storage must be a whole number of at least 20 GiB and backup retention must be 0..35 whole days."
+    }
+    precondition {
       condition     = (!local.settings.route_peering || local.settings.request_peering) && (local.settings.ad == null || local.settings.route_peering) && (local.settings.bastion_ip == null || local.settings.route_peering)
       error_message = "Enable peering routes only after acceptance. AD and Bastion require peering routes."
     }

@@ -1,16 +1,18 @@
 module "database" {
-  source          = "../database"
-  count           = local.settings.databases ? 1 : 0
-  name            = local.name
-  is_prod         = var.name == "prod"
-  vpc_id          = module.network.vpc_id
-  subnet_ids      = values(module.network.data_subnet_ids)
-  app_groups      = module.security.app_security_group_ids
-  bastion_ip      = local.settings.bastion_ip
-  physical        = local.isolation == "physical"
-  instance_class  = local.settings.database_class
-  multi_az        = local.settings.database_multi_az
-  log_kms_key_arn = local.settings.log_kms_key_arn
+  source                  = "../database"
+  count                   = local.settings.databases ? 1 : 0
+  name                    = local.name
+  is_prod                 = var.name == "prod"
+  vpc_id                  = module.network.vpc_id
+  subnet_ids              = values(module.network.data_subnet_ids)
+  app_groups              = module.security.app_security_group_ids
+  bastion_ip              = local.settings.bastion_ip
+  physical                = local.isolation == "physical"
+  instance_class          = local.settings.database_class
+  multi_az                = local.settings.database_multi_az
+  allocated_storage       = local.settings.database_allocated_storage
+  backup_retention_period = local.settings.database_backup_retention
+  log_kms_key_arn         = local.settings.log_kms_key_arn
 }
 
 resource "aws_secretsmanager_secret" "application" {

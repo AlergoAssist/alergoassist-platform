@@ -447,29 +447,30 @@ resource "aws_ecs_service" "app" {
 
 output "handoff" {
   value = {
-    vpc_id                = local.vpc_id
-    peering_id            = module.network.peering_id
-    nat_gateway_id        = module.network.nat_gateway_id
-    vpc_cidr              = var.cidr
-    application_subnets   = values(module.network.app_subnet_cidrs)
-    application_sg_ids    = module.security.app_security_group_ids
-    database_isolation    = local.isolation
-    databases             = try(module.database[0].services, {})
-    database_admin_arns   = try(module.database[0].admin_secrets, {})
-    database_instances    = try(module.database[0].instance_ids, {})
-    runtime_secret_arns   = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
-    private_dns           = local.active_runtime ? { for service in local.services : service => "${service}.${local.namespace}" } : {}
-    ec2_instance_ids      = {}
-    ec2_workloads         = local.ec2 ? local.workloads : {}
-    ecs_cluster           = try(aws_ecs_cluster.app[0].name, module.app_cluster.cluster_name)
-    ecs_services          = merge({ for service, config in aws_ecs_service.app : service => config.name }, module.app_cluster.service_names)
-    ec2_capacity_provider = module.app_cluster.capacity_provider_name
-    ec2_autoscaling_group = module.app_cluster.autoscaling_group_name
-    interface_endpoints   = { for name, endpoint in aws_vpc_endpoint.interface : name => endpoint.id }
-    internal_alb_arn      = try(aws_lb.app[0].arn, null)
-    target_group_arns     = { for service, group in aws_lb_target_group.app : service => group.arn }
-    http_api_id           = try(aws_apigatewayv2_api.app[0].id, null)
-    vpc_link_id           = try(aws_apigatewayv2_vpc_link.app[0].id, null)
-    log_groups            = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
+    vpc_id                    = local.vpc_id
+    peering_id                = module.network.peering_id
+    nat_gateway_id            = module.network.nat_gateway_id
+    vpc_cidr                  = var.cidr
+    application_subnets       = values(module.network.app_subnet_cidrs)
+    application_sg_ids        = module.security.app_security_group_ids
+    database_isolation        = local.isolation
+    databases                 = try(module.database[0].services, {})
+    logical_database_contract = try(module.database[0].logical_database_contract, {})
+    database_admin_arns       = try(module.database[0].admin_secrets, {})
+    database_instances        = try(module.database[0].instance_ids, {})
+    runtime_secret_arns       = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
+    private_dns               = local.active_runtime ? { for service in local.services : service => "${service}.${local.namespace}" } : {}
+    ec2_instance_ids          = {}
+    ec2_workloads             = local.ec2 ? local.workloads : {}
+    ecs_cluster               = try(aws_ecs_cluster.app[0].name, module.app_cluster.cluster_name)
+    ecs_services              = merge({ for service, config in aws_ecs_service.app : service => config.name }, module.app_cluster.service_names)
+    ec2_capacity_provider     = module.app_cluster.capacity_provider_name
+    ec2_autoscaling_group     = module.app_cluster.autoscaling_group_name
+    interface_endpoints       = { for name, endpoint in aws_vpc_endpoint.interface : name => endpoint.id }
+    internal_alb_arn          = try(aws_lb.app[0].arn, null)
+    target_group_arns         = { for service, group in aws_lb_target_group.app : service => group.arn }
+    http_api_id               = try(aws_apigatewayv2_api.app[0].id, null)
+    vpc_link_id               = try(aws_apigatewayv2_vpc_link.app[0].id, null)
+    log_groups                = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
   }
 }

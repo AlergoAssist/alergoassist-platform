@@ -13,6 +13,11 @@
 | QA NAT is conditional | A single NAT path is cheaper than nine Interface Endpoints for the economic QA profile, but is only prepared, not deployed | Implemented offline |
 | Private endpoints remain optional | They remain available when `private_endpoints=true`; they are not created together with the NAT profile | Implemented offline |
 | Shared is a separate owner | Peering acceptance, return routes, AD and Bastion remain Shared responsibilities | Confirmed; unchanged |
+| QA uses logical database isolation | One private Single-AZ RDS instance is shared physically; each enabled service keeps its own database and role contract | Implemented offline |
+| PROD database isolation remains configurable | The same module supports logical or physical placement and independently configurable Multi-AZ capacity | Implemented offline; no PROD resources provisioned |
+| Database capacity is environment input | Allocated storage and backup retention are explicit deployment inputs with RDS bounds | Implemented offline |
+| PostgreSQL bootstrap runs from the approved private operator path | A PowerShell/psql bootstrap reads Secrets Manager values without putting them in Terraform, arguments or repository files and reconciles roles, databases and grants idempotently | Implemented offline; real RDS execution pending |
+| RDS stop is an operational action | Terraform preserves protected RDS resources; AWS stop/restart scheduling and the seven-day automatic restart are documented outside Terraform | Documented; AWS validation pending |
 
 ## IAM boundary
 

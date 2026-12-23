@@ -9,6 +9,12 @@
 - IAM roles are separated in the EC2 task contract.
 - Explicit DNS, database, service, AD, endpoint and optional NAT egress rules are defined.
 - Conditional QA NAT resources are prepared but disabled by default.
+- The database module now accepts allocated storage and backup retention inputs and exposes a non-secret logical database contract.
+- QA is guarded to use one physically shared RDS instance with logical database and role names per enabled service.
+- PROD may use logical or physical isolation and independently configured storage, retention and Multi-AZ settings; no PROD resources are provisioned.
+- RDS remains private, encrypted, TLS-enforced, deletion-protected and backed up; QA inactive does not remove the database resource.
+- A private Bastion-operated PostgreSQL bootstrap script reconciles service roles, databases, ownership, schema grants and cross-service membership revokes without adding AWS resources.
+- QA RDS stop/start commands and the seven-day automatic restart behavior are documented.
 
 ## Validated offline
 
@@ -16,6 +22,7 @@
 - Phase 2.3.1 affected suites: `app-cluster` 4 passed and `environment` 29 passed.
 - Root `terraform validate` passed for QA, PROD, QA releases, QA web and Shared after the current changes.
 - `terraform fmt -check -recursive` and `git diff --check` passed after the current changes.
+- Database module tests cover QA one-instance logical placement and PROD physical placement with independent capacity inputs.
 
 These results use mocked providers and backend-disabled local initialization. They do not prove AWS behavior.
 
@@ -25,6 +32,8 @@ These results use mocked providers and backend-disabled local initialization. Th
 - No remote backend was initialized.
 - NAT, EIP, Internet Gateway and public NAT subnet are only conditional Terraform resources.
 - ECS private control-plane endpoints `ecs`, `ecs-agent` and `ecs-telemetry` were not added automatically.
+- PostgreSQL bootstrap has not been executed against RDS; only the script syntax and offline configuration have been validated.
+- No RDS stop/restart operation was executed; Terraform cannot safely model an in-place stop without an approved external scheduler/operator.
 
 ## Pending
 
@@ -32,6 +41,8 @@ These results use mocked providers and backend-disabled local initialization. Th
 - Confirm whether QA external service calls require the NAT profile.
 - Confirm ENI density and practical CPU/memory capacity for the selected instance type.
 - Confirm the complete professor rubric and submission requirements.
+- Execute the approved bootstrap against QA RDS and verify Flyway, TLS, ownership and cross-service denial.
+- Execute and observe the QA RDS stop/restart runbook in an approved AWS window.
 
 ## CI/CD compatibility
 

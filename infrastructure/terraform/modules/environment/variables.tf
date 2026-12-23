@@ -27,6 +27,8 @@ variable "deployment" {
     database_isolation            = optional(string)
     database_class                = optional(string, "db.t4g.micro")
     database_multi_az             = optional(bool, false)
+    database_allocated_storage    = optional(number, 20)
+    database_backup_retention     = optional(number, 14)
     runtime                       = optional(string, "none")
     appointment_enabled           = optional(bool, false)
     consultation_enabled          = optional(bool, false)
