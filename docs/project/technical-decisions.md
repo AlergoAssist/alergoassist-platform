@@ -27,6 +27,9 @@
 | Publish non-sensitive deployment contracts in SSM | The new `parameters` module publishes only IDs, names, ARNs and endpoints under `/alergoassist/<environment>/`; Secrets Manager remains the only credential store | Implemented offline |
 | Omit unavailable-resource parameters | QA inactive and unconfigured capabilities publish no ECS, ASG, ALB, API Gateway or RDS parameter; persistent network references remain available | Implemented offline |
 | Close the integrated Terraform foundation | Validate all roots with disabled backends and run every existing Terraform test once after the 2.1-2.7 changes; no AWS plan or state operation is part of this closure | Validated offline; AWS validation pending |
+| Use npm workspaces with Turborepo | The root workspace contains the existing frontend and one metadata package per backend microservice; Maven, Gradle and Cargo remain the specialized build tools | Implemented locally; CI adoption pending |
+| Keep one root npm lockfile | The root `package-lock.json` is the dependency contract for workspace installation; the existing frontend lockfile remains a compatibility consumer until CI is migrated deliberately | Implemented locally; CI migration pending |
+| Pin native Linux frontend bindings | `lightningcss-linux-x64-gnu` and `lightningcss-linux-x64-musl` are explicit optional root dependencies so Linux installation does not rely on incidental transitive resolution | Implemented locally; Linux CI verification pending |
 
 ## IAM boundary
 
