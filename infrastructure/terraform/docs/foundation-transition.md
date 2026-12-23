@@ -12,6 +12,10 @@
 
 `modules/platform` is a real contract module. It validates the environment name, the explicit authorized account ID and the QA active/inactive mode, then passes normalized non-secret metadata to the existing environment module. It does not create AWS resources.
 
+`modules/network` now owns the environment VPC, application/data subnets and route tables, the default-deny VPC security group, the optional Shared peering request and the environment-side Shared routes and private AD DNS record. `modules/security` now owns the application security groups and their least-privilege service, Bastion and AD rules. The existing `modules/environment` still owns the resources that have not yet been extracted, including endpoints, runtime, load balancer, API Gateway, database invocation and flow-log delivery.
+
+The extraction uses Terraform `moved` blocks in `modules/environment/moved.tf` to document the old-to-new addresses. No state migration, import or remote backend initialization was performed. The Shared root and Shared resources remain outside this transition.
+
 The existing environment module now understands `qa_mode`:
 
 - `active` preserves the current `start_fargate` behavior;
@@ -24,7 +28,9 @@ The roots use partial S3 backend configuration. Future operators must supply the
 
 The following names are architectural targets only. They are intentionally not empty modules and are not created until their resources are in scope:
 
-`platform`, `network`, `security`, `app-cluster`, `data-host`, `database`, `load-balancer`, `api-gateway`, `ecr`, `secrets`, `parameters`, `web-hosting`, `storage`.
+`app-cluster`, `data-host`, `database`, `load-balancer`, `api-gateway`, `ecr`, `secrets`, `parameters`, `web-hosting`, `storage`.
+
+`platform`, `network` and `security` are already non-empty foundation modules. They remain intentionally small; no ECS-on-EC2, Auto Scaling Group, Data Host, NAT Gateway, NLB, CloudFront or new endpoint family was introduced by this transition.
 
 Existing functional code stays in place until a later change can replace it with equivalent behavior and acceptance criteria.
 

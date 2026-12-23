@@ -92,14 +92,14 @@ resource "aws_security_group" "alb" {
   count       = local.load_balancer ? 1 : 0
   name        = "${local.name}-alb"
   description = "Internal HTTPS load balancer"
-  vpc_id      = aws_vpc.this.id
+  vpc_id      = local.vpc_id
 }
 
 resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
   for_each                     = local.load_balancer ? local.ingress_ports : {}
   description                  = "ALB HTTPS and health checks to ${each.key}"
   security_group_id            = aws_security_group.alb[0].id
-  referenced_security_group_id = aws_security_group.app[each.key].id
+  referenced_security_group_id = local.app_security_group_ids[each.key]
   ip_protocol                  = "tcp"
   from_port                    = each.value
   to_port                      = each.value
@@ -108,7 +108,7 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
 resource "aws_vpc_security_group_ingress_rule" "app_from_alb" {
   for_each                     = local.load_balancer ? local.ingress_ports : {}
   description                  = "HTTPS from the internal ALB to ${each.key}"
-  security_group_id            = aws_security_group.app[each.key].id
+  security_group_id            = local.app_security_group_ids[each.key]
   referenced_security_group_id = aws_security_group.alb[0].id
   ip_protocol                  = "tcp"
   from_port                    = each.value
@@ -120,7 +120,7 @@ resource "aws_lb" "app" {
   name                       = local.name
   internal                   = true
   load_balancer_type         = "application"
-  subnets                    = [for subnet in aws_subnet.app : subnet.id]
+  subnets                    = [for subnet in local.app_subnets : subnet.id]
   security_groups            = [aws_security_group.alb[0].id]
   drop_invalid_header_fields = true
   desync_mitigation_mode     = local.qa_pages ? "defensive" : "strictest"
@@ -132,7 +132,7 @@ resource "aws_lb_target_group" "app" {
   port                 = each.value
   protocol             = each.key == "consultation" ? "HTTP" : "HTTPS"
   target_type          = "ip"
-  vpc_id               = aws_vpc.this.id
+  vpc_id               = local.vpc_id
   deregistration_delay = 30
 
   health_check {

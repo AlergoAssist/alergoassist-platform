@@ -37,25 +37,25 @@ mock_provider "aws" {
   alias = "plan"
 
   override_resource {
-    target          = aws_subnet.app["0"]
+    target          = module.network.aws_subnet.app["0"]
     override_during = plan
     values          = { id = "subnet-00000000000000001" }
   }
 
   override_resource {
-    target          = aws_subnet.app["1"]
+    target          = module.network.aws_subnet.app["1"]
     override_during = plan
     values          = { id = "subnet-00000000000000002" }
   }
 
   override_resource {
-    target          = aws_security_group.app["identity"]
+    target          = module.security.aws_security_group.app["identity"]
     override_during = plan
     values          = { id = "sg-00000000000000001" }
   }
 
   override_resource {
-    target          = aws_security_group.app["patient"]
+    target          = module.security.aws_security_group.app["patient"]
     override_during = plan
     values          = { id = "sg-00000000000000002" }
   }
@@ -474,7 +474,7 @@ run "qa_operational" {
       aws_lb_target_group.app["identity"].health_check[0].interval == 15,
       aws_lb_target_group.app["patient"].health_check[0].interval == 60,
       aws_lb.app[0].desync_mitigation_mode == "strictest",
-      aws_vpc_security_group_egress_rule.alb_to_app["identity"].referenced_security_group_id == aws_security_group.app["identity"].id,
+      aws_vpc_security_group_egress_rule.alb_to_app["identity"].referenced_security_group_id == module.security.app_security_group_ids["identity"],
       aws_vpc_security_group_egress_rule.alb_to_app["identity"].from_port == 8081,
       aws_vpc_security_group_ingress_rule.app_from_alb["identity"].referenced_security_group_id == aws_security_group.alb[0].id,
       aws_vpc_security_group_ingress_rule.app_from_alb["identity"].from_port == 8081,
@@ -521,11 +521,11 @@ run "prod_ha" {
         one(aws_ecs_service.app[service].load_balancer).target_group_arn == group.arn &&
         aws_vpc_security_group_ingress_rule.app_from_alb[service].from_port == group.port &&
         aws_vpc_security_group_ingress_rule.app_from_alb[service].referenced_security_group_id == aws_security_group.alb[0].id &&
-      aws_vpc_security_group_egress_rule.alb_to_app[service].referenced_security_group_id == aws_security_group.app[service].id]),
+      aws_vpc_security_group_egress_rule.alb_to_app[service].referenced_security_group_id == module.security.app_security_group_ids[service]]),
       aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].referenced_security_group_id == aws_security_group.vpc_link[0].id,
       aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].from_port == 443,
       aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].cidr_ipv4 == null,
-      aws_vpc_security_group_ingress_rule.identity_from_patient.referenced_security_group_id == aws_security_group.app["patient"].id,
+      module.security.identity_patient_rule.patient_security_group_id == module.security.app_security_group_ids["patient"],
       length(aws_lb_listener_rule.api) == 20,
       alltrue(flatten([for rule in aws_lb_listener_rule.api : [
         for condition in rule.condition : [

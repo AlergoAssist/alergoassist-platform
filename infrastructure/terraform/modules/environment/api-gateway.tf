@@ -5,7 +5,7 @@ locals {
   gateway_alb_port         = local.qa_pages ? 80 : 443
   gateway_endpoint         = local.gateway || local.settings.prepare_http_api_endpoint
   gateway_supported_az_ids = toset(["use1-az1", "use1-az2", "use1-az4", "use1-az5", "use1-az6"])
-  gateway_subnets          = local.gateway_nlb ? local.fargate_subnet_ids : [for subnet in aws_subnet.app : subnet.id]
+  gateway_subnets          = local.gateway_nlb ? local.fargate_subnet_ids : [for subnet in local.app_subnets : subnet.id]
   gateway_az_ids           = local.gateway_nlb ? [for key, subnet in local.subnets : subnet.az if tonumber(key) < local.settings.endpoint_az_count] : local.settings.az_ids
   gateway_tls_server_names = local.gateway_nlb ? local.settings.http_api.nlb_tls_server_names : {}
   gateway_service_ports    = local.gateway_nlb ? { for service, port in local.enabled_service_ports : service => port if contains(keys(local.gateway_tls_server_names), service) } : {}
@@ -22,7 +22,7 @@ resource "aws_security_group" "vpc_link" {
   count       = local.gateway ? 1 : 0
   name        = "${local.name}-vpc-link"
   description = local.gateway_nlb ? "API Gateway VPC link egress to the private NLB" : "API Gateway VPC link egress to the internal ALB"
-  vpc_id      = aws_vpc.this.id
+  vpc_id      = local.vpc_id
 }
 
 resource "aws_vpc_security_group_egress_rule" "vpc_link_to_alb" {

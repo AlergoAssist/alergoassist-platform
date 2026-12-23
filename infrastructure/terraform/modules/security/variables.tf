@@ -1,0 +1,31 @@
+variable "name" {
+  type = string
+}
+
+variable "vpc_id" {
+  type = string
+}
+
+variable "services" {
+  type = set(string)
+}
+
+variable "ports" {
+  type = map(number)
+}
+
+variable "bastion_ip" {
+  type     = string
+  nullable = true
+}
+
+variable "ad" {
+  type = object({
+    hostname         = string
+    ip               = string
+    base_dn          = string
+    user_search_base = optional(string, "")
+  })
+  default  = null
+  nullable = true
+}

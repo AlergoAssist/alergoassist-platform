@@ -50,14 +50,14 @@ resource "aws_security_group" "endpoint" {
   count       = local.endpoints ? 1 : 0
   name        = "${local.name}-aws-endpoints"
   description = "Private AWS interface endpoints"
-  vpc_id      = aws_vpc.this.id
+  vpc_id      = local.vpc_id
 }
 
 resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {
   for_each                     = local.endpoints ? local.services : toset([])
   description                  = "HTTPS from the ${each.key} workload"
   security_group_id            = aws_security_group.endpoint[0].id
-  referenced_security_group_id = aws_security_group.app[each.key].id
+  referenced_security_group_id = local.app_security_group_ids[each.key]
   ip_protocol                  = "tcp"
   from_port                    = 443
   to_port                      = 443
@@ -66,7 +66,7 @@ resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {
 resource "aws_vpc_security_group_egress_rule" "app_to_endpoints" {
   for_each                     = local.endpoints ? local.services : toset([])
   description                  = "HTTPS to environment interface endpoints"
-  security_group_id            = aws_security_group.app[each.key].id
+  security_group_id            = local.app_security_group_ids[each.key]
   referenced_security_group_id = aws_security_group.endpoint[0].id
   ip_protocol                  = "tcp"
   from_port                    = 443
@@ -75,21 +75,21 @@ resource "aws_vpc_security_group_egress_rule" "app_to_endpoints" {
 
 resource "aws_vpc_endpoint" "interface" {
   for_each            = local.endpoint_services
-  vpc_id              = aws_vpc.this.id
+  vpc_id              = local.vpc_id
   service_name        = "com.amazonaws.${local.region}.${each.key}"
   vpc_endpoint_type   = "Interface"
   private_dns_enabled = true
-  subnet_ids          = [for key, subnet in aws_subnet.app : subnet.id if tonumber(key) < local.settings.endpoint_az_count]
+  subnet_ids          = [for key, subnet in local.app_subnets : subnet.id if tonumber(key) < local.settings.endpoint_az_count]
   security_group_ids  = [aws_security_group.endpoint[0].id]
   policy              = lookup(local.endpoint_policies, each.key, null)
 }
 
 resource "aws_vpc_endpoint" "s3" {
   count             = local.active_runtime ? 1 : 0
-  vpc_id            = aws_vpc.this.id
+  vpc_id            = local.vpc_id
   service_name      = "com.amazonaws.${local.region}.s3"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.app.id]
+  route_table_ids   = [local.app_route_table_id]
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -104,7 +104,7 @@ resource "aws_vpc_endpoint" "s3" {
 resource "aws_vpc_security_group_egress_rule" "app_to_s3" {
   for_each          = local.active_runtime ? local.services : toset([])
   description       = "HTTPS to S3 for ECR image layers"
-  security_group_id = aws_security_group.app[each.key].id
+  security_group_id = local.app_security_group_ids[each.key]
   prefix_list_id    = aws_vpc_endpoint.s3[0].prefix_list_id
   ip_protocol       = "tcp"
   from_port         = 443

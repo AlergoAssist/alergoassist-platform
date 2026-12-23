@@ -33,6 +33,23 @@ locals {
   isolation      = coalesce(local.settings.database_isolation, var.name == "prod" ? "physical" : "logical")
   namespace      = local.active_runtime ? "${var.name}.${coalesce(local.settings.dns_suffix, "invalid")}" : null
 
+  vpc_id                 = module.network.vpc_id
+  app_route_table_id     = module.network.app_route_table_id
+  data_route_table_id    = module.network.data_route_table_id
+  app_security_group_ids = module.security.app_security_group_ids
+  app_subnets = {
+    for key, id in module.network.app_subnet_ids : key => {
+      id         = id
+      cidr_block = module.network.app_subnet_cidrs[key]
+    }
+  }
+  data_subnets = {
+    for key, id in module.network.data_subnet_ids : key => {
+      id         = id
+      cidr_block = module.network.data_subnet_cidrs[key]
+    }
+  }
+
   subnets = {
     for index, az in local.settings.az_ids : tostring(index) => {
       az   = az
@@ -62,8 +79,8 @@ locals {
 resource "terraform_data" "guardrails" {
   lifecycle {
     precondition {
-      condition     = length(local.settings.az_ids) == 2 && length(distinct(local.settings.az_ids)) == 2 && alltrue([for az in local.settings.az_ids : can(regex("^use1-az[0-9]+$", az))])
-      error_message = "Choose two distinct us-east-1 Availability Zone IDs."
+      condition     = length(local.settings.az_ids) >= 2 && length(local.settings.az_ids) <= 3 && length(distinct(local.settings.az_ids)) == length(local.settings.az_ids) && (var.name == "prod" || length(local.settings.az_ids) == 2) && alltrue([for az in local.settings.az_ids : can(regex("^use1-az[0-9]+$", az))])
+      error_message = "Choose two AZs for QA or two/three distinct us-east-1 AZs for PROD."
     }
     precondition {
       condition     = contains(["active", "inactive"], local.settings.qa_mode) && (var.name == "qa" || local.settings.qa_mode == "active")
@@ -249,87 +266,33 @@ resource "terraform_data" "guardrails" {
   }
 }
 
-resource "aws_vpc" "this" {
-  cidr_block           = var.cidr
-  enable_dns_support   = true
-  enable_dns_hostnames = true
-  tags                 = { Name = local.name }
+module "network" {
+  source = "../network"
+
+  name              = local.name
+  account_id        = var.account_id
+  cidr              = var.cidr
+  az_ids            = local.settings.az_ids
+  request_peering   = local.settings.request_peering
+  route_peering     = local.settings.route_peering
+  bastion_ip        = local.settings.bastion_ip
+  ad                = local.settings.ad
+  shared_account_id = local.shared_account
+  shared_vpc_id     = local.shared_vpc
+  shared_cidr       = local.shared_cidr
 
   depends_on = [terraform_data.guardrails]
 }
 
-resource "aws_subnet" "app" {
-  for_each                = local.subnets
-  vpc_id                  = aws_vpc.this.id
-  availability_zone_id    = each.value.az
-  cidr_block              = each.value.app
-  map_public_ip_on_launch = false
-  tags                    = { Name = "${local.name}-app-${each.key}" }
-}
+module "security" {
+  source = "../security"
 
-resource "aws_subnet" "data" {
-  for_each                = local.subnets
-  vpc_id                  = aws_vpc.this.id
-  availability_zone_id    = each.value.az
-  cidr_block              = each.value.data
-  map_public_ip_on_launch = false
-  tags                    = { Name = "${local.name}-data-${each.key}" }
-}
+  name       = local.name
+  vpc_id     = module.network.vpc_id
+  services   = local.services
+  ports      = local.ports
+  bastion_ip = local.settings.bastion_ip
+  ad         = local.settings.ad
 
-resource "aws_route_table" "app" {
-  vpc_id = aws_vpc.this.id
-  tags   = { Name = "${local.name}-app" }
-}
-
-resource "aws_route_table" "data" {
-  vpc_id = aws_vpc.this.id
-  tags   = { Name = "${local.name}-data" }
-}
-
-resource "aws_route_table_association" "app" {
-  for_each       = aws_subnet.app
-  subnet_id      = each.value.id
-  route_table_id = aws_route_table.app.id
-}
-
-resource "aws_route_table_association" "data" {
-  for_each       = aws_subnet.data
-  subnet_id      = each.value.id
-  route_table_id = aws_route_table.data.id
-}
-
-resource "aws_default_security_group" "closed" {
-  vpc_id = aws_vpc.this.id
-}
-
-resource "aws_vpc_peering_connection" "shared" {
-  count         = local.settings.request_peering ? 1 : 0
-  vpc_id        = aws_vpc.this.id
-  peer_vpc_id   = local.shared_vpc
-  peer_owner_id = local.shared_account
-  auto_accept   = false
-  tags          = { Name = "${local.name}-shared" }
-}
-
-data "aws_vpc_peering_connection" "active" {
-  count         = local.settings.route_peering ? 1 : 0
-  id            = aws_vpc_peering_connection.shared[0].id
-  owner_id      = var.account_id
-  peer_owner_id = local.shared_account
-  peer_vpc_id   = local.shared_vpc
-  status        = "active"
-}
-
-resource "aws_route" "ad" {
-  count                     = local.settings.route_peering && local.settings.ad != null ? 1 : 0
-  route_table_id            = aws_route_table.app.id
-  destination_cidr_block    = "${local.settings.ad.ip}/32"
-  vpc_peering_connection_id = data.aws_vpc_peering_connection.active[0].id
-}
-
-resource "aws_route" "bastion" {
-  count                     = local.settings.route_peering && local.settings.bastion_ip != null ? 1 : 0
-  route_table_id            = aws_route_table.data.id
-  destination_cidr_block    = "${local.settings.bastion_ip}/32"
-  vpc_peering_connection_id = data.aws_vpc_peering_connection.active[0].id
+  depends_on = [terraform_data.guardrails, module.network]
 }

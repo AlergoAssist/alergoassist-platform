@@ -214,7 +214,7 @@ resource "aws_cloudwatch_log_group" "app" {
 resource "aws_service_discovery_private_dns_namespace" "app" {
   count = local.cloud_map ? 1 : 0
   name  = local.namespace
-  vpc   = aws_vpc.this.id
+  vpc   = local.vpc_id
 }
 
 resource "aws_service_discovery_service" "app" {
@@ -386,7 +386,7 @@ resource "aws_ecs_service" "app" {
 
   network_configuration {
     subnets          = local.fargate_subnet_ids
-    security_groups  = [aws_security_group.app[each.key].id]
+    security_groups  = [local.app_security_group_ids[each.key]]
     assign_public_ip = false
   }
 
@@ -428,7 +428,8 @@ resource "aws_ecs_service" "app" {
   }
 
   depends_on = [
-    aws_route_table_association.app,
+    module.network,
+    module.security,
     aws_vpc_endpoint.interface,
     aws_vpc_security_group_ingress_rule.endpoints_from_app,
     aws_vpc_security_group_egress_rule.app_to_endpoints,
@@ -449,8 +450,8 @@ resource "aws_instance" "app" {
   ami                         = try(local.settings.ec2.ami_id, null)
   instance_type               = try(local.settings.ec2.instance_type, null)
   iam_instance_profile        = try(local.settings.ec2.instance_profiles[each.key], null)
-  subnet_id                   = aws_subnet.app["0"].id
-  vpc_security_group_ids      = [aws_security_group.app[each.key].id]
+  subnet_id                   = local.app_subnets["0"].id
+  vpc_security_group_ids      = [local.app_security_group_ids[each.key]]
   associate_public_ip_address = false
   ebs_optimized               = true
 
@@ -480,7 +481,7 @@ resource "aws_route53_zone" "ec2" {
   name  = local.namespace
 
   vpc {
-    vpc_id = aws_vpc.this.id
+    vpc_id = local.vpc_id
   }
 }
 
@@ -495,11 +496,11 @@ resource "aws_route53_record" "ec2" {
 
 output "handoff" {
   value = {
-    vpc_id              = aws_vpc.this.id
-    peering_id          = try(aws_vpc_peering_connection.shared[0].id, null)
+    vpc_id              = local.vpc_id
+    peering_id          = module.network.peering_id
     vpc_cidr            = var.cidr
-    application_subnets = [for subnet in aws_subnet.app : subnet.cidr_block]
-    application_sg_ids  = { for service, sg in aws_security_group.app : service => sg.id }
+    application_subnets = values(module.network.app_subnet_cidrs)
+    application_sg_ids  = module.security.app_security_group_ids
     database_isolation  = local.isolation
     databases           = try(module.database[0].services, {})
     database_admin_arns = try(module.database[0].admin_secrets, {})

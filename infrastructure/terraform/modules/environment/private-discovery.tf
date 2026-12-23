@@ -3,7 +3,7 @@ locals {
   private_nlb_present   = local.private_nlb_discovery && local.settings.private_nlb_state != "removed"
   private_nlb_attached  = local.private_nlb_present && local.settings.private_nlb_state == "attached"
   cloud_map             = local.fargate && !local.private_nlb_discovery
-  fargate_subnet_ids    = [for key, subnet in aws_subnet.app : subnet.id if var.name == "prod" || tonumber(key) < local.settings.endpoint_az_count]
+  fargate_subnet_ids    = [for key, subnet in local.app_subnets : subnet.id if var.name == "prod" || tonumber(key) < local.settings.endpoint_az_count]
 
   enabled_service_ports = {
     for service, port in local.ports : service => port
@@ -15,14 +15,14 @@ resource "aws_security_group" "discovery" {
   count       = local.private_nlb_present ? 1 : 0
   name        = "${local.name}-discovery"
   description = "Private TLS passthrough for QA Fargate"
-  vpc_id      = aws_vpc.this.id
+  vpc_id      = local.vpc_id
 }
 
 resource "aws_vpc_security_group_ingress_rule" "discovery_from_patient" {
   count                        = local.private_nlb_present ? 1 : 0
   description                  = "Patient HTTPS requests to Identity via the private NLB"
   security_group_id            = aws_security_group.discovery[0].id
-  referenced_security_group_id = aws_security_group.app["patient"].id
+  referenced_security_group_id = local.app_security_group_ids["patient"]
   ip_protocol                  = "tcp"
   from_port                    = local.ports.identity
   to_port                      = local.ports.identity
@@ -31,7 +31,7 @@ resource "aws_vpc_security_group_ingress_rule" "discovery_from_patient" {
 resource "aws_vpc_security_group_egress_rule" "patient_to_discovery" {
   count                        = local.private_nlb_present ? 1 : 0
   description                  = "Patient HTTPS requests to the private NLB"
-  security_group_id            = aws_security_group.app["patient"].id
+  security_group_id            = local.app_security_group_ids["patient"]
   referenced_security_group_id = aws_security_group.discovery[0].id
   ip_protocol                  = "tcp"
   from_port                    = local.ports.identity
@@ -52,7 +52,7 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_patient" {
   count                        = local.qa_pages ? 1 : 0
   description                  = "Patient HTTPS to the private Identity listener"
   security_group_id            = aws_security_group.alb[0].id
-  referenced_security_group_id = aws_security_group.app["patient"].id
+  referenced_security_group_id = local.app_security_group_ids["patient"]
   ip_protocol                  = "tcp"
   from_port                    = local.ports.identity
   to_port                      = local.ports.identity
@@ -61,7 +61,7 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_patient" {
 resource "aws_vpc_security_group_egress_rule" "patient_to_alb" {
   count                        = local.qa_pages ? 1 : 0
   description                  = "Patient HTTPS to the private Identity listener"
-  security_group_id            = aws_security_group.app["patient"].id
+  security_group_id            = local.app_security_group_ids["patient"]
   referenced_security_group_id = aws_security_group.alb[0].id
   ip_protocol                  = "tcp"
   from_port                    = local.ports.identity
@@ -82,7 +82,7 @@ resource "aws_vpc_security_group_egress_rule" "discovery_to_app" {
   for_each                     = local.private_nlb_present ? local.enabled_service_ports : {}
   description                  = "TCP passthrough and health checks to ${each.key}"
   security_group_id            = aws_security_group.discovery[0].id
-  referenced_security_group_id = aws_security_group.app[each.key].id
+  referenced_security_group_id = local.app_security_group_ids[each.key]
   ip_protocol                  = "tcp"
   from_port                    = each.value
   to_port                      = each.value
@@ -91,7 +91,7 @@ resource "aws_vpc_security_group_egress_rule" "discovery_to_app" {
 resource "aws_vpc_security_group_ingress_rule" "app_from_discovery" {
   for_each                     = local.private_nlb_present ? local.enabled_service_ports : {}
   description                  = "TCP from the private NLB to ${each.key}"
-  security_group_id            = aws_security_group.app[each.key].id
+  security_group_id            = local.app_security_group_ids[each.key]
   referenced_security_group_id = aws_security_group.discovery[0].id
   ip_protocol                  = "tcp"
   from_port                    = each.value
@@ -113,7 +113,7 @@ resource "aws_lb_target_group" "discovery" {
   port                 = each.value
   protocol             = "TCP"
   target_type          = "ip"
-  vpc_id               = aws_vpc.this.id
+  vpc_id               = local.vpc_id
   deregistration_delay = 30
   preserve_client_ip   = false
 
@@ -140,7 +140,7 @@ resource "aws_route53_zone" "discovery" {
   name  = local.namespace
 
   vpc {
-    vpc_id = aws_vpc.this.id
+    vpc_id = local.vpc_id
   }
 }
 

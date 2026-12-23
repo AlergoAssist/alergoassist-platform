@@ -341,8 +341,8 @@ run "prepare_consultation_with_private_grpc_port" {
       module.database[0].services.consultation.name == "consultation_db",
       length(aws_ecs_service.app) == 4,
       aws_ecs_service.app["consultation"].desired_count == 0,
-      length(aws_vpc_security_group_ingress_rule.appointment_from_consultation) == 1,
-      aws_vpc_security_group_egress_rule.consultation_to_appointment[0].to_port == 8083,
+      module.security.consultation_appointment_rules.ingress_count == 1,
+      module.security.consultation_appointment_rules.egress_port == 8083,
     ])
     error_message = "Consultation must be prepared with an isolated logical database, private Appointment access, TLS gRPC port 9094 and zero running tasks."
   }
