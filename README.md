@@ -129,6 +129,39 @@ low coupling between system components.
 
 ## Technology Stack
 
+### Monorepo y Turborepo
+
+El repositorio utiliza npm workspaces y un único `package-lock.json` en la raíz. Los workspaces son `frontend` y cada directorio bajo `backend/services/*`. Los manifiestos de los microservicios backend son adaptadores mínimos: exponen comandos npm, pero Maven continúa siendo responsable de la compilación y las pruebas Java mediante el `pom.xml` padre.
+
+La versión de Node requerida es `>=24 <25` y el proyecto declara npm `11.19.1`. La instalación reproducible desde la raíz es:
+
+```bash
+npm ci
+```
+
+Los comandos disponibles en el manifiesto raíz son:
+
+```bash
+npm run build       # Ejecuta la tarea build de los workspaces
+npm run test        # Ejecuta test sin caché de Turborepo
+npm run lint        # Ejecuta lint de los workspaces que lo definen
+npm run typecheck   # Ejecuta typecheck sin caché
+npm run graph       # Muestra el grafo de build sin ejecutar las tareas
+```
+
+También se puede invocar Turborepo directamente, por ejemplo:
+
+```bash
+npm run turbo -- run build --filter=@alergoassist/patient-service
+npx --no-install turbo run verify --filter=@alergoassist/identity-service
+```
+
+La tarea `build` conserva salidas `target/**`, `dist/**` y `desktop-dist/**`. `verify` y `test` no usan caché porque incluyen validaciones que pueden depender del entorno o de Testcontainers. Los cambios en los manifiestos, lockfile, `pom.xml`, configuración Vite/TypeScript o Cargo invalidan las tareas relacionadas mediante `globalDependencies`. La caché local se guarda en `.turbo/` y está excluida del control de versiones.
+
+Maven no es reemplazado por Turborepo: cada workspace Java delega en Maven, incluyendo sus módulos requeridos mediante `-am`. Turborepo solo coordina la selección y ejecución de esos comandos junto con las tareas npm del frontend; Gradle y Cargo conservan sus responsabilidades especializadas para Android y Tauri.
+
+En CI, `scripts/ci/qa-service-catalog.mjs` compara los cambios con `.github/qa-services.json` y genera la matriz de servicios backend afectados y el indicador de frontend. CI instala el workspace raíz con `npm ci`, ejecuta `turbo run verify` únicamente para los servicios backend seleccionados y ejecuta las validaciones web y desktop solo cuando el catálogo detecta cambios frontend. Los controles agregados `Backend Build and Validation` y `Frontend Build and Validation` convierten los resultados selectivos en checks estables, incluyendo el caso legítimo sin cambios en el componente.
+
 ### Backend
 
 | Technology | Purpose |
