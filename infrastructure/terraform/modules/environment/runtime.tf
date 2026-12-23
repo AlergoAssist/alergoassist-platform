@@ -393,7 +393,7 @@ resource "aws_ecs_service" "app" {
   dynamic "load_balancer" {
     for_each = concat(
       local.load_balancer ? [{
-        arn            = aws_lb_target_group.app[each.key].arn
+        arn            = module.load_balancer.target_group_arns[each.key]
         container_name = each.value.edge_container_name
         container_port = each.value.edge_port
       }] : [],
@@ -434,9 +434,7 @@ resource "aws_ecs_service" "app" {
     aws_vpc_security_group_ingress_rule.endpoints_from_app,
     aws_vpc_security_group_egress_rule.app_to_endpoints,
     aws_vpc_security_group_egress_rule.app_to_s3,
-    aws_lb_listener_rule.api,
-    aws_vpc_security_group_ingress_rule.app_from_alb,
-    aws_vpc_security_group_egress_rule.alb_to_app,
+    module.load_balancer,
     aws_lb_listener.discovery,
     aws_vpc_security_group_ingress_rule.app_from_discovery,
     aws_vpc_security_group_egress_rule.discovery_to_app,
@@ -467,10 +465,10 @@ output "handoff" {
     ec2_capacity_provider     = module.app_cluster.capacity_provider_name
     ec2_autoscaling_group     = module.app_cluster.autoscaling_group_name
     interface_endpoints       = { for name, endpoint in aws_vpc_endpoint.interface : name => endpoint.id }
-    internal_alb_arn          = try(aws_lb.app[0].arn, null)
-    target_group_arns         = { for service, group in aws_lb_target_group.app : service => group.arn }
-    http_api_id               = try(aws_apigatewayv2_api.app[0].id, null)
-    vpc_link_id               = try(aws_apigatewayv2_vpc_link.app[0].id, null)
+    internal_alb_arn          = module.load_balancer.arn
+    target_group_arns         = module.load_balancer.target_group_arns
+    http_api_id               = module.api_gateway.api_id
+    vpc_link_id               = module.api_gateway.vpc_link_id
     log_groups                = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
   }
 }

@@ -51,7 +51,7 @@ resource "aws_vpc_security_group_ingress_rule" "discovery_from_bastion" {
 resource "aws_vpc_security_group_ingress_rule" "alb_from_patient" {
   count                        = local.qa_pages ? 1 : 0
   description                  = "Patient HTTPS to the private Identity listener"
-  security_group_id            = aws_security_group.alb[0].id
+  security_group_id            = module.load_balancer.security_group_id
   referenced_security_group_id = local.app_security_group_ids["patient"]
   ip_protocol                  = "tcp"
   from_port                    = local.ports.identity
@@ -62,7 +62,7 @@ resource "aws_vpc_security_group_egress_rule" "patient_to_alb" {
   count                        = local.qa_pages ? 1 : 0
   description                  = "Patient HTTPS to the private Identity listener"
   security_group_id            = local.app_security_group_ids["patient"]
-  referenced_security_group_id = aws_security_group.alb[0].id
+  referenced_security_group_id = module.load_balancer.security_group_id
   ip_protocol                  = "tcp"
   from_port                    = local.ports.identity
   to_port                      = local.ports.identity
@@ -71,7 +71,7 @@ resource "aws_vpc_security_group_egress_rule" "patient_to_alb" {
 resource "aws_vpc_security_group_ingress_rule" "alb_from_bastion" {
   for_each          = local.qa_pages && local.settings.bastion_ip != null ? local.enabled_service_ports : {}
   description       = "HTTPS to the private ${each.key} listener from the Shared Bastion"
-  security_group_id = aws_security_group.alb[0].id
+  security_group_id = module.load_balancer.security_group_id
   cidr_ipv4         = "${local.settings.bastion_ip}/32"
   ip_protocol       = "tcp"
   from_port         = each.value
@@ -151,10 +151,10 @@ resource "aws_route53_record" "discovery" {
   type     = "A"
 
   alias {
-    name                   = local.qa_alb_discovery ? aws_lb.app[0].dns_name : aws_lb.discovery[0].dns_name
-    zone_id                = local.qa_alb_discovery ? aws_lb.app[0].zone_id : aws_lb.discovery[0].zone_id
+    name                   = local.qa_alb_discovery ? module.load_balancer.dns_name : aws_lb.discovery[0].dns_name
+    zone_id                = local.qa_alb_discovery ? module.load_balancer.zone_id : aws_lb.discovery[0].zone_id
     evaluate_target_health = false
   }
 
-  depends_on = [aws_lb_listener.qa_discovery, aws_vpc_security_group_ingress_rule.alb_from_patient, aws_vpc_security_group_egress_rule.patient_to_alb, aws_vpc_security_group_ingress_rule.alb_from_bastion]
+  depends_on = [module.load_balancer, aws_vpc_security_group_ingress_rule.alb_from_patient, aws_vpc_security_group_egress_rule.patient_to_alb, aws_vpc_security_group_ingress_rule.alb_from_bastion]
 }

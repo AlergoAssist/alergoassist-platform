@@ -15,6 +15,9 @@
 - RDS remains private, encrypted, TLS-enforced, deletion-protected and backed up; QA inactive does not remove the database resource.
 - A private Bastion-operated PostgreSQL bootstrap script reconciles service roles, databases, ownership, schema grants and cross-service membership revokes without adding AWS resources.
 - QA RDS stop/start commands and the seven-day automatic restart behavior are documented.
+- ALB and API Gateway responsibilities are extracted into dedicated `load-balancer` and `api-gateway` modules with state-preserving `moved` blocks.
+- The normal API Gateway path uses the internal ALB through one VPC Link; the legacy NLB path remains conditional for private discovery only.
+- QA inactive removes ALB resources while preserving persistent data and environment state.
 
 ## Validated offline
 
@@ -23,6 +26,7 @@
 - Root `terraform validate` passed for QA, PROD, QA releases, QA web and Shared after the current changes.
 - `terraform fmt -check -recursive` and `git diff --check` passed after the current changes.
 - Database module tests cover QA one-instance logical placement and PROD physical placement with independent capacity inputs.
+- Environment tests cover the extracted ALB/API Gateway resources, the optional NLB compatibility path and QA inactive ALB removal.
 
 These results use mocked providers and backend-disabled local initialization. They do not prove AWS behavior.
 

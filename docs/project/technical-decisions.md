@@ -18,6 +18,9 @@
 | Database capacity is environment input | Allocated storage and backup retention are explicit deployment inputs with RDS bounds | Implemented offline |
 | PostgreSQL bootstrap runs from the approved private operator path | A PowerShell/psql bootstrap reads Secrets Manager values without putting them in Terraform, arguments or repository files and reconciles roles, databases and grants idempotently | Implemented offline; real RDS execution pending |
 | RDS stop is an operational action | Terraform preserves protected RDS resources; AWS stop/restart scheduling and the seven-day automatic restart are documented outside Terraform | Documented; AWS validation pending |
+| ALB and HTTP API have dedicated modules | `load-balancer` owns the single internal ALB, target groups, listeners and path rules; `api-gateway` owns HTTP API, VPC Link, routes, throttling and access logs | Implemented offline |
+| API Gateway uses ALB by default | The optional legacy NLB integration remains only for the approved private discovery profile; normal HTTP API traffic uses one ALB VPC Link | Implemented offline |
+| QA inactive removes ALB | QA inactive removes ALB and its listeners/target groups while preserving VPC, ECS definitions, databases, secrets and state | Implemented offline; AWS cost behavior pending |
 
 ## IAM boundary
 

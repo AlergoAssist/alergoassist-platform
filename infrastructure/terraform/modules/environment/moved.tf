@@ -119,3 +119,96 @@ moved {
   from = aws_vpc_security_group_egress_rule.identity_to_ad
   to   = module.security.aws_vpc_security_group_egress_rule.identity_to_ad
 }
+
+moved {
+  from = aws_security_group.alb
+  to   = module.load_balancer.aws_security_group.alb
+}
+moved {
+  from = aws_vpc_security_group_egress_rule.alb_to_app
+  to   = module.load_balancer.aws_vpc_security_group_egress_rule.alb_to_app
+}
+moved {
+  from = aws_vpc_security_group_ingress_rule.app_from_alb
+  to   = module.load_balancer.aws_vpc_security_group_ingress_rule.app_from_alb
+}
+moved {
+  from = aws_lb.app
+  to   = module.load_balancer.aws_lb.app
+}
+moved {
+  from = aws_lb_target_group.app
+  to   = module.load_balancer.aws_lb_target_group.app
+}
+moved {
+  from = aws_lb_listener.https
+  to   = module.load_balancer.aws_lb_listener.https
+}
+moved {
+  from = aws_lb_listener.qa_pages
+  to   = module.load_balancer.aws_lb_listener.qa_pages
+}
+moved {
+  from = aws_lb_listener.qa_discovery
+  to   = module.load_balancer.aws_lb_listener.qa_discovery
+}
+moved {
+  from = aws_lb_listener_rule.api
+  to   = module.load_balancer.aws_lb_listener_rule.api
+}
+moved {
+  from = aws_security_group.vpc_link
+  to   = module.api_gateway.aws_security_group.vpc_link
+}
+moved {
+  from = aws_vpc_security_group_egress_rule.vpc_link_to_alb
+  to   = module.api_gateway.aws_vpc_security_group_egress_rule.vpc_link_to_alb
+}
+moved {
+  from = aws_vpc_security_group_ingress_rule.alb_from_vpc_link
+  to   = module.api_gateway.aws_vpc_security_group_ingress_rule.alb_from_vpc_link
+}
+moved {
+  from = aws_vpc_security_group_egress_rule.vpc_link_to_nlb
+  to   = module.api_gateway.aws_vpc_security_group_egress_rule.vpc_link_to_nlb
+}
+moved {
+  from = aws_vpc_security_group_ingress_rule.nlb_from_vpc_link
+  to   = module.api_gateway.aws_vpc_security_group_ingress_rule.nlb_from_vpc_link
+}
+moved {
+  from = aws_apigatewayv2_vpc_link.app
+  to   = module.api_gateway.aws_apigatewayv2_vpc_link.app
+}
+moved {
+  from = aws_apigatewayv2_api.app
+  to   = module.api_gateway.aws_apigatewayv2_api.app
+}
+moved {
+  from = aws_apigatewayv2_integration.alb
+  to   = module.api_gateway.aws_apigatewayv2_integration.alb
+}
+moved {
+  from = aws_apigatewayv2_integration.nlb
+  to   = module.api_gateway.aws_apigatewayv2_integration.nlb
+}
+moved {
+  from = aws_apigatewayv2_route.app
+  to   = module.api_gateway.aws_apigatewayv2_route.app
+}
+moved {
+  from = aws_cloudwatch_log_group.http_api
+  to   = module.api_gateway.aws_cloudwatch_log_group.http_api
+}
+moved {
+  from = aws_apigatewayv2_stage.app
+  to   = module.api_gateway.aws_apigatewayv2_stage.app
+}
+moved {
+  from = aws_apigatewayv2_domain_name.app
+  to   = module.api_gateway.aws_apigatewayv2_domain_name.app
+}
+moved {
+  from = aws_apigatewayv2_api_mapping.app
+  to   = module.api_gateway.aws_apigatewayv2_api_mapping.app
+}

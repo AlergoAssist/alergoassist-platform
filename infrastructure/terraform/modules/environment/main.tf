@@ -340,7 +340,7 @@ module "app_cluster" {
   security_group_ids       = local.app_security_group_ids
   task_execution_role_arns = local.settings.execution_role_arns
   workloads                = local.workloads
-  target_group_arns        = local.load_balancer ? { for service, group in aws_lb_target_group.app : service => group.arn } : {}
+  target_group_arns        = module.load_balancer.target_group_arns
   discovery_service_arns   = local.cloud_map ? { for service, discovery in aws_service_discovery_service.app : service => discovery.arn } : {}
   ami_id                   = try(local.settings.ec2.ami_id, null)
   instance_type            = try(local.settings.ec2.instance_type, "t3.medium")

@@ -61,13 +61,13 @@ mock_provider "aws" {
   }
 
   override_resource {
-    target          = aws_security_group.alb[0]
+    target          = module.load_balancer.aws_security_group.alb[0]
     override_during = plan
     values          = { id = "sg-00000000000000003" }
   }
 
   override_resource {
-    target          = aws_security_group.vpc_link[0]
+    target          = module.api_gateway.aws_security_group.vpc_link[0]
     override_during = plan
     values          = { id = "sg-00000000000000004" }
   }
@@ -79,25 +79,25 @@ mock_provider "aws" {
   }
 
   override_resource {
-    target          = aws_lb_target_group.app["identity"]
+    target          = module.load_balancer.aws_lb_target_group.app["identity"]
     override_during = plan
     values          = { arn = "arn:aws:elasticloadbalancing:us-east-1:767398101419:targetgroup/mock-identity/0000000000000001" }
   }
 
   override_resource {
-    target          = aws_lb_target_group.app["patient"]
+    target          = module.load_balancer.aws_lb_target_group.app["patient"]
     override_during = plan
     values          = { arn = "arn:aws:elasticloadbalancing:us-east-1:767398101419:targetgroup/mock-patient/0000000000000002" }
   }
 
   override_resource {
-    target          = aws_lb_listener.https[0]
+    target          = module.load_balancer.aws_lb_listener.https[0]
     override_during = plan
     values          = { arn = "arn:aws:elasticloadbalancing:us-east-1:767398101419:listener/app/mock/0000000000000001/0000000000000002" }
   }
 
   override_resource {
-    target          = aws_apigatewayv2_vpc_link.app[0]
+    target          = module.api_gateway.aws_apigatewayv2_vpc_link.app[0]
     override_during = plan
     values          = { id = "mocklink" }
   }
@@ -115,13 +115,13 @@ mock_provider "aws" {
   }
 
   override_resource {
-    target          = aws_apigatewayv2_integration.nlb["identity"]
+    target          = module.api_gateway.aws_apigatewayv2_integration.nlb["identity"]
     override_during = plan
     values          = { id = "identity-mock" }
   }
 
   override_resource {
-    target          = aws_apigatewayv2_integration.nlb["patient"]
+    target          = module.api_gateway.aws_apigatewayv2_integration.nlb["patient"]
     override_during = plan
     values          = { id = "patient-mock" }
   }
@@ -163,8 +163,8 @@ run "cold_idle" {
       length(aws_vpc_endpoint.interface) == 0, length(aws_vpc_endpoint.s3) == 0,
       length(module.database) == 0, length(aws_ecs_service.app) == 0,
       length(aws_appautoscaling_target.app) == 0, length(aws_appautoscaling_policy.app) == 0,
-      length(aws_lb.app) == 0, length(aws_apigatewayv2_api.app) == 0,
-      length(aws_apigatewayv2_vpc_link.app) == 0, length(aws_cloudwatch_log_group.http_api) == 0,
+      length(module.load_balancer.resources.alb) == 0, length(module.api_gateway.resources.api) == 0,
+      length(module.api_gateway.resources.vpc_link) == 0, length(module.api_gateway.resources.http_api_log_group) == 0,
     ])
     error_message = "Default idle must create no workload, database, ingress or endpoint resources."
   }
@@ -229,14 +229,14 @@ run "qa_prepared_with_private_ca" {
       length(aws_ecs_service.app) == 2 &&
       alltrue([for svc in aws_ecs_service.app : svc.desired_count == 0]) &&
       length(aws_vpc_endpoint.interface) == 0 &&
-      length(aws_lb.app) == 0 &&
-      length(aws_apigatewayv2_api.app) == 1 &&
-      aws_apigatewayv2_api.app[0].disable_execute_api_endpoint &&
-      length(aws_apigatewayv2_vpc_link.app) == 0 &&
-      length(aws_apigatewayv2_integration.alb) == 0 &&
-      length(aws_apigatewayv2_route.app) == 0 &&
-      length(aws_apigatewayv2_stage.app) == 0 &&
-      length(aws_cloudwatch_log_group.http_api) == 0 &&
+      length(module.load_balancer.resources.alb) == 0 &&
+      length(module.api_gateway.resources.api) == 1 &&
+      module.api_gateway.resources.api[0].disable_execute_api_endpoint &&
+      length(module.api_gateway.resources.vpc_link) == 0 &&
+      length(module.api_gateway.resources.alb_integrations) == 0 &&
+      length(module.api_gateway.resources.routes) == 0 &&
+      length(module.api_gateway.resources.stage) == 0 &&
+      length(module.api_gateway.resources.http_api_log_group) == 0 &&
       alltrue([for task in aws_ecs_task_definition.app : task.task_role_arn == null])
     )
     error_message = "QA startup scripts must use LF while keeping the services at zero without task roles or ingress."
@@ -308,25 +308,25 @@ run "qa_private_nlb_discovery" {
       local.workloads["patient"].env.PATIENT_IDENTITY_BASE_URL == "https://identity.qa.alergoassist.internal:8081" &&
       local.workloads["identity"].env.IDENTITY_ALLOWED_ORIGINS == "https://qa.example.test" &&
       local.workloads["patient"].env.PATIENT_ALLOWED_ORIGINS == "https://qa.example.test" &&
-      aws_apigatewayv2_api.app[0].disable_execute_api_endpoint &&
-      length(aws_lb.app) == 0 &&
-      length(aws_apigatewayv2_vpc_link.app) == 1 &&
-      aws_apigatewayv2_vpc_link.app[0].subnet_ids == aws_lb.discovery[0].subnets &&
-      length(aws_apigatewayv2_integration.nlb) == 2 &&
-      length(aws_apigatewayv2_integration.alb) == 0 &&
-      length(aws_apigatewayv2_route.app) == 44 &&
-      length(aws_apigatewayv2_stage.app) == 1 &&
-      aws_apigatewayv2_stage.app[0].default_route_settings[0].throttling_rate_limit == 25 &&
-      aws_apigatewayv2_stage.app[0].default_route_settings[0].throttling_burst_limit == 50 &&
+      module.api_gateway.resources.api[0].disable_execute_api_endpoint &&
+      length(module.load_balancer.resources.alb) == 0 &&
+      length(module.api_gateway.resources.vpc_link) == 1 &&
+      module.api_gateway.resources.vpc_link[0].subnet_ids == aws_lb.discovery[0].subnets &&
+      length(module.api_gateway.resources.nlb_integrations) == 2 &&
+      length(module.api_gateway.resources.alb_integrations) == 0 &&
+      length(module.api_gateway.resources.routes) == 44 &&
+      length(module.api_gateway.resources.stage) == 1 &&
+      module.api_gateway.resources.stage[0].default_route_settings[0].throttling_rate_limit == 25 &&
+      module.api_gateway.resources.stage[0].default_route_settings[0].throttling_burst_limit == 50 &&
       length(aws_vpc_endpoint.interface) == 0
     )
     error_message = "The NLB must pass TLS through to private Fargate targets, with the link in the NLB subnets and no additional load balancer."
   }
 
   assert {
-    condition = alltrue([for name, integration in aws_apigatewayv2_integration.nlb :
+    condition = alltrue([for name, integration in module.api_gateway.resources.nlb_integrations :
       integration.integration_uri == aws_lb_listener.discovery[name].arn &&
-      integration.connection_id == aws_apigatewayv2_vpc_link.app[0].id &&
+      integration.connection_id == module.api_gateway.resources.vpc_link[0].id &&
       integration.tls_config[0].server_name_to_verify == "${name}-origin.example.com" &&
       integration.request_parameters["overwrite:path"] == "$request.path" &&
       integration.request_parameters["overwrite:header.Host"] == integration.tls_config[0].server_name_to_verify &&
@@ -334,29 +334,29 @@ run "qa_private_nlb_discovery" {
       local.workloads[name].secret_fields.GATEWAY_KEYSTORE_B64 == "gateway_keystore_b64" &&
       local.workloads[name].secret_fields.GATEWAY_KEYSTORE_PASSWORD == "gateway_keystore_password" &&
       strcontains(local.workloads[name].command[0], "server.ssl.server-name-bundles[0].server-name") &&
-      aws_vpc_security_group_ingress_rule.nlb_from_vpc_link[name].referenced_security_group_id == aws_security_group.vpc_link[0].id &&
-      aws_vpc_security_group_ingress_rule.nlb_from_vpc_link[name].from_port == local.ports[name] &&
-      aws_vpc_security_group_ingress_rule.nlb_from_vpc_link[name].to_port == local.ports[name] &&
-      aws_vpc_security_group_egress_rule.vpc_link_to_nlb[name].referenced_security_group_id == aws_security_group.discovery[0].id
+      module.api_gateway.resources.nlb_ingress_rules[name].referenced_security_group_id == module.api_gateway.resources.security_group[0].id &&
+      module.api_gateway.resources.nlb_ingress_rules[name].from_port == local.ports[name] &&
+      module.api_gateway.resources.nlb_ingress_rules[name].to_port == local.ports[name] &&
+      module.api_gateway.resources.nlb_egress_rules[name].referenced_security_group_id == aws_security_group.discovery[0].id
     ])
     error_message = "QA integrations require distinct verified SNI names, matching ECS bundles and narrowly scoped security group rules."
   }
 
   assert {
     condition = (
-      alltrue([for key, route in aws_apigatewayv2_route.app :
+      alltrue([for key, route in module.api_gateway.resources.routes :
         can(regex("^(GET|POST|PUT|PATCH|OPTIONS) /api/v1/(auth|users|roles|permissions|patients)(/[^*+]+)?$", key)) &&
         route.target == (strcontains(key, " /api/v1/patients") ? "integrations/patient-mock" : "integrations/identity-mock")
       ]) &&
-      toset([for settings in aws_apigatewayv2_stage.app[0].route_settings :
+      toset([for settings in module.api_gateway.resources.stage[0].route_settings :
         settings.route_key if settings.throttling_rate_limit == 5 && settings.throttling_burst_limit == 10
       ]) == toset(["POST /api/v1/auth/login", "POST /api/v1/auth/refresh"]) &&
-      aws_apigatewayv2_domain_name.app[0].domain_name == "api.example.com" &&
-      aws_apigatewayv2_domain_name.app[0].domain_name_configuration[0].security_policy == "TLS_1_2" &&
-      aws_apigatewayv2_domain_name.app[0].mutual_tls_authentication[0].truststore_uri == "s3://qa-mock-releases/ingress/cloudflare-ca.pem" &&
-      aws_apigatewayv2_domain_name.app[0].mutual_tls_authentication[0].truststore_version == "mock-version" &&
-      length(aws_apigatewayv2_api_mapping.app) == 1 &&
-      aws_apigatewayv2_api_mapping.app[0].api_mapping_key == null
+      module.api_gateway.resources.domain[0].domain_name == "api.example.com" &&
+      module.api_gateway.resources.domain[0].domain_name_configuration[0].security_policy == "TLS_1_2" &&
+      module.api_gateway.resources.domain[0].mutual_tls_authentication[0].truststore_uri == "s3://qa-mock-releases/ingress/cloudflare-ca.pem" &&
+      module.api_gateway.resources.domain[0].mutual_tls_authentication[0].truststore_version == "mock-version" &&
+      length(module.api_gateway.resources.api_mapping) == 1 &&
+      module.api_gateway.resources.api_mapping[0].api_mapping_key == null
     )
     error_message = "The QA mapping must require the dedicated truststore, route only the allowlist, and separately throttle login and refresh."
   }
@@ -395,7 +395,7 @@ run "qa_api_endpoint_only" {
   command = plan
 
   override_resource {
-    target          = aws_apigatewayv2_api.app[0]
+    target          = module.api_gateway.aws_apigatewayv2_api.app[0]
     override_during = plan
     values          = { api_endpoint = "synthetic-api-endpoint" }
   }
@@ -411,15 +411,15 @@ run "qa_api_endpoint_only" {
 
   assert {
     condition = (
-      length(aws_apigatewayv2_api.app) == 1 &&
-      aws_apigatewayv2_api.app[0].disable_execute_api_endpoint &&
+      length(module.api_gateway.resources.api) == 1 &&
+      module.api_gateway.resources.api[0].disable_execute_api_endpoint &&
       output.api_gateway_endpoint == "synthetic-api-endpoint" &&
-      length(aws_apigatewayv2_stage.app) == 0 &&
-      length(aws_apigatewayv2_route.app) == 0 &&
-      length(aws_apigatewayv2_integration.alb) == 0 &&
-      length(aws_apigatewayv2_vpc_link.app) == 0 &&
+      length(module.api_gateway.resources.stage) == 0 &&
+      length(module.api_gateway.resources.routes) == 0 &&
+      length(module.api_gateway.resources.alb_integrations) == 0 &&
+      length(module.api_gateway.resources.vpc_link) == 0 &&
       length(aws_ecs_service.app) == 0 &&
-      length(aws_lb.app) == 0
+      length(module.load_balancer.resources.alb) == 0
     )
     error_message = "QA endpoint preparation must create a disabled API without runtime roles or any application ingress."
   }
@@ -465,23 +465,23 @@ run "qa_operational" {
       toset([for policy in aws_appautoscaling_policy.app : policy.target_tracking_scaling_policy_configuration[0].target_value]) == toset([55, 75]),
       aws_ecs_service.app["identity"].health_check_grace_period_seconds == 180,
       aws_ecs_service.app["patient"].health_check_grace_period_seconds == 120,
-      aws_lb_target_group.app["identity"].port == 8081,
-      aws_lb_target_group.app["identity"].protocol == "HTTPS",
-      aws_lb_target_group.app["identity"].health_check[0].protocol == "HTTPS",
-      aws_lb_target_group.app["identity"].health_check[0].path == "/api/v1/permissions",
-      aws_lb_target_group.app["identity"].health_check[0].matcher == "401",
-      aws_lb_target_group.app["identity"].health_check[0].interval == 15,
-      aws_lb_target_group.app["patient"].health_check[0].interval == 60,
-      aws_lb.app[0].desync_mitigation_mode == "strictest",
-      aws_vpc_security_group_egress_rule.alb_to_app["identity"].referenced_security_group_id == module.security.app_security_group_ids["identity"],
-      aws_vpc_security_group_egress_rule.alb_to_app["identity"].from_port == 8081,
-      aws_vpc_security_group_ingress_rule.app_from_alb["identity"].referenced_security_group_id == aws_security_group.alb[0].id,
-      aws_vpc_security_group_ingress_rule.app_from_alb["identity"].from_port == 8081,
+      module.load_balancer.resources.target_groups["identity"].port == 8081,
+      module.load_balancer.resources.target_groups["identity"].protocol == "HTTPS",
+      module.load_balancer.resources.target_groups["identity"].health_check[0].protocol == "HTTPS",
+      module.load_balancer.resources.target_groups["identity"].health_check[0].path == "/api/v1/permissions",
+      module.load_balancer.resources.target_groups["identity"].health_check[0].matcher == "401",
+      module.load_balancer.resources.target_groups["identity"].health_check[0].interval == 15,
+      module.load_balancer.resources.target_groups["patient"].health_check[0].interval == 60,
+      module.load_balancer.resources.alb[0].desync_mitigation_mode == "strictest",
+      module.load_balancer.resources.egress_rules["identity"].referenced_security_group_id == module.security.app_security_group_ids["identity"],
+      module.load_balancer.resources.egress_rules["identity"].from_port == 8081,
+      module.load_balancer.resources.ingress_rules["identity"].referenced_security_group_id == module.load_balancer.resources.security_group[0].id,
+      module.load_balancer.resources.ingress_rules["identity"].from_port == 8081,
       local.workloads["identity"].env.SERVER_SSL_ENABLED == "true",
       local.workloads["identity"].secret_fields.SERVER_KEYSTORE_B64 == "server_keystore_b64",
-      length(aws_lb.app[0].subnets) == 2,
-      length(aws_apigatewayv2_vpc_link.app) == 0,
-      length(aws_vpc_security_group_ingress_rule.alb_from_vpc_link) == 0,
+      length(module.load_balancer.resources.alb[0].subnets) == 2,
+      length(module.api_gateway.resources.vpc_link) == 0,
+      length(module.api_gateway.resources.alb_ingress_rules) == 0,
     ])
     error_message = "QA Identity must retain one task, TLS and scoped ALB access while allowing Spring startup; Patient capacity and health checks remain unchanged."
   }
@@ -510,23 +510,23 @@ run "prod_ha" {
 
   assert {
     condition = alltrue([
-      aws_lb.app[0].internal, length(aws_lb.app[0].subnets) == 2,
-      aws_lb.app[0].desync_mitigation_mode == "strictest",
-      aws_lb_listener.https[0].default_action[0].fixed_response[0].status_code == "404",
-      toset(keys(aws_lb_target_group.app)) == toset(["identity", "patient"]),
-      alltrue([for service, group in aws_lb_target_group.app : group.protocol == "HTTPS" && group.target_type == "ip" &&
+      module.load_balancer.resources.alb[0].internal, length(module.load_balancer.resources.alb[0].subnets) == 2,
+      module.load_balancer.resources.alb[0].desync_mitigation_mode == "strictest",
+      module.load_balancer.resources.https_listener[0].default_action[0].fixed_response[0].status_code == "404",
+      toset(keys(module.load_balancer.resources.target_groups)) == toset(["identity", "patient"]),
+      alltrue([for service, group in module.load_balancer.resources.target_groups : group.protocol == "HTTPS" && group.target_type == "ip" &&
         group.health_check[0].protocol == "HTTPS" && group.health_check[0].matcher == "401" &&
         !startswith(group.health_check[0].path, "/actuator") &&
         one(aws_ecs_service.app[service].load_balancer).target_group_arn == group.arn &&
-        aws_vpc_security_group_ingress_rule.app_from_alb[service].from_port == group.port &&
-        aws_vpc_security_group_ingress_rule.app_from_alb[service].referenced_security_group_id == aws_security_group.alb[0].id &&
-      aws_vpc_security_group_egress_rule.alb_to_app[service].referenced_security_group_id == module.security.app_security_group_ids[service]]),
-      aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].referenced_security_group_id == aws_security_group.vpc_link[0].id,
-      aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].from_port == 443,
-      aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].cidr_ipv4 == null,
+        module.load_balancer.resources.ingress_rules[service].from_port == group.port &&
+        module.load_balancer.resources.ingress_rules[service].referenced_security_group_id == module.load_balancer.resources.security_group[0].id &&
+      module.load_balancer.resources.egress_rules[service].referenced_security_group_id == module.security.app_security_group_ids[service]]),
+      module.api_gateway.resources.alb_ingress_rules[0].referenced_security_group_id == module.api_gateway.resources.security_group[0].id,
+      module.api_gateway.resources.alb_ingress_rules[0].from_port == 443,
+      module.api_gateway.resources.alb_ingress_rules[0].cidr_ipv4 == null,
       module.security.identity_patient_rule.patient_security_group_id == module.security.app_security_group_ids["patient"],
-      length(aws_lb_listener_rule.api) == 20,
-      alltrue(flatten([for rule in aws_lb_listener_rule.api : [
+      length(module.load_balancer.resources.listener_rules) == 20,
+      alltrue(flatten([for rule in module.load_balancer.resources.listener_rules : [
         for condition in rule.condition : [
           for path in condition.path_pattern : alltrue([
             for pattern in path.regex_values : startswith(pattern, "^/api/v1/") && endswith(pattern, "$") && !strcontains(pattern, ".*")
@@ -539,26 +539,26 @@ run "prod_ha" {
 
   assert {
     condition = alltrue([
-      aws_apigatewayv2_api.app[0].disable_execute_api_endpoint,
-      length(aws_apigatewayv2_integration.nlb) == 0,
-      length(aws_apigatewayv2_domain_name.app) == 0,
+      module.api_gateway.resources.api[0].disable_execute_api_endpoint,
+      length(module.api_gateway.resources.nlb_integrations) == 0,
+      length(module.api_gateway.resources.domain) == 0,
       alltrue([for workload in local.workloads :
         !contains(keys(workload.secret_fields), "GATEWAY_KEYSTORE_B64") &&
         !contains(keys(workload.env), "GATEWAY_TLS_SERVER_NAME")
       ]),
-      aws_apigatewayv2_integration.alb[0].integration_uri == aws_lb_listener.https[0].arn,
-      aws_apigatewayv2_integration.alb[0].connection_type == "VPC_LINK",
-      aws_apigatewayv2_integration.alb[0].connection_id == aws_apigatewayv2_vpc_link.app[0].id,
-      aws_apigatewayv2_integration.alb[0].tls_config[0].server_name_to_verify == "example.invalid",
-      length(aws_apigatewayv2_integration.alb[0].request_parameters) == 1,
-      aws_apigatewayv2_integration.alb[0].request_parameters["overwrite:path"] == "$request.path",
-      alltrue([for route in aws_apigatewayv2_route.app : can(regex("^(GET|POST|PUT|PATCH|OPTIONS) /api/v1/(auth|users|roles|permissions|patients)(/[^*+]+)?$", route.route_key))]),
-      aws_apigatewayv2_route.app["POST /api/v1/auth/login"].authorization_type == "NONE",
-      aws_apigatewayv2_route.app["POST /api/v1/auth/refresh"].authorization_type == "NONE",
-      contains(keys(aws_apigatewayv2_route.app), "PUT /api/v1/patients/{id}/assignment"),
-      length(aws_apigatewayv2_route.app) == 44,
-      aws_apigatewayv2_stage.app[0].default_route_settings[0].throttling_rate_limit == 25,
-      aws_apigatewayv2_stage.app[0].default_route_settings[0].throttling_burst_limit == 50,
+      module.api_gateway.resources.alb_integrations[0].integration_uri == module.load_balancer.resources.https_listener[0].arn,
+      module.api_gateway.resources.alb_integrations[0].connection_type == "VPC_LINK",
+      module.api_gateway.resources.alb_integrations[0].connection_id == module.api_gateway.resources.vpc_link[0].id,
+      module.api_gateway.resources.alb_integrations[0].tls_config[0].server_name_to_verify == "example.invalid",
+      length(module.api_gateway.resources.alb_integrations[0].request_parameters) == 1,
+      module.api_gateway.resources.alb_integrations[0].request_parameters["overwrite:path"] == "$request.path",
+      alltrue([for route in module.api_gateway.resources.routes : can(regex("^(GET|POST|PUT|PATCH|OPTIONS) /api/v1/(auth|users|roles|permissions|patients)(/[^*+]+)?$", route.route_key))]),
+      module.api_gateway.resources.routes["POST /api/v1/auth/login"].authorization_type == "NONE",
+      module.api_gateway.resources.routes["POST /api/v1/auth/refresh"].authorization_type == "NONE",
+      contains(keys(module.api_gateway.resources.routes), "PUT /api/v1/patients/{id}/assignment"),
+      length(module.api_gateway.resources.routes) == 44,
+      module.api_gateway.resources.stage[0].default_route_settings[0].throttling_rate_limit == 25,
+      module.api_gateway.resources.stage[0].default_route_settings[0].throttling_burst_limit == 50,
     ])
     error_message = "Only explicitly permitted routes should reach the TLS-verified private integration, without adding the stage prefix or rewriting headers."
   }
@@ -584,8 +584,8 @@ run "retain_prod_at_zero" {
       alltrue([for target in aws_appautoscaling_target.app : target.min_capacity == 0 && target.max_capacity == 0 &&
         target.suspended_state[0].dynamic_scaling_in_suspended && target.suspended_state[0].dynamic_scaling_out_suspended &&
       target.suspended_state[0].scheduled_scaling_suspended]),
-      length(aws_apigatewayv2_api.app) == 0,
-      length(aws_lb.app) == 1,
+      length(module.api_gateway.resources.api) == 0,
+      length(module.load_balancer.resources.alb) == 1,
       length(module.database[0].instance_ids) == 2,
     ])
     error_message = "A shutdown plan must hand capacity to the zero-bounded suspended target without resetting ECS desired count or removing the databases."
@@ -605,8 +605,8 @@ run "remove_prod_idle_costs" {
 
   assert {
     condition = alltrue([
-      length(aws_lb.app) == 0, length(aws_lb_target_group.app) == 0,
-      length(aws_apigatewayv2_vpc_link.app) == 0, length(aws_vpc_endpoint.interface) == 0,
+      length(module.load_balancer.resources.alb) == 0, length(module.load_balancer.resources.target_groups) == 0,
+      length(module.api_gateway.resources.vpc_link) == 0, length(aws_vpc_endpoint.interface) == 0,
       length(aws_vpc_endpoint.s3) == 1, length(aws_ecs_service.app) == 2,
       length(module.database[0].instance_ids) == 2,
     ])

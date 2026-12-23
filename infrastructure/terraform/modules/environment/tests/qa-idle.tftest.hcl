@@ -30,12 +30,12 @@ mock_provider "aws" {
 }
 
 override_resource {
-  target = aws_lb_target_group.app["identity"]
+  target = module.load_balancer.aws_lb_target_group.app["identity"]
   values = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:targetgroup/mock-identity/1111111111111111" }
 }
 
 override_resource {
-  target = aws_lb_target_group.app["patient"]
+  target = module.load_balancer.aws_lb_target_group.app["patient"]
   values = { arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:targetgroup/mock-patient/2222222222222222" }
 }
 
@@ -109,7 +109,7 @@ run "remove_idle_nlb_and_retain_state" {
       alltrue([for target in aws_appautoscaling_target.app : target.min_capacity == 0 && target.max_capacity == 0]) &&
       length(aws_vpc_endpoint.s3) == 1 &&
       length(module.database[0].instance_ids) == 1 &&
-      aws_apigatewayv2_api.app[0].disable_execute_api_endpoint
+      module.api_gateway.resources.api[0].disable_execute_api_endpoint
     )
     error_message = "Paid resource removal must retain private workload state, the service zone, and the disabled API."
   }
@@ -168,39 +168,39 @@ run "prepare_qa_pages_with_private_nlb_and_closed_endpoint" {
 
   assert {
     condition = (
-      aws_apigatewayv2_api.app[0].disable_execute_api_endpoint &&
-      aws_apigatewayv2_stage.app[0].name == "$default" &&
-      length(aws_apigatewayv2_integration.alb[0].tls_config) == 0 &&
-      aws_apigatewayv2_integration.alb[0].integration_uri == aws_lb_listener.qa_pages[0].arn &&
-      aws_apigatewayv2_integration.alb[0].request_parameters == tomap({ "overwrite:path" = "$request.path" }) &&
-      length(aws_apigatewayv2_integration.nlb) == 0 &&
-      length(aws_lb_listener.https) == 0 &&
-      aws_lb.app[0].internal &&
-      aws_lb.app[0].desync_mitigation_mode == "defensive" &&
-      one(aws_lb_listener.qa_pages[0].default_action).fixed_response[0].status_code == "403" &&
-      aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].from_port == 80 &&
-      aws_vpc_security_group_ingress_rule.alb_from_vpc_link[0].referenced_security_group_id == aws_security_group.vpc_link[0].id
+      module.api_gateway.resources.api[0].disable_execute_api_endpoint &&
+      module.api_gateway.resources.stage[0].name == "$default" &&
+      length(module.api_gateway.resources.alb_integrations[0].tls_config) == 0 &&
+      module.api_gateway.resources.alb_integrations[0].integration_uri == module.load_balancer.resources.qa_pages_listener[0].arn &&
+      module.api_gateway.resources.alb_integrations[0].request_parameters == tomap({ "overwrite:path" = "$request.path" }) &&
+      length(module.api_gateway.resources.nlb_integrations) == 0 &&
+      length(module.load_balancer.resources.https_listener) == 0 &&
+      module.load_balancer.resources.alb[0].internal &&
+      module.load_balancer.resources.alb[0].desync_mitigation_mode == "defensive" &&
+      one(module.load_balancer.resources.qa_pages_listener[0].default_action).fixed_response[0].status_code == "403" &&
+      module.api_gateway.resources.alb_ingress_rules[0].from_port == 80 &&
+      module.api_gateway.resources.alb_ingress_rules[0].referenced_security_group_id == module.api_gateway.resources.security_group[0].id
     )
     error_message = "Prepare the closed QA endpoint and grant only its VPC link the HTTP listener port."
   }
 
   assert {
     condition = (
-      length(aws_lb_listener_rule.api) == length(local.api_paths) &&
-      length(aws_apigatewayv2_route.app) == 24 &&
-      alltrue([for rule in aws_lb_listener_rule.api : (
-        rule.listener_arn == aws_lb_listener.qa_pages[0].arn &&
+      length(module.load_balancer.resources.listener_rules) == length(local.api_paths) &&
+      length(module.api_gateway.resources.routes) == 24 &&
+      alltrue([for rule in module.load_balancer.resources.listener_rules : (
+        rule.listener_arn == module.load_balancer.resources.qa_pages_listener[0].arn &&
         !contains(flatten([for condition in rule.condition : [for method in condition.http_request_method : tolist(method.values)]]), "OPTIONS") &&
         flatten([for condition in rule.condition : [for header in condition.http_header : header.http_header_name]]) == ["X-Alergoassist-Origin"] &&
         nonsensitive(contains(flatten([for condition in rule.condition : [for header in condition.http_header : tolist(header.values)]]), var.qa_pages_origin_secret))
       )]) &&
-      alltrue([for route in aws_apigatewayv2_route.app : (
+      alltrue([for route in module.api_gateway.resources.routes : (
         !startswith(route.route_key, "OPTIONS ") &&
         !can(regex("(^|/)(internal|actuator|swagger|admin)(/|$)", route.route_key))
       )]) &&
-      alltrue([for key, listener in aws_lb_listener.qa_discovery : (
+      alltrue([for key, listener in module.load_balancer.resources.qa_discovery_listeners : (
         listener.port == local.ports[key] && listener.protocol == "HTTPS" &&
-        one(listener.default_action).target_group_arn == aws_lb_target_group.app[key].arn &&
+        one(listener.default_action).target_group_arn == module.load_balancer.resources.target_groups[key].arn &&
         aws_vpc_security_group_ingress_rule.alb_from_bastion[key].from_port == local.ports[key]
       )]) &&
       aws_vpc_security_group_ingress_rule.alb_from_patient[0].from_port == local.ports.identity &&
@@ -249,12 +249,12 @@ run "cut_over_qa_pages_and_keep_private_state" {
 
   assert {
     condition = (
-      !aws_apigatewayv2_api.app[0].disable_execute_api_endpoint &&
+      !module.api_gateway.resources.api[0].disable_execute_api_endpoint &&
       length(aws_lb.discovery) == 0 &&
       length(aws_route53_zone.discovery) == 1 &&
       length(aws_route53_record.discovery) == 2 &&
-      alltrue([for record in aws_route53_record.discovery : record.alias[0].name == aws_lb.app[0].dns_name]) &&
-      alltrue([for key, service in aws_ecs_service.app : one(service.load_balancer).target_group_arn == aws_lb_target_group.app[key].arn]) &&
+      alltrue([for record in aws_route53_record.discovery : record.alias[0].name == module.load_balancer.resources.alb[0].dns_name]) &&
+      alltrue([for key, service in aws_ecs_service.app : one(service.load_balancer).target_group_arn == module.load_balancer.resources.target_groups[key].arn]) &&
       length(module.database[0].instance_ids) == 1 &&
       length(aws_vpc_endpoint.s3) == 1
     )
@@ -453,6 +453,26 @@ run "qa_inactive_forces_zero_capacity_and_retains_database" {
       length(module.database[0].instance_ids) == 1
     )
     error_message = "QA inactive mode must suspend task capacity and retain the database resource."
+  }
+}
+
+run "qa_inactive_removes_alb_but_retains_database" {
+  command = plan
+
+  variables {
+    deployment = merge(var.deployment, {
+      qa_mode       = "inactive"
+      start_fargate = true
+      load_balancer = {
+        certificate_arn = "arn:aws:acm:us-east-1:533267218013:certificate/00000000-0000-0000-0000-000000000000"
+        tls_server_name = "example.invalid"
+      }
+    })
+  }
+
+  assert {
+    condition     = length(module.load_balancer.resources.alb) == 0 && length(module.database[0].instance_ids) == 1
+    error_message = "QA inactive must remove ALB cost while retaining the database resource."
   }
 }
 
