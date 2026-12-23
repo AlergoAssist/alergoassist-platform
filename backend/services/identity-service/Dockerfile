@@ -11,15 +11,13 @@ RUN --mount=type=cache,target=/root/.m2/repository,sharing=locked \
     mvn -B -ntp -pl services/identity-service -am -Dmaven.test.skip=true \
       -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z package
 
-FROM eclipse-temurin:21.0.13.1_2-jre-alpine-3.24@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70 AS runtime
+FROM eclipse-temurin:21-jre-jammy@sha256:48841ca9a17ccf207f8dcdb68fb35032e1994620c3a2458868ffbcd5afe9c3ba AS runtime
 
-# Apply Alpine security fixes pending a refreshed Temurin base.
-RUN apk add --no-cache \
-      busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32 \
-      libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 openssl=3.5.10-r0 \
-      libexpat=2.11.0-r0 zlib=1.4-r0 sqlite-libs=3.54.1-r0 \
-    && addgroup -S -g 10001 app \
-    && adduser -S -D -H -u 10001 -G app app
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --home-dir /nonexistent --no-create-home app
 WORKDIR /app
 USER 10001:10001
 EXPOSE 8081

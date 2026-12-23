@@ -110,3 +110,10 @@ SemVer/release validation is offline only: release workflow contracts, branch ga
 - The two previously skipped `jq`-dependent `cd-qa-bootstrap` tests now pass locally after making the installed `jq` executable visible to the Node test process: 21/21 passed.
 - Release, CD, Terraform and CI contracts remain coherent: official releases are main-only, QA uses SHA/digests, PROD remains disabled, and the common QA operation lock is non-cancelling.
 - No remote CI run was started. Hosted-runner confirmation of Docker Hub authentication remains the only validation pending for this correction.
+
+## Runtime image migration status
+
+- Implemented: Identity, Patient, Appointment and Consultation runtime stages now use the pinned official Eclipse Temurin Java 21 Jammy amd64 digest and retain non-root UID/GID 10001, health checks, entrypoints and `ci`/`packaged` targets.
+- Validated locally: Docker Desktop builds completed for all four images; Trivy with the CI HIGH/CRITICAL policy reported 0 HIGH and 0 CRITICAL for each image; `git diff --check` passed.
+- Pending: validate images in CI/Linux and observe runtime behavior in an approved environment. No image was published or deployed.
+- Known blocker: Consultation's Windows Maven protobuf generation failed with the existing plugin path error after two attempts. Its Docker packaged build succeeded; Linux CI remains the appropriate confirmation path.

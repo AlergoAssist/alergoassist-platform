@@ -60,3 +60,11 @@ The current delivery path is selective catalog -> immutable ECR publication -> g
 PROD promotion is prepared but disabled behind `PROD_DEPLOY_ENABLED`, `PROD_PROMOTION_APPROVER`, the `prod-approval` environment and `enabled=false`. It reads a successful QA deployment marker, copies exact ECR manifests from Shared to PROD with `batch-get-image`/`put-image`, requires immutable destination repositories, and verifies the resulting digest. It does not deploy PROD ECS services because PROD is not provisioned.
 
 Official releases are prepared only by `release-please` on `main`, on the first and fifteenth of each month or by manual dispatch. The generated PR is the approval point; merging it creates the SemVer tag and changelog. QA pushes and QA deployment markers do not create SemVer tags. Release provenance validates that the QA image baseline is an ancestor of the official tag before recording its digests.
+
+## Runtime image decision
+
+- The four runtime stages use the official `eclipse-temurin:21-jre-jammy` amd64 image pinned to digest `sha256:48841ca9a17ccf207f8dcdb68fb35032e1994620c3a2458868ffbcd5afe9c3ba`.
+- Ubuntu Jammy was selected after Alpine scans reported unresolved HIGH findings in available repository revisions. The runtime keeps Java 21, `wget` health checks, UID/GID 10001 and existing entrypoints; `apt-get upgrade` applies current Jammy security updates and removes package indexes from the final layer.
+- Spring Boot remains 4.1.4; local execution resolved Tomcat 11.0.30, removing the earlier Tomcat finding. No workflow, Terraform, AWS or business-logic changes were made.
+- Local Docker builds and Trivy scans passed for all four images with 0 HIGH and 0 CRITICAL. The Consultation protobuf Maven issue remains a Windows-local validation blocker; its packaged Docker build succeeded, while Linux CI confirmation is pending.
+- Jammy images are larger than the retained Alpine comparison images. This is an accepted security/operability trade-off subject to CI and runtime validation.
