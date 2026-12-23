@@ -25,6 +25,10 @@ permissions:
   contents: read
   deployments: write
 
+env:
+  QA_AWS_ACCOUNT_ID: ${{ vars.QA_AWS_ACCOUNT_ID }}
+  SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && 'alergoassist-qa-delivery' || format('qa-delivery-call-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -356,14 +360,14 @@ jobs:
           aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: 763348635102
+          allowed-account-ids: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
       - name: Verify temporary Shared credentials with STS
         run: |
           if ! account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)"; then
             echo 'AWS Academy Shared credentials are expired or invalid; renew the temporary credential trio in qa-shared.' >&2
             exit 1
           fi
-          test "$account" = 763348635102
+          test "$account" = "$SHARED_AWS_ACCOUNT_ID"
       - uses: aws-actions/amazon-ecr-login@v2
         id: ecr
       - name: Build, scan and publish changed services by immutable digest
@@ -442,13 +446,21 @@ jobs:
           aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: 533267218013
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Read the non-sensitive QA deployment contract
+        id: contract
+        run: |
+          set -euo pipefail
+          cluster_name="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$cluster_name" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
+          echo "cluster_name=$cluster_name" >> "$GITHUB_OUTPUT"
       - name: Verify active QA ECS images
         id: qa
         env:
           BASELINE_RECOVERY: ${{ inputs.baseline_recovery }}
           GH_TOKEN: ${{ github.token }}
           QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
+          QA_CLUSTER_NAME: ${{ steps.contract.outputs.cluster_name }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
@@ -457,27 +469,27 @@ jobs:
             [[ "$ci_success" == true ]]
           fi
           account="$(aws sts get-caller-identity --query Account --output text)"
-          [[ "$account" == 533267218013 ]]
+          [[ "$account" == "$QA_AWS_ACCOUNT_ID" ]]
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
           mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
-          aws ecs wait services-stable --cluster alergoassist-qa --services "${active_services[@]}"
-          ecs_json="$(aws ecs describe-services --cluster alergoassist-qa --services "${active_services[@]}" --query 'services[].{service:serviceName,taskDefinition:taskDefinition,desired:desiredCount,running:runningCount}' --output json)"
+          aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
+          ecs_json="$(aws ecs describe-services --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}" --query 'services[].{service:serviceName,taskDefinition:taskDefinition,desired:desiredCount,running:runningCount}' --output json)"
           jq -e --argjson required "$expected_keys" 'type == "array" and (map(.service) | sort) == $required and all(.[]; .desired > 0 and .running > 0)' <<< "$ecs_json" >/dev/null
           images='{}'
           while IFS= read -r service; do
             task_definition="$(jq -r --arg service "$service" '.[] | select(.service == $service) | .taskDefinition' <<< "$ecs_json")"
             [[ -n "$task_definition" && "$task_definition" != null ]]
             image="$(aws ecs describe-task-definition --task-definition "$task_definition" --query "taskDefinition.containerDefinitions[?name=='$service'].image | [0]" --output text)"
-            [[ "$image" =~ ^763348635102\.dkr\.ecr\.us-east-1\.amazonaws\.com/(alergoassist/[a-z0-9-]+-service)@(sha256:[a-f0-9]{64})$ ]]
+            [[ "$image" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/(alergoassist/[a-z0-9-]+-service)@(sha256:[a-f0-9]{64})$ ]]
             repository="${BASH_REMATCH[1]}"
             digest="${BASH_REMATCH[3]}"
             expected_repository="alergoassist/${service}-service"
             [[ "$repository" == "$expected_repository" ]]
-            task_arns="$(aws ecs list-tasks --cluster alergoassist-qa --service-name "$service" --desired-status RUNNING --query 'taskArns' --output json)"
+            task_arns="$(aws ecs list-tasks --cluster "$QA_CLUSTER_NAME" --service-name "$service" --desired-status RUNNING --query 'taskArns' --output json)"
             jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and length > 0)' <<< "$task_arns" >/dev/null
-            task_json="$(aws ecs describe-tasks --cluster alergoassist-qa --tasks $(jq -r '.[]' <<< "$task_arns") --output json)"
+            task_json="$(aws ecs describe-tasks --cluster "$QA_CLUSTER_NAME" --tasks $(jq -r '.[]' <<< "$task_arns") --output json)"
             jq -e --arg service "$service" --arg digest "$digest" '
               (.tasks | type == "array" and length > 0) and
               all(.tasks[];
@@ -522,7 +534,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: 763348635102
+          allowed-account-ids: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
       - name: Verify Shared ECR provenance
         id: shared
         env:
@@ -531,7 +543,7 @@ jobs:
         run: |
           set -euo pipefail
           account="$(aws sts get-caller-identity --query Account --output text)"
-          [[ "$account" == 763348635102 ]]
+          [[ "$account" == "$SHARED_AWS_ACCOUNT_ID" ]]
           jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<< "$BASELINE_SERVICES" >/dev/null
           mapfile -t active_services < <(jq -r '.[]' <<< "$BASELINE_SERVICES")
           expected_keys="$(jq -c 'sort' <<< "$BASELINE_SERVICES")"
@@ -542,7 +554,7 @@ jobs:
             digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$BASELINE_IMAGES")"
             expected_repository="alergoassist/${service}-service"
             [[ "$repository" == "$expected_repository" ]]
-            image_json="$(aws ecr describe-images --registry-id 763348635102 --repository-name "$repository" --image-ids imageDigest="$digest" --output json)"
+            image_json="$(aws ecr describe-images --registry-id "$SHARED_AWS_ACCOUNT_ID" --repository-name "$repository" --image-ids imageDigest="$digest" --output json)"
             jq -e --arg digest "$digest" '
               (.imageDetails | type == "array" and length == 1) and
               .imageDetails[0].imageDigest == $digest and

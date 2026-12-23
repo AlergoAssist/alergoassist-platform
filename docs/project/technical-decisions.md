@@ -28,10 +28,10 @@
 | Omit unavailable-resource parameters | QA inactive and unconfigured capabilities publish no ECS, ASG, ALB, API Gateway or RDS parameter; persistent network references remain available | Implemented offline |
 | Close the integrated Terraform foundation | Validate all roots with disabled backends and run every existing Terraform test once after the 2.1-2.7 changes; no AWS plan or state operation is part of this closure | Validated offline; AWS validation pending |
 | Use npm workspaces with Turborepo | The root workspace contains the existing frontend and one metadata package per backend microservice; Maven, Gradle and Cargo remain the specialized build tools | Implemented locally; CI adoption pending |
-| Keep one root npm lockfile | The root `package-lock.json` is the dependency contract for workspace installation; the existing frontend lockfile remains a compatibility consumer until CI is migrated deliberately | Implemented locally; CI migration pending |
+| Keep one root npm lockfile | The root `package-lock.json` is the dependency contract for workspace installation; frontend workflows consume it and Newman keeps its independent test lockfile | Implemented locally and in CI |
 | Pin native Linux frontend bindings | `lightningcss-linux-x64-gnu` and `lightningcss-linux-x64-musl` are explicit optional root dependencies so Linux installation does not rely on incidental transitive resolution | Implemented locally; Linux CI verification pending |
 | Use the catalog for CI selection | CI derives the affected backend matrix and frontend gate from `.github/qa-services.json`; root workspace changes select all workspace consumers | Implemented offline |
-| Keep CI responsibilities separate | CI validates and builds affected components; a later CD layer may publish ECR images, invoke Terraform preflight and record releases without moving Terraform ownership into Turborepo | Implemented in structure; CD migration pending |
+| Keep CI/CD responsibilities separate | CI validates affected components; QA CD publishes immutable ECR images, invokes the guarded Terraform preflight and records releases without moving Terraform ownership into Turborepo | Implemented offline; AWS validation pending |
 | Do not solve Testcontainers 401 in source | Ryuk authentication requires an approved external registry credential or runner configuration; CI must fail closed rather than disable Ryuk or tests | Blocked pending secure external credential/configuration |
 
 ## CI/CD boundary
@@ -47,3 +47,9 @@ The Linux x86-64 launch configuration retains IMDSv2 and enables ECS task IMDS b
 ## Connectivity boundary
 
 The NAT profile uses one public NAT subnet, one Internet Gateway, one EIP, one NAT Gateway and a private application route. It is enabled only when QA, EC2, `start_ec2=true`, `qa_mode=active` and `nat_gateway=true`. Inactive QA removes that conditional path while retaining the VPC, private subnets, databases, secrets and state. This is a Terraform design; no AWS resource has been created.
+
+## CD boundary
+
+QA CD now consumes `QA_AWS_ACCOUNT_ID` and `SHARED_AWS_ACCOUNT_ID` from protected GitHub variables and fails closed when the caller identity does not match. The ECS cluster name is read from the non-sensitive SSM contract `/alergoassist/qa/ecs/cluster_name`; no former QA account or literal cluster name is part of the workflow contract.
+
+The current delivery path remains: selective catalog -> immutable ECR publication -> guarded Terraform QA preflight/apply -> ECS stability and image verification -> release marker. Terraform still owns ECS task definitions and services, so independent `aws ecs update-service` promotion is not introduced. PROD promotion of the same digest remains a future controlled workflow, not an implemented deployment.

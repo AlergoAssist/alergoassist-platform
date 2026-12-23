@@ -39,7 +39,10 @@ function runValidator(plan, services = ['identity']) {
     writeFileSync(planPath, JSON.stringify(plan))
     writeFileSync(imagesPath, JSON.stringify(imageMap))
     writeFileSync(servicesPath, JSON.stringify(services))
-    return spawnSync(process.execPath, [script, planPath, imagesPath, servicesPath], { encoding: 'utf8' })
+    return spawnSync(process.execPath, [script, planPath, imagesPath, servicesPath], {
+      encoding: 'utf8',
+      env: { ...process.env, SHARED_AWS_ACCOUNT_ID: '763348635102' },
+    })
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

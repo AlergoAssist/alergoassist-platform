@@ -8,6 +8,10 @@ if (!planPath || !imagesPath || !servicesPath) {
 const plan = JSON.parse(readFileSync(planPath, 'utf8'))
 const images = JSON.parse(readFileSync(imagesPath, 'utf8'))
 const services = JSON.parse(readFileSync(servicesPath, 'utf8'))
+const sharedAwsAccountId = process.env.SHARED_AWS_ACCOUNT_ID
+if (!/^\d{12}$/.test(sharedAwsAccountId ?? '')) {
+  throw new Error('SHARED_AWS_ACCOUNT_ID must be a twelve-digit AWS account ID.')
+}
 
 const supportedServices = ['appointment', 'consultation', 'identity', 'patient']
 const imageKeys = Object.keys(images).sort()
@@ -128,7 +132,7 @@ for (const change of actionable) {
     if (!expected || !/^[a-z0-9]+(?:[._/-][a-z0-9]+)*$/.test(expected.repository) || !/^sha256:[a-f0-9]{64}$/.test(expected.digest)) {
       throw new Error(`Missing or invalid immutable image digest for ${service}.`)
     }
-    const expectedImage = `763348635102.dkr.ecr.us-east-1.amazonaws.com/${expected.repository}@${expected.digest}`
+    const expectedImage = `${sharedAwsAccountId}.dkr.ecr.us-east-1.amazonaws.com/${expected.repository}@${expected.digest}`
     const invalidImages = newContainers.filter((container) => {
       if (service === 'consultation' && container.name === 'envoy') {
         return container.image !== 'envoyproxy/envoy:v1.31.0'

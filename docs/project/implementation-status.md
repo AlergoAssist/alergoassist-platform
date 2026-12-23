@@ -61,13 +61,23 @@ These results use mocked providers and backend-disabled local initialization. Th
 - Execute and observe the QA RDS stop/restart runbook in an approved AWS window.
 - Validate the S3 upload/read lifecycle and CloudFront HTTPS edge in AWS after an approved frontend migration design.
 - Preserve Cloudflare Pages until a replacement for Pages Functions proves HTTPS, cookies, JWT, CSRF, CORS and gRPC-Web compatibility.
-- Update CI/CD later to read the exported parameter names and keep service deployment separate from Terraform lifecycle; workflows were intentionally not changed.
+- Validate the updated CI/CD contracts against the exported parameter names and keep service deployment separate from the Terraform lifecycle in an approved AWS environment.
 - Turborepo service catalog integration, per-service CI/CD ownership transfer and deployment orchestration remain pending contracts; the existing catalog and workflows were preserved.
 - The PR #49 backend failures were historical Testcontainers registry authentication failures (`testcontainers/ryuk:0.14.0`, HTTP 401); the PR frontend failure was a missing Linux Lightning CSS native module. Neither was hidden by disabling Ryuk or security controls.
 - CI consumers now use the root lockfile; the separate frontend lockfile has been removed, while Newman retains its independent lockfile by design.
 - Testcontainers Ryuk remains blocked in hosted CI by HTTP 401 while pulling `testcontainers/ryuk:0.14.0`; no credential was added and Ryuk was not disabled.
 - CD remains structurally separated: future ECR publication, Terraform preflight/apply, and release recording must consume the catalog and approved SSM contracts without making Turborepo the owner of infrastructure state.
 
+## Phase 4.2 status
+
+- QA CD uses the single service catalog, publishes only selected backend images, validates immutable digests, and keeps concurrency, CI, QA enablement and ECS stability gates.
+- QA and Shared account checks are parameterized through protected GitHub variables; the obsolete QA account identifier is no longer embedded in CD workflows or the ECS plan validator.
+- QA cluster discovery uses `/alergoassist/qa/ecs/cluster_name` from SSM and validates its shape before ECS operations.
+- No PROD deployment workflow was enabled. Same-digest promotion, independent ECS task-definition ownership, and rollback observation in AWS remain pending design approval and real-environment validation.
+- `cd-prod.yml` remains fail-closed/disabled; no image publication, deployment or AWS access was performed in this phase.
+
+Phase 4.2 was validated offline with 53 affected Node contract tests, `actionlint` over all workflow files, and `git diff --check`. These checks do not prove AWS IAM, SSM, ECR, ECS stability or rollback behavior.
+
 ## CI/CD compatibility
 
-GitHub Actions were not modified. Future CI/CD must pass approved execution role ARNs and immutable image digests while updating only the affected service. Terraform must retain ownership of cluster, ASG, Capacity Provider, networking and service wiring.
+GitHub Actions now consume the root lockfile, the catalog and protected account variables. QA CD passes immutable image digests through the guarded Terraform path. PROD promotion, AWS authentication validation, rollback observation and independent task-definition ownership remain pending; Terraform retains ownership of cluster, ASG, Capacity Provider, networking and service wiring.
