@@ -32,7 +32,7 @@ provider "aws" {
 locals {
   vpc_id = "vpc-08123a133190500c0"
   peers = {
-    qa   = { cidr = "10.10.0.0/16", account = "533267218013" }
+    qa   = { cidr = "10.10.0.0/16", account = "072800617177" }
     prod = { cidr = "10.20.0.0/16", account = "767398101419" }
   }
   routes = {

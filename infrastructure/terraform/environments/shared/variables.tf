@@ -33,7 +33,7 @@ variable "ecr_pull_roles" {
     condition = alltrue([
       for repo, roles in var.ecr_pull_roles : can(regex("^[a-z0-9]+([._/-][a-z0-9]+)*$", repo)) &&
       length(roles) > 0 && alltrue([
-        for role in roles : can(regex("^arn:aws:iam::(533267218013|767398101419):role/[A-Za-z0-9_+=,.@/-]+$", role))
+        for role in roles : can(regex("^arn:aws:iam::(072800617177|767398101419):role/[A-Za-z0-9_+=,.@/-]+$", role))
       ])
     ])
     error_message = "Use existing repository names and explicit QA or PROD IAM role ARNs."
