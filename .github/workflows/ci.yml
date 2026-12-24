@@ -300,7 +300,12 @@ jobs:
           echo "Web and desktop frontend checks passed."
 
   deploy-qa:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/qa'
+    if: >-
+      ${{ !cancelled() &&
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/qa' &&
+          needs.backend_validation.result == 'success' &&
+          needs.frontend.result == 'success' }}
     needs: [backend_validation, frontend]
     permissions:
       actions: read

@@ -34,20 +34,25 @@ test('frontend aggregate is stable and does not mask catalog or secret failures'
 
 test('QA CD depends on aggregate backend and frontend validation checks', () => {
   const deployJob = jobBlock('deploy-qa')
-  assert.match(deployJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/qa'/)
+  assert.match(deployJob, /if: >-\s+\$\{\{ !cancelled\(\) &&/)
+  assert.match(deployJob, /needs\.backend_validation\.result == 'success'/)
+  assert.match(deployJob, /needs\.frontend\.result == 'success'/)
+  assert.match(deployJob, /github\.event_name == 'push'/)
+  assert.match(deployJob, /github\.ref == 'refs\/heads\/qa'/)
   assert.match(deployJob, /needs: \[backend_validation, frontend\]/)
   assert.doesNotMatch(deployJob, /needs: \[secrets, catalog, backend, frontend\]/)
 
-  const canInvokeCd = ({ event, ref, backendResult, frontendResult }) =>
+  const canInvokeCd = ({ event, ref, backendResult, frontendResult, cancelled }) =>
+    cancelled === false &&
     event === 'push' &&
     ref === 'refs/heads/qa' &&
     backendResult === 'success' &&
     frontendResult === 'success'
 
-  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success' }), true)
-  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success' }), true)
-  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'failure', frontendResult: 'success' }), false)
-  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'cancelled', frontendResult: 'success' }), false)
-  assert.equal(canInvokeCd({ event: 'pull_request', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success' }), false)
-  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/main', backendResult: 'success', frontendResult: 'success' }), false)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success', cancelled: false }), true)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success', cancelled: false }), true)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'failure', frontendResult: 'success', cancelled: false }), false)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'cancelled', frontendResult: 'success', cancelled: true }), false)
+  assert.equal(canInvokeCd({ event: 'pull_request', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success', cancelled: false }), false)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/main', backendResult: 'success', frontendResult: 'success', cancelled: false }), false)
 })
