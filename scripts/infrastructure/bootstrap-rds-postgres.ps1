@@ -23,11 +23,14 @@ param(
     [ValidateRange(1, 65535)]
     [int]$Port = 5432,
 
-    [string]$AdminDatabase = 'postgres'
+    [string]$AdminDatabase = 'postgres',
+
+    [switch]$Diagnostic
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'postgres-operator-common.ps1')
 
 function Invoke-SecretValue {
     param([Parameter(Mandatory = $true)][string]$SecretArn)
@@ -68,43 +71,73 @@ function ConvertTo-PsqlSetCommand {
     return "\set $Name '$escapedValue'"
 }
 
-function ConvertTo-PgPassField {
-    param([Parameter(Mandatory = $true)][string]$Value)
+function Get-SafePsqlFailureCategory {
+    param([AllowNull()][string]$ErrorText)
 
-    if ($Value.IndexOf([char]0) -ge 0 -or $Value -match '[\r\n]') {
-        throw 'A PostgreSQL password contains unsupported control characters.'
+    if ($ErrorText -match 'password authentication failed|no password supplied|PGPASSFILE') {
+        return 'authentication'
     }
-
-    return $Value.Replace('\', '\\').Replace(':', '\:')
+    if ($ErrorText -match 'certificate|SSL|TLS|server certificate') {
+        return 'tls'
+    }
+    if ($ErrorText -match 'could not translate host|name or service not known|could not connect|connection refused|timeout|timed out|no route') {
+        return 'connection'
+    }
+    if ($ErrorText -match '(?m)^(ERROR|FATAL|PANIC):') {
+        return 'sql_execution'
+    }
+    return 'psql_process_no_diagnostic'
 }
 
 function Invoke-PostgresScript {
     param(
         [Parameter(Mandatory = $true)][string]$Password,
+        [Parameter(Mandatory = $true)][string]$Username,
         [Parameter(Mandatory = $true)][string]$Database,
-        [Parameter(Mandatory = $true)][string]$Sql
+        [Parameter(Mandatory = $true)][string]$Sql,
+        [Parameter(Mandatory = $true)][string]$Operation,
+        [switch]$Diagnostic
     )
 
-    $passwordFile = Join-Path ([System.IO.Path]::GetTempPath()) ("alergoassist-pgpass-{0}.tmp" -f ([guid]::NewGuid()))
+    $passwordFile = $null
+    $errorFile = Join-Path ([System.IO.Path]::GetTempPath()) ("alergoassist-psql-error-{0}.tmp" -f ([guid]::NewGuid()))
     try {
         # El archivo temporal evita exponer la credencial en argumentos o variables Terraform.
-        Set-Content -LiteralPath $passwordFile -Value "*:*:*:$(ConvertTo-PgPassField -Value $Password)" -NoNewline -Encoding utf8
+        $passwordFile = New-PostgresPasswordFile -Username $Username -Password $Password
         $previousPasswordFile = $env:PGPASSFILE
+        $previousPgPassword = $env:PGPASSWORD
         $previousSslMode = $env:PGSSLMODE
         $previousSslRootCert = $env:PGSSLROOTCERT
         $env:PGPASSFILE = $passwordFile
+        Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
         $env:PGSSLMODE = 'verify-full'
         $env:PGSSLROOTCERT = $CaCertificatePath
-        $null = $Sql | & psql `
-            --host=$RdsEndpoint `
-            --port=$Port `
-            --username=alergo_admin `
-            --dbname=$Database `
-            --set=ON_ERROR_STOP=1 `
-            --no-psqlrc `
-            --quiet 2>$null
+        $effectiveSql = if ($Diagnostic) { "\set VERBOSITY sqlstate`n$Sql" } else { $Sql }
+        $processInvocationFailed = $false
+        try {
+            $null = $effectiveSql | & psql `
+                --host=$RdsEndpoint `
+                --port=$Port `
+                --username=$Username `
+                --dbname=$Database `
+                --set=ON_ERROR_STOP=1 `
+                --no-psqlrc `
+                --no-password `
+                --quiet 2> $errorFile
+            $exitCode = $LASTEXITCODE
+        } catch {
+            $processInvocationFailed = $true
+            $exitCode = -1
+        }
 
-        if ($LASTEXITCODE -ne 0) {
+        if ($processInvocationFailed -or $exitCode -ne 0) {
+            if ($Diagnostic) {
+                $errorText = Get-Content -LiteralPath $errorFile -Raw -ErrorAction SilentlyContinue
+                $sqlStateMatch = [regex]::Match($errorText, '(?m)^(?:ERROR|FATAL|PANIC):\s*([0-9A-Z]{5})(?::|\s|$)')
+                $sqlState = if ($sqlStateMatch.Success) { $sqlStateMatch.Groups[1].Value } else { 'unknown' }
+                $category = if ($processInvocationFailed) { 'process_invocation' } else { Get-SafePsqlFailureCategory -ErrorText $errorText }
+                throw "PostgreSQL bootstrap failed during '$Operation' on database '$Database' (category $category, SQLSTATE $sqlState, exit_code $exitCode)."
+            }
             throw "PostgreSQL bootstrap failed for database '$Database'."
         }
     } finally {
@@ -112,6 +145,11 @@ function Invoke-PostgresScript {
             Remove-Item Env:PGPASSFILE -ErrorAction SilentlyContinue
         } else {
             $env:PGPASSFILE = $previousPasswordFile
+        }
+        if ($null -eq $previousPgPassword) {
+            Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+        } else {
+            $env:PGPASSWORD = $previousPgPassword
         }
         if ($null -eq $previousSslMode) {
             Remove-Item Env:PGSSLMODE -ErrorAction SilentlyContinue
@@ -123,7 +161,10 @@ function Invoke-PostgresScript {
         } else {
             $env:PGSSLROOTCERT = $previousSslRootCert
         }
-        Remove-Item -LiteralPath $passwordFile -Force -ErrorAction SilentlyContinue
+        if ($null -ne $passwordFile) {
+            Remove-Item -LiteralPath $passwordFile -Force -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $errorFile -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -195,15 +236,35 @@ foreach ($item in $bootstrapItems) {
     $roleCommands += ConvertTo-PsqlSetCommand -Name 'role_name' -Value $item.Role
     $roleCommands += ConvertTo-PsqlSetCommand -Name 'role_password' -Value $item.Password
     $roleCommands += @"
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION', :'role_name')
+SELECT format('CREATE ROLE %I LOGIN NOCREATEDB NOCREATEROLE', :'role_name')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role_name') \gexec
-ALTER ROLE :"role_name" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
+ALTER ROLE :"role_name" LOGIN NOCREATEDB NOCREATEROLE NOINHERIT;
 ALTER ROLE :"role_name" PASSWORD :'role_password';
 "@
+    $roleCommands += @"
+DO `$security_check`$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_roles
+        WHERE rolname = '$($item.Role)'
+          AND (rolsuper OR rolreplication)
+    ) THEN
+        RAISE EXCEPTION 'Role security attributes are not restricted';
+    END IF;
+END
+`$security_check`$;
+"@
 }
-Invoke-PostgresScript -Password $adminPassword -Database $AdminDatabase -Sql ($roleCommands -join "`n")
+Invoke-PostgresScript -Password $adminPassword -Username $adminUsername -Database $AdminDatabase -Sql ($roleCommands -join "`n") -Operation 'role reconciliation' -Diagnostic:$Diagnostic
 
 $allRoles = @($bootstrapItems | ForEach-Object { $_.Role })
+$adminMembershipCommands = @('\set ON_ERROR_STOP on')
+foreach ($role in $allRoles) {
+    $adminMembershipCommands += "GRANT `"$role`" TO `"$adminUsername`" WITH ADMIN TRUE, SET TRUE, INHERIT FALSE;"
+}
+Invoke-PostgresScript -Password $adminPassword -Username $adminUsername -Database $AdminDatabase -Sql ($adminMembershipCommands -join "`n") -Operation 'administrative role membership reconciliation' -Diagnostic:$Diagnostic
+
 foreach ($item in $bootstrapItems) {
     $databaseCommands = @(
         '\set ON_ERROR_STOP on',
@@ -219,7 +280,7 @@ foreach ($item in $bootstrapItems) {
             $databaseCommands += "REVOKE CONNECT ON DATABASE `"$($item.Database)`" FROM `"$otherRole`";"
         }
     }
-    Invoke-PostgresScript -Password $adminPassword -Database $AdminDatabase -Sql ($databaseCommands -join "`n")
+    Invoke-PostgresScript -Password $adminPassword -Username $adminUsername -Database $AdminDatabase -Sql ($databaseCommands -join "`n") -Operation "database reconciliation for $($item.Service)" -Diagnostic:$Diagnostic
 
     $schemaCommands = @(
         '\set ON_ERROR_STOP on',
@@ -238,17 +299,49 @@ foreach ($item in $bootstrapItems) {
             $schemaCommands += "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM `"$otherRole`";"
         }
     }
-    Invoke-PostgresScript -Password $adminPassword -Database $item.Database -Sql ($schemaCommands -join "`n")
+    Invoke-PostgresScript -Password $adminPassword -Username $adminUsername -Database $item.Database -Sql ($schemaCommands -join "`n") -Operation "schema reconciliation for $($item.Service)" -Diagnostic:$Diagnostic
 }
 
 $membershipCommands = @('\set ON_ERROR_STOP on')
-foreach ($grantee in @('alergo_admin') + $allRoles) {
+foreach ($grantee in $allRoles) {
     foreach ($role in $allRoles) {
         if ($grantee -ne $role) {
-            $membershipCommands += "REVOKE :`"$role`" FROM :`"$grantee`";"
+            $membershipCommands += "REVOKE `"$role`" FROM `"$grantee`";"
         }
     }
 }
-Invoke-PostgresScript -Password $adminPassword -Database $AdminDatabase -Sql ($membershipCommands -join "`n")
+$roleListSql = ($allRoles | ForEach-Object { "'$($_.Replace("'", "''"))'" }) -join ', '
+$membershipCommands += @"
+DO `$membership_check`$
+BEGIN
+    IF (
+        SELECT count(*)
+        FROM pg_auth_members m
+        JOIN pg_roles member ON member.oid = m.member
+        JOIN pg_roles granted_role ON granted_role.oid = m.roleid
+        WHERE member.rolname = '$adminUsername'
+          AND granted_role.rolname IN ($roleListSql)
+          AND m.admin_option
+          AND m.set_option
+          AND NOT m.inherit_option
+    ) <> $($allRoles.Count) THEN
+        RAISE EXCEPTION 'Administrative role membership options are not reconciled';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_auth_members m
+        JOIN pg_roles member ON member.oid = m.member
+        JOIN pg_roles granted_role ON granted_role.oid = m.roleid
+        WHERE member.rolname IN ($roleListSql)
+          AND granted_role.rolname IN ($roleListSql)
+          AND member.rolname <> granted_role.rolname
+    ) THEN
+        RAISE EXCEPTION 'Cross-service role membership remains';
+    END IF;
+END
+`$membership_check`$;
+"@
+Invoke-PostgresScript -Password $adminPassword -Username $adminUsername -Database $AdminDatabase -Sql ($membershipCommands -join "`n") -Operation 'role membership reconciliation' -Diagnostic:$Diagnostic
 
 Write-Output "RDS PostgreSQL bootstrap completed for $($bootstrapItems.Count) service database contract(s) in $Environment."
