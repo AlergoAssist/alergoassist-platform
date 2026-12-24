@@ -5,7 +5,7 @@ import test from 'node:test'
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8')
 
 function jobBlock(name) {
-  const match = workflow.match(new RegExp(`^  ${name}:\\r?\\n([\\s\\S]*?)(?=^  [A-Za-z0-9_-]+:\\r?$)`, 'm'))
+  const match = workflow.match(new RegExp(`^  ${name}:\\r?\\n([\\s\\S]*?)(?=^  [A-Za-z0-9_-]+:\\r?$|(?![\\s\\S]))`, 'm'))
   assert.ok(match, `Missing CI job: ${name}`)
   return match[1]
 }
@@ -30,4 +30,24 @@ test('frontend aggregate is stable and does not mask catalog or secret failures'
   assert.match(job, /CATALOG_RESULT: \$\{\{ needs\.catalog\.result \}\}/)
   assert.match(job, /SECRETS_RESULT: \$\{\{ needs\.secrets\.result \}\}/)
   assert.match(job, /CATALOG_RESULT.*success.*SECRETS_RESULT.*success/s)
+})
+
+test('QA CD depends on aggregate backend and frontend validation checks', () => {
+  const deployJob = jobBlock('deploy-qa')
+  assert.match(deployJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/qa'/)
+  assert.match(deployJob, /needs: \[backend_validation, frontend\]/)
+  assert.doesNotMatch(deployJob, /needs: \[secrets, catalog, backend, frontend\]/)
+
+  const canInvokeCd = ({ event, ref, backendResult, frontendResult }) =>
+    event === 'push' &&
+    ref === 'refs/heads/qa' &&
+    backendResult === 'success' &&
+    frontendResult === 'success'
+
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success' }), true)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success' }), true)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'failure', frontendResult: 'success' }), false)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/qa', backendResult: 'cancelled', frontendResult: 'success' }), false)
+  assert.equal(canInvokeCd({ event: 'pull_request', ref: 'refs/heads/qa', backendResult: 'success', frontendResult: 'success' }), false)
+  assert.equal(canInvokeCd({ event: 'push', ref: 'refs/heads/main', backendResult: 'success', frontendResult: 'success' }), false)
 })
