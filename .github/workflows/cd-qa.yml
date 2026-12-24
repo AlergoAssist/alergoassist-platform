@@ -52,6 +52,8 @@ jobs:
       baseline_sha: ${{ steps.prepare.outputs.baseline_sha }}
       baseline_images: ${{ steps.prepare.outputs.baseline_images }}
       baseline_recordable: ${{ steps.prepare.outputs.baseline_recordable }}
+      publish_eligible: ${{ steps.prepare.outputs.publish_eligible }}
+      deploy_eligible: ${{ steps.prepare.outputs.deploy_eligible }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -82,6 +84,9 @@ jobs:
           baseline_images='{}'
           baseline_valid=true
           baseline_recordable=false
+          publish_eligible=false
+          deploy_eligible=false
+          initial_publication=false
           required_baseline_keys="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
           baseline_is_valid() {
             jq -e --argjson required "$required_baseline_keys" '
@@ -102,6 +107,8 @@ jobs:
             emit baseline_sha ''
             emit baseline_images '{}'
             emit baseline_recordable false
+            emit publish_eligible false
+            emit deploy_eligible false
             exit 0
           fi
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
@@ -132,6 +139,8 @@ jobs:
               emit baseline_sha ''
               emit baseline_images '{}'
               emit baseline_recordable false
+              emit publish_eligible false
+              emit deploy_eligible false
               exit 0
             fi
             case "$REQUESTED_SERVICE" in
@@ -178,6 +187,8 @@ jobs:
               emit baseline_sha ''
               emit baseline_images '{}'
               emit baseline_recordable false
+              emit publish_eligible false
+              emit deploy_eligible false
               exit 0
             fi
             deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
@@ -203,6 +214,8 @@ jobs:
                 emit baseline_sha ''
                 emit baseline_images '{}'
                 emit baseline_recordable false
+                emit publish_eligible false
+                emit deploy_eligible false
                 exit 0
               fi
               baseline_sha="$PUSH_BEFORE"
@@ -228,23 +241,34 @@ jobs:
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
               emit baseline_recordable false
+              emit publish_eligible false
+              emit deploy_eligible false
               exit 0
             fi
             if [[ "$baseline_valid" == false ]]; then
               if [[ "$(jq -r 'length' <<< "$services")" != 0 ]]; then
-                echo 'No valid QA release baseline exists; backend changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
-                emit eligible false
-                emit skip true
-                emit backend_services '[]'
-                emit terraform_services '[]'
-                emit frontend false
-                emit infrastructure false
-                emit baseline_sha ''
-                emit baseline_images '{}'
-                emit baseline_recordable false
-                exit 0
+                if [[ "$QA_PUBLISH_ENABLED" != true ]]; then
+                  echo 'No valid QA release baseline exists; publication requires QA_PUBLISH_ENABLED=true.' >> "$GITHUB_STEP_SUMMARY"
+                  emit eligible false
+                  emit skip true
+                  emit backend_services '[]'
+                  emit terraform_services '[]'
+                  emit frontend false
+                  emit infrastructure false
+                  emit baseline_sha ''
+                  emit baseline_images '{}'
+                  emit baseline_recordable false
+                  emit publish_eligible false
+                  emit deploy_eligible false
+                  exit 0
+                fi
+                services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                terraform_services='[]'
+                baseline_recordable=false
+                initial_publication=true
+                echo 'No valid QA release baseline exists; publishing the complete deployable catalog without enabling deployment or recording a release.' >> "$GITHUB_STEP_SUMMARY"
               fi
-              if [[ "$frontend" != true || "$infrastructure" == true ]]; then
+              if [[ ( "$frontend" != true || "$infrastructure" == true ) && "$initial_publication" != true ]]; then
                 echo 'No valid QA release baseline exists; backend or infrastructure changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
                 emit eligible false
                 emit skip true
@@ -255,6 +279,8 @@ jobs:
                 emit baseline_sha ''
                 emit baseline_images '{}'
                 emit baseline_recordable false
+                emit publish_eligible false
+                emit deploy_eligible false
                 exit 0
               fi
               baseline_sha=''
@@ -262,8 +288,8 @@ jobs:
             elif [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
               echo 'Terraform source changed since the last release; the protected Terraform preflight will validate the plan before any apply or release marker.' >> "$GITHUB_STEP_SUMMARY"
             fi
-            if [[ "$(jq -r 'length' <<< "$services")" != 0 && ( "$QA_PUBLISH_ENABLED" != true || "$QA_RELEASE_ENABLED" != true ) ]]; then
-              echo 'Automatic ECR/ECS delivery is safely skipped: QA_PUBLISH_ENABLED and QA_RELEASE_ENABLED must both be true.' >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$(jq -r 'length' <<< "$services")" != 0 && "$QA_PUBLISH_ENABLED" != true ]]; then
+              echo 'Automatic ECR delivery is safely skipped: QA_PUBLISH_ENABLED must be true.' >> "$GITHUB_STEP_SUMMARY"
               emit eligible false
               emit skip true
               emit backend_services "$services"
@@ -273,6 +299,8 @@ jobs:
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
               emit baseline_recordable "$baseline_valid"
+              emit publish_eligible false
+              emit deploy_eligible false
               exit 0
             fi
             if [[ "$frontend" == true && "$QA_RELEASE_ENABLED" != true ]]; then
@@ -286,6 +314,8 @@ jobs:
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
               emit baseline_recordable "$baseline_valid"
+              emit publish_eligible false
+              emit deploy_eligible false
               exit 0
             fi
             if [[ "$frontend" == true && "$QA_PAGES_ENABLED" != true ]]; then
@@ -299,6 +329,8 @@ jobs:
               emit baseline_sha "$baseline_sha"
               emit baseline_images "$baseline_images"
               emit baseline_recordable "$baseline_valid"
+              emit publish_eligible false
+              emit deploy_eligible false
               exit 0
             fi
           fi
@@ -337,6 +369,12 @@ jobs:
             services="$(jq -c --argjson selected "$services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
           fi
           terraform_services="$(jq -c --argjson selected "$terraform_services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
+          if [[ "$(jq -r 'length' <<< "$services")" != 0 && "$QA_PUBLISH_ENABLED" == true ]]; then
+            publish_eligible=true
+          fi
+          if [[ "$publish_eligible" == true && "$QA_RELEASE_ENABLED" == true && "$baseline_valid" == true ]]; then
+            deploy_eligible=true
+          fi
           emit eligible true
           emit skip false
           emit backend_services "$services"
@@ -346,10 +384,12 @@ jobs:
           emit baseline_sha "$baseline_sha"
           emit baseline_images "$baseline_images"
           emit baseline_recordable "$baseline_valid"
+          emit publish_eligible "$publish_eligible"
+          emit deploy_eligible "$deploy_eligible"
 
   qa-mode-gate:
     needs: prepare
-    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.backend_services != '[]'
+    if: needs.prepare.outputs.deploy_eligible == 'true' && needs.prepare.outputs.backend_services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: qa-aws
@@ -367,11 +407,11 @@ jobs:
         run: |
           set -euo pipefail
           mode="$(aws ssm get-parameter --name /alergoassist/qa/runtime/qa_mode --query 'Parameter.Value' --output text 2>/dev/null)"
-          [[ "$mode" == active ]] || { echo 'QA is inactive; application publication and deployment are blocked.' >&2; exit 1; }
+          [[ "$mode" == active ]] || { echo 'QA is inactive; ECS deployment is blocked.' >&2; exit 1; }
 
   publish-ecr:
-    needs: [prepare, qa-mode-gate]
-    if: needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.backend_services != '[]' && needs.qa-mode-gate.result == 'success'
+    needs: prepare
+    if: needs.prepare.outputs.publish_eligible == 'true' && needs.prepare.outputs.backend_services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: qa-shared
@@ -682,6 +722,7 @@ jobs:
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' &&
       needs.prepare.outputs.backend_services != '[]' &&
+      needs.prepare.outputs.publish_eligible == 'true' &&
       needs.publish-ecr.result == 'success'
     runs-on: ubuntu-latest
     outputs:
@@ -729,7 +770,8 @@ jobs:
     if: >-
       always() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
-      needs.prepare.outputs.backend_services != '[]' && needs.qa-mode-gate.result == 'success' && needs.compose-images.result == 'success'
+      needs.prepare.outputs.deploy_eligible == 'true' && needs.prepare.outputs.backend_services != '[]' &&
+      needs.qa-mode-gate.result == 'success' && needs.compose-images.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: qa-aws

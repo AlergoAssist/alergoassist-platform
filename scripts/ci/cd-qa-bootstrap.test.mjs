@@ -7,7 +7,7 @@ const workflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
 const terraformWorkflow = readFileSync('.github/workflows/terraform-qa.yml', 'utf8')
 
 test('an invalid automatic baseline fails closed without expanding to the service catalog', () => {
-  assert.match(workflow, /No valid QA release baseline exists; backend changes require explicit baseline recovery/)
+  assert.match(workflow, /No valid QA release baseline exists; publication requires QA_PUBLISH_ENABLED=true/)
   assert.match(workflow, /No valid QA release baseline exists; frontend-only publication is allowed/)
   assert.doesNotMatch(workflow, /services="\$\(jq -c '\[\.services\[\]\.key\]' \.github\/qa-services\.json\)"/)
   assert.match(workflow, /baseline_recordable/)
@@ -283,6 +283,39 @@ test('application deployment is owned by CD and is blocked while QA is inactive'
   assert.match(workflow, /previous_definitions/)
   assert.match(workflow, /terraform-preflight-and-deploy\.result == 'skipped'/)
   assert.match(workflow, /Application and infrastructure changes must be released separately/)
+})
+
+test('ECR publication is independently gated from ECS deployment', () => {
+  assert.match(workflow, /publish_eligible: \$\{\{ steps\.prepare\.outputs\.publish_eligible \}\}/)
+  assert.match(workflow, /deploy_eligible: \$\{\{ steps\.prepare\.outputs\.deploy_eligible \}\}/)
+  assert.match(workflow, /if: needs\.prepare\.outputs\.publish_eligible == 'true'/)
+  assert.match(workflow, /if: needs\.prepare\.outputs\.deploy_eligible == 'true' && needs\.prepare\.outputs\.backend_services != '\[\]'/)
+  assert.match(workflow, /QA_PUBLISH_ENABLED must be true/)
+  assert.match(workflow, /\$QA_RELEASE_ENABLED" == true && "\$baseline_valid" == true/)
+  assert.match(workflow, /QA is inactive; ECS deployment is blocked/)
+})
+
+test('publication scenarios never imply deployment or a deployed release marker', () => {
+  const canPublish = ({ publishEnabled, services, deployable }) =>
+    publishEnabled === true && services.length > 0 && deployable.every(Boolean)
+  const canDeploy = ({ publishEnabled, releaseEnabled, baselineValid, qaActive }) =>
+    publishEnabled === true && releaseEnabled === true && baselineValid === true && qaActive === true
+  const canRecordDeployment = ({ publish, compose, deploy, baselineRecordable }) =>
+    publish === 'success' && compose === 'success' && deploy === 'success' && baselineRecordable === true
+
+  assert.equal(canPublish({ publishEnabled: false, services: ['identity'], deployable: [true] }), false)
+  assert.equal(canPublish({ publishEnabled: true, services: ['identity'], deployable: [true] }), true)
+  assert.equal(canDeploy({ publishEnabled: true, releaseEnabled: false, baselineValid: true, qaActive: true }), false)
+  assert.equal(canDeploy({ publishEnabled: true, releaseEnabled: true, baselineValid: true, qaActive: false }), false)
+  assert.equal(canDeploy({ publishEnabled: true, releaseEnabled: true, baselineValid: true, qaActive: true }), true)
+  assert.equal(canRecordDeployment({ publish: 'success', compose: 'success', deploy: 'skipped', baselineRecordable: false }), false)
+})
+
+test('initial publication expands to the deployable catalog without enabling deployment', () => {
+  assert.match(workflow, /publishing the complete deployable catalog without enabling deployment or recording a release/)
+  assert.match(workflow, /services="\$\(jq -c '\[\.services\[\] \| select\(\.deployable != false\) \| \.key\] \| sort' \.github\/qa-services\.json\)"/)
+  assert.match(workflow, /baseline_recordable=false/)
+  assert.match(workflow, /deploy_eligible=false/)
 })
 
 test('prepare does not require qa-aws secrets when release automation is disabled', () => {
