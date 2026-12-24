@@ -301,7 +301,7 @@ jobs:
 
   deploy-qa:
     if: github.event_name == 'push' && github.ref == 'refs/heads/qa'
-    needs: [secrets, catalog, backend, frontend]
+    needs: [backend_validation, frontend]
     permissions:
       actions: read
       contents: read
