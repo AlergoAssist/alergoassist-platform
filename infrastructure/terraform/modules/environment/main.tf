@@ -273,10 +273,10 @@ resource "terraform_data" "guardrails" {
       error_message = "Fargate and EC2 require a pre-existing, same-account execution role ARN for each service."
     }
     precondition {
-      condition = (!local.settings.allow_shared_execution_role || (var.name == "qa" && local.fargate)) && (
+      condition = (!local.settings.allow_shared_execution_role || var.name == "qa") && (
         (!local.fargate && !local.ec2) || length(distinct(values(local.settings.execution_role_arns))) == length(local.services) || local.settings.allow_shared_execution_role
       )
-      error_message = "Use separate execution roles for each enabled service. A shared execution role can only be explicitly accepted for QA Fargate."
+      error_message = "Use separate execution roles for each enabled service. A shared execution role requires explicit acceptance and is limited to QA."
     }
     precondition {
       condition = local.ec2 ? try(
@@ -349,6 +349,7 @@ module "app_cluster" {
   max_size                 = try(local.settings.ec2.max_size, 1)
   task_cpu                 = try(local.settings.ec2.task_cpu, {})
   task_memory              = try(local.settings.ec2.task_memory, {})
+  instance_profile_name    = try(local.settings.instance_profile_name, null)
   task_count               = local.scaling_min
   log_group_arns           = { for service, group in aws_cloudwatch_log_group.app : service => group.arn }
   secret_arns              = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }

@@ -103,3 +103,10 @@ variable "ecr_repository_arns" {
 variable "environment_name" {
   type = string
 }
+
+variable "instance_profile_name" {
+  description = "Existing EC2 instance profile to reuse instead of creating a managed profile."
+  type        = string
+  default     = null
+  nullable    = true
+}
