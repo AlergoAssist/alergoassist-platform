@@ -23,6 +23,11 @@ locals {
   image_repositories = toset(var.ecr_repository_arns)
 }
 
+data "aws_iam_instance_profile" "existing" {
+  count = var.enabled && var.instance_profile_name != null ? 1 : 0
+  name  = var.instance_profile_name
+}
+
 resource "terraform_data" "guardrails" {
   input = {
     enabled = var.enabled
@@ -50,6 +55,10 @@ resource "terraform_data" "guardrails" {
         alltrue([for arn in values(var.task_execution_role_arns) : can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$", arn))])
       )
       error_message = "Each enabled EC2 service requires an explicitly approved same-account task execution role ARN."
+    }
+    precondition {
+      condition     = !var.enabled || var.instance_profile_name == null || length(trimspace(var.instance_profile_name)) > 0
+      error_message = "A reused EC2 instance profile name must not be empty."
     }
   }
 }
@@ -98,7 +107,7 @@ resource "aws_vpc_security_group_egress_rule" "instance_dns_tcp" {
 }
 
 resource "aws_iam_role" "instance" {
-  count = var.enabled ? 1 : 0
+  count = var.enabled && var.instance_profile_name == null ? 1 : 0
   name  = "${var.name}-ecs-instance"
 
   assume_role_policy = jsonencode({
@@ -114,7 +123,7 @@ resource "aws_iam_role" "instance" {
 }
 
 resource "aws_iam_role_policy" "instance" {
-  count = var.enabled ? 1 : 0
+  count = var.enabled && var.instance_profile_name == null ? 1 : 0
   name  = "${var.name}-ecs-instance-minimal"
   role  = aws_iam_role.instance[0].id
 
@@ -146,7 +155,7 @@ resource "aws_iam_role_policy" "instance" {
 }
 
 resource "aws_iam_instance_profile" "this" {
-  count = var.enabled ? 1 : 0
+  count = var.enabled && var.instance_profile_name == null ? 1 : 0
   name  = "${var.name}-ecs-instance"
   role  = aws_iam_role.instance[0].name
 }
@@ -158,7 +167,7 @@ resource "aws_launch_template" "this" {
   instance_type = var.instance_type
 
   iam_instance_profile {
-    name = aws_iam_instance_profile.this[0].name
+    name = var.instance_profile_name != null ? data.aws_iam_instance_profile.existing[0].name : aws_iam_instance_profile.this[0].name
   }
 
   vpc_security_group_ids = [aws_security_group.instance[0].id]

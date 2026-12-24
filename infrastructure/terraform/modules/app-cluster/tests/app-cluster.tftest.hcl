@@ -113,6 +113,69 @@ run "qa_inactive_zero_capacity" {
   }
 }
 
+run "reuses_existing_instance_profile" {
+  command = plan
+
+  override_data {
+    target = data.aws_iam_instance_profile.existing
+    values = {
+      name = "LabInstanceProfile"
+    }
+  }
+
+  variables {
+    name             = "alergoassist-qa"
+    environment_name = "qa"
+    region           = "us-east-1"
+    enabled          = true
+    active           = true
+    vpc_id           = "vpc-qa"
+    subnet_ids       = ["subnet-app-1", "subnet-app-2"]
+    security_group_ids = {
+      identity = "sg-identity"
+    }
+    task_execution_role_arns = {
+      identity = "arn:aws:iam::072800617177:role/LabRole"
+    }
+    workloads = {
+      identity = {
+        image               = "111111111111.dkr.ecr.us-east-1.amazonaws.com/identity@sha256:${join("", [for _ in range(64) : "a"])}"
+        port                = 8081
+        edge_port           = 8081
+        edge_container_name = "identity"
+        envoy_enabled       = false
+        envoy_image         = ""
+        envoy_config        = ""
+        env                 = {}
+        secret_arn          = "arn:aws:secretsmanager:us-east-1:072800617177:secret:identity"
+        secret_fields       = {}
+        envoy_secret_fields = {}
+        entrypoint          = ["/bin/sh", "-ec"]
+        command             = ["exec java -jar /app/service.jar"]
+        healthcheck         = "wget -q -O /dev/null http://127.0.0.1:9090/actuator/health"
+        additional_ports    = []
+      }
+    }
+    ami_id                = "ami-0123456789abcdef0"
+    instance_type         = "t3.medium"
+    min_size              = 1
+    desired_size          = 1
+    max_size              = 1
+    task_count            = 1
+    instance_profile_name = "LabInstanceProfile"
+  }
+
+  assert {
+    condition     = length(aws_iam_role.instance) == 0 && length(aws_iam_role_policy.instance) == 0 && length(aws_iam_instance_profile.this) == 0
+    error_message = "An existing Academy instance profile must prevent Terraform from creating IAM role or profile resources."
+  }
+
+  assert {
+    condition     = aws_launch_template.this[0].iam_instance_profile[0].name == "LabInstanceProfile"
+    error_message = "The launch template must attach the explicitly supplied existing instance profile."
+  }
+}
+
 run "prod_capacity_profile" {
   command = plan
 

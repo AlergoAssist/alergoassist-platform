@@ -79,6 +79,7 @@ variable "deployment" {
     })), {})
     execution_role_arns         = optional(map(string), {})
     allow_shared_execution_role = optional(bool, false)
+    instance_profile_name       = optional(string)
     ec2 = optional(object({
       ami_id        = string
       instance_type = optional(string, "t3.medium")
