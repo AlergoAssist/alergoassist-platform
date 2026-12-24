@@ -44,10 +44,15 @@ test('automatic Consultation selection requires catalog deployment and explicit 
   assert.match(workflow, /all service image dependencies/)
 })
 
-test('manual plan and apply cannot enable Consultation while the catalog blocks it', () => {
-  const guards = workflow.match(/Consultation cannot be enabled while deployable=false in the QA catalog\./g) ?? []
+test('manual plan and apply separate inactive preparation from catalog deployment authorization', () => {
+  const guards = workflow.match(/if jq -e '\.consultation_enabled == true'[\s\S]*?\n          fi/g) ?? []
   assert.equal(guards.length, 2)
-  assert.match(workflow, /consultation_enabled == true/)
+  for (const guard of guards) {
+    assert.match(guard, /\.runtime == "none" and \.qa_mode == "inactive"/)
+    assert.match(guard, /\.github\/qa-services\.json/)
+    assert.match(guard, /select\(\.key == "consultation" and \.deployable == true\)/)
+    assert.doesNotMatch(guard, /\.services\[\].*QA_DEPLOYMENT_JSON/)
+  }
 })
 
 test('all Terraform QA execution paths require an explicit enabled API Gateway endpoint', () => {

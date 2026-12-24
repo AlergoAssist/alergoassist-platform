@@ -25,6 +25,12 @@ Create a local service map outside version control. It contains identifiers and 
     "database": "appointment_db",
     "role": "appointment_app",
     "secret_arn": "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:alergoassist/qa/appointment/runtime"
+  },
+  {
+    "service": "consultation",
+    "database": "consultation_db",
+    "role": "consultation_app",
+    "secret_arn": "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:alergoassist/qa/consultation/runtime"
   }
 ]
 ```
@@ -42,7 +48,9 @@ pwsh -File .\scripts\infrastructure\bootstrap-rds-postgres.ps1 `
 
 The operation is idempotent: roles are created only when absent, passwords are synchronized from the service secrets, databases are created only when absent, and ownership, `CONNECT`, schema privileges and role memberships are reconciled on every run. Application roles are `LOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION` and `NOINHERIT`. Public database/schema access and cross-service role memberships are revoked. Flyway continues to run as the service role over `sslmode=verify-full`.
 
-Consultation is rejected by the script until its deployment is explicitly approved.
+The script accepts Consultation for QA preparation and applies the same isolated, idempotent role and database contract. It rejects Consultation outside QA. This bootstrap does not authorize publication or deployment; the CI catalog and QA workflow keep `deployable=false` gated separately.
+
+The runtime secret contract contains no generated values in this repository. Each service requires `db_password`, `jwt_public_pem`, `rds_ca_pem`, `server_keystore_b64` and `server_keystore_password`. Identity additionally requires `jwt_private_pem`; its Active Directory fields (`ad_truststore_b64`, `ad_truststore_password`, `ad_bind_principal`, `ad_bind_password`) are required only when AD integration is enabled. Appointment requires `identity_tls_truststore_b64` and `identity_tls_truststore_password`; Patient uses `identity_tls_truststore_b64` only when its private CA option is enabled. Consultation requires `appointment_tls_truststore_b64`, `grpc_certificate_pem` and `grpc_private_key_pem`. Its Envoy secret separately requires `consultation_grpc_ca_pem`.
 
 ## QA RDS cost window
 
