@@ -316,6 +316,35 @@ test('initial publication expands to the deployable catalog without enabling dep
   assert.match(workflow, /services="\$\(jq -c '\[\.services\[\] \| select\(\.deployable != false\) \| \.key\] \| sort' \.github\/qa-services\.json\)"/)
   assert.match(workflow, /baseline_recordable=false/)
   assert.match(workflow, /deploy_eligible=false/)
+
+  const canBootstrapWithoutBaseline = ({ baselineValid, hasPreviousSha, publishEnabled, releaseEnabled }) =>
+    baselineValid === false &&
+    hasPreviousSha === false &&
+    publishEnabled === true &&
+    releaseEnabled === false
+
+  assert.equal(canBootstrapWithoutBaseline({ baselineValid: false, hasPreviousSha: false, publishEnabled: true, releaseEnabled: false }), true)
+  assert.equal(canBootstrapWithoutBaseline({ baselineValid: false, hasPreviousSha: false, publishEnabled: false, releaseEnabled: false }), false)
+  assert.equal(canBootstrapWithoutBaseline({ baselineValid: false, hasPreviousSha: false, publishEnabled: true, releaseEnabled: true }), false)
+  assert.equal(canBootstrapWithoutBaseline({ baselineValid: true, hasPreviousSha: false, publishEnabled: true, releaseEnabled: false }), false)
+  assert.match(workflow, /QA_PUBLISH_ENABLED" == true && "\$QA_RELEASE_ENABLED" != true/)
+  assert.match(workflow, /initial_publication=true/)
+  assert.doesNotMatch(workflow, /initial_publication=true[\s\S]{0,500}record-release:/)
+})
+
+test('initial publication also bootstraps when a valid previous SHA has no detected service changes', () => {
+  const canBootstrapAfterEmptyDetection = ({ baselineValid, detectedServices, publishEnabled, releaseEnabled }) =>
+    baselineValid === false &&
+    detectedServices.length === 0 &&
+    publishEnabled === true &&
+    releaseEnabled === false
+
+  assert.equal(canBootstrapAfterEmptyDetection({ baselineValid: false, detectedServices: [], publishEnabled: true, releaseEnabled: false }), true)
+  assert.equal(canBootstrapAfterEmptyDetection({ baselineValid: false, detectedServices: [], publishEnabled: false, releaseEnabled: false }), false)
+  assert.equal(canBootstrapAfterEmptyDetection({ baselineValid: false, detectedServices: [], publishEnabled: true, releaseEnabled: true }), false)
+  assert.equal(canBootstrapAfterEmptyDetection({ baselineValid: true, detectedServices: [], publishEnabled: true, releaseEnabled: false }), false)
+  assert.match(workflow, /length' <<< "\$services"\)" == 0 && "\$QA_PUBLISH_ENABLED" == true && "\$QA_RELEASE_ENABLED" != true/)
+  assert.match(workflow, /publishing the complete deployable catalog without enabling deployment or recording a release/)
 })
 
 test('prepare does not require qa-aws secrets when release automation is disabled', () => {

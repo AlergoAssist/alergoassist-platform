@@ -204,51 +204,19 @@ jobs:
             baseline_valid=true
             if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! baseline_is_valid; then
               if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]]; then
-                echo 'No QA release baseline exists and the push event has no usable previous SHA; no deployment will be selected.' >> "$GITHUB_STEP_SUMMARY"
-                emit eligible false
-                emit skip true
-                emit backend_services '[]'
-                emit terraform_services '[]'
-                emit frontend false
-                emit infrastructure false
-                emit baseline_sha ''
-                emit baseline_images '{}'
-                emit baseline_recordable false
-                emit publish_eligible false
-                emit deploy_eligible false
-                exit 0
-              fi
-              baseline_sha="$PUSH_BEFORE"
-              baseline_images='{}'
-              baseline_valid=false
-            fi
-            detected="$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --detect "$baseline_sha" "$GITHUB_SHA")"
-            services="$(jq -c '.services' <<< "$detected")"
-            frontend="$(jq -r '.frontend' <<< "$detected")"
-            infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
-            terraform_services="$services"
-            if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$terraform_services")" == 0 ]]; then
-              terraform_services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
-            fi
-            if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$services")" != 0 ]]; then
-              echo 'Application and infrastructure changes must be released separately; refusing to update ECS without an infrastructure preflight.' >> "$GITHUB_STEP_SUMMARY"
-              emit eligible false
-              emit skip true
-              emit backend_services '[]'
-              emit terraform_services "$terraform_services"
-              emit frontend false
-              emit infrastructure true
-              emit baseline_sha "$baseline_sha"
-              emit baseline_images "$baseline_images"
-              emit baseline_recordable false
-              emit publish_eligible false
-              emit deploy_eligible false
-              exit 0
-            fi
-            if [[ "$baseline_valid" == false ]]; then
-              if [[ "$(jq -r 'length' <<< "$services")" != 0 ]]; then
-                if [[ "$QA_PUBLISH_ENABLED" != true ]]; then
-                  echo 'No valid QA release baseline exists; publication requires QA_PUBLISH_ENABLED=true.' >> "$GITHUB_STEP_SUMMARY"
+                if [[ "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" != true ]]; then
+                  services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                  terraform_services='[]'
+                  frontend=false
+                  infrastructure=false
+                  baseline_sha=''
+                  baseline_images='{}'
+                  baseline_valid=false
+                  baseline_recordable=false
+                  initial_publication=true
+                  echo 'No QA release baseline exists and the push event has no usable previous SHA; publishing the complete deployable catalog without enabling deployment or recording a release.' >> "$GITHUB_STEP_SUMMARY"
+                else
+                  echo 'No QA release baseline exists and the push event has no usable previous SHA; no deployment will be selected.' >> "$GITHUB_STEP_SUMMARY"
                   emit eligible false
                   emit skip true
                   emit backend_services '[]'
@@ -262,76 +230,135 @@ jobs:
                   emit deploy_eligible false
                   exit 0
                 fi
-                services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
-                terraform_services='[]'
-                baseline_recordable=false
-                initial_publication=true
-                echo 'No valid QA release baseline exists; publishing the complete deployable catalog without enabling deployment or recording a release.' >> "$GITHUB_STEP_SUMMARY"
               fi
-              if [[ ( "$frontend" != true || "$infrastructure" == true ) && "$initial_publication" != true ]]; then
-                echo 'No valid QA release baseline exists; backend or infrastructure changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
+              if [[ "$initial_publication" != true ]]; then
+                baseline_sha="$PUSH_BEFORE"
+                baseline_images='{}'
+                baseline_valid=false
+              fi
+            fi
+            if [[ "$initial_publication" != true ]]; then
+              detected="$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --detect "$baseline_sha" "$GITHUB_SHA")"
+              services="$(jq -c '.services' <<< "$detected")"
+              frontend="$(jq -r '.frontend' <<< "$detected")"
+              infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
+              terraform_services="$services"
+              if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$terraform_services")" == 0 ]]; then
+                terraform_services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+              fi
+              if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$services")" != 0 ]]; then
+                echo 'Application and infrastructure changes must be released separately; refusing to update ECS without an infrastructure preflight.' >> "$GITHUB_STEP_SUMMARY"
                 emit eligible false
                 emit skip true
                 emit backend_services '[]'
-                emit terraform_services '[]'
+                emit terraform_services "$terraform_services"
                 emit frontend false
-                emit infrastructure false
-                emit baseline_sha ''
-                emit baseline_images '{}'
+                emit infrastructure true
+                emit baseline_sha "$baseline_sha"
+                emit baseline_images "$baseline_images"
                 emit baseline_recordable false
                 emit publish_eligible false
                 emit deploy_eligible false
                 exit 0
               fi
-              baseline_sha=''
-              echo 'No valid QA release baseline exists; frontend-only publication is allowed, but no backend baseline will be recorded.' >> "$GITHUB_STEP_SUMMARY"
-            elif [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
-              echo 'Terraform source changed since the last release; the protected Terraform preflight will validate the plan before any apply or release marker.' >> "$GITHUB_STEP_SUMMARY"
-            fi
-            if [[ "$(jq -r 'length' <<< "$services")" != 0 && "$QA_PUBLISH_ENABLED" != true ]]; then
-              echo 'Automatic ECR delivery is safely skipped: QA_PUBLISH_ENABLED must be true.' >> "$GITHUB_STEP_SUMMARY"
-              emit eligible false
-              emit skip true
-              emit backend_services "$services"
-              emit terraform_services "$terraform_services"
-              emit frontend "$frontend"
-              emit infrastructure "$infrastructure"
-              emit baseline_sha "$baseline_sha"
-              emit baseline_images "$baseline_images"
-              emit baseline_recordable "$baseline_valid"
-              emit publish_eligible false
-              emit deploy_eligible false
-              exit 0
-            fi
-            if [[ "$frontend" == true && "$QA_RELEASE_ENABLED" != true ]]; then
-              echo 'Automatic Pages delivery is safely skipped: QA_RELEASE_ENABLED must allow the Terraform no-op preflight.' >> "$GITHUB_STEP_SUMMARY"
-              emit eligible false
-              emit skip true
-              emit backend_services "$services"
-              emit terraform_services "$terraform_services"
-              emit frontend "$frontend"
-              emit infrastructure "$infrastructure"
-              emit baseline_sha "$baseline_sha"
-              emit baseline_images "$baseline_images"
-              emit baseline_recordable "$baseline_valid"
-              emit publish_eligible false
-              emit deploy_eligible false
-              exit 0
-            fi
-            if [[ "$frontend" == true && "$QA_PAGES_ENABLED" != true ]]; then
-              echo 'Automatic Pages delivery is safely skipped: QA_PAGES_ENABLED must be true.' >> "$GITHUB_STEP_SUMMARY"
-              emit eligible false
-              emit skip true
-              emit backend_services "$services"
-              emit terraform_services "$terraform_services"
-              emit frontend "$frontend"
-              emit infrastructure "$infrastructure"
-              emit baseline_sha "$baseline_sha"
-              emit baseline_images "$baseline_images"
-              emit baseline_recordable "$baseline_valid"
-              emit publish_eligible false
-              emit deploy_eligible false
-              exit 0
+              if [[ "$baseline_valid" == false ]]; then
+                if [[ "$(jq -r 'length' <<< "$services")" == 0 && "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" != true ]]; then
+                  services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                  terraform_services='[]'
+                  baseline_sha=''
+                  baseline_recordable=false
+                  initial_publication=true
+                  echo 'No valid QA release baseline exists and no service changes were detected; publishing the complete deployable catalog without enabling deployment or recording a release.' >> "$GITHUB_STEP_SUMMARY"
+                fi
+                if [[ "$(jq -r 'length' <<< "$services")" != 0 ]]; then
+                  if [[ "$QA_PUBLISH_ENABLED" != true ]]; then
+                    echo 'No valid QA release baseline exists; publication requires QA_PUBLISH_ENABLED=true.' >> "$GITHUB_STEP_SUMMARY"
+                    emit eligible false
+                    emit skip true
+                    emit backend_services '[]'
+                    emit terraform_services '[]'
+                    emit frontend false
+                    emit infrastructure false
+                    emit baseline_sha ''
+                    emit baseline_images '{}'
+                    emit baseline_recordable false
+                    emit publish_eligible false
+                    emit deploy_eligible false
+                    exit 0
+                  fi
+                  services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                  terraform_services='[]'
+                  baseline_recordable=false
+                  initial_publication=true
+                  echo 'No valid QA release baseline exists; publishing the complete deployable catalog without enabling deployment or recording a release.' >> "$GITHUB_STEP_SUMMARY"
+                fi
+                if [[ ( "$frontend" != true || "$infrastructure" == true ) && "$initial_publication" != true ]]; then
+                  echo 'No valid QA release baseline exists; backend or infrastructure changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
+                  emit eligible false
+                  emit skip true
+                  emit backend_services '[]'
+                  emit terraform_services '[]'
+                  emit frontend false
+                  emit infrastructure false
+                  emit baseline_sha ''
+                  emit baseline_images '{}'
+                  emit baseline_recordable false
+                  emit publish_eligible false
+                  emit deploy_eligible false
+                  exit 0
+                fi
+                if [[ "$initial_publication" != true ]]; then
+                  baseline_sha=''
+                  echo 'No valid QA release baseline exists; frontend-only publication is allowed, but no backend baseline will be recorded.' >> "$GITHUB_STEP_SUMMARY"
+                fi
+              elif [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
+                echo 'Terraform source changed since the last release; the protected Terraform preflight will validate the plan before any apply or release marker.' >> "$GITHUB_STEP_SUMMARY"
+              fi
+              if [[ "$(jq -r 'length' <<< "$services")" != 0 && "$QA_PUBLISH_ENABLED" != true ]]; then
+                echo 'Automatic ECR delivery is safely skipped: QA_PUBLISH_ENABLED must be true.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services "$services"
+                emit terraform_services "$terraform_services"
+                emit frontend "$frontend"
+                emit infrastructure "$infrastructure"
+                emit baseline_sha "$baseline_sha"
+                emit baseline_images "$baseline_images"
+                emit baseline_recordable "$baseline_valid"
+                emit publish_eligible false
+                emit deploy_eligible false
+                exit 0
+              fi
+              if [[ "$frontend" == true && "$QA_RELEASE_ENABLED" != true ]]; then
+                echo 'Automatic Pages delivery is safely skipped: QA_RELEASE_ENABLED must allow the Terraform no-op preflight.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services "$services"
+                emit terraform_services "$terraform_services"
+                emit frontend "$frontend"
+                emit infrastructure "$infrastructure"
+                emit baseline_sha "$baseline_sha"
+                emit baseline_images "$baseline_images"
+                emit baseline_recordable "$baseline_valid"
+                emit publish_eligible false
+                emit deploy_eligible false
+                exit 0
+              fi
+              if [[ "$frontend" == true && "$QA_PAGES_ENABLED" != true ]]; then
+                echo 'Automatic Pages delivery is safely skipped: QA_PAGES_ENABLED must be true.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services "$services"
+                emit terraform_services "$terraform_services"
+                emit frontend "$frontend"
+                emit infrastructure "$infrastructure"
+                emit baseline_sha "$baseline_sha"
+                emit baseline_images "$baseline_images"
+                emit baseline_recordable "$baseline_valid"
+                emit publish_eligible false
+                emit deploy_eligible false
+                exit 0
+              fi
             fi
           fi
           jq -e '
