@@ -55,10 +55,17 @@ test('manual plan and apply separate inactive preparation from catalog deploymen
   }
 })
 
-test('all Terraform QA execution paths require an explicit enabled API Gateway endpoint', () => {
-  const guards = workflow.match(/\.load_balancer\.qa_pages\.enable_execute_api == true/g) ?? []
+test('QA Pages is optional and its execute endpoint is guarded when configured', () => {
+  const guards = workflow.match(/Configured QA Pages requires the QA API Gateway execute endpoint to remain enabled\./g) ?? []
   assert.equal(guards.length, 3)
-  assert.match(workflow, /QA_DEPLOYMENT_JSON must explicitly keep the QA API Gateway execute endpoint enabled\./)
+  assert.equal((workflow.match(/\.load_balancer\.qa_pages\? \/\/ null/g) ?? []).length, 3)
+  assert.doesNotMatch(workflow, /QA_DEPLOYMENT_JSON must explicitly keep the QA API Gateway execute endpoint enabled\./)
+
+  const pagesContract = (deployment) => deployment.load_balancer?.qa_pages == null || deployment.load_balancer.qa_pages.enable_execute_api === true
+  assert.equal(pagesContract({ runtime: 'none', qa_mode: 'inactive' }), true)
+  assert.equal(pagesContract({ load_balancer: { qa_pages: { enable_execute_api: true } } }), true)
+  assert.equal(pagesContract({ load_balancer: { qa_pages: { enable_execute_api: false } } }), false)
+  assert.equal(pagesContract({ load_balancer: { qa_pages: {} } }), false)
 })
 
 test('production workflow is not referenced by the QA Terraform workflow', () => {

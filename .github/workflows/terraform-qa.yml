@@ -190,10 +190,12 @@ jobs:
               exit 1
             }
           fi
-          jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
-            echo 'QA_DEPLOYMENT_JSON must explicitly keep the QA API Gateway execute endpoint enabled.' >&2
-            exit 1
-          }
+          if [[ "$(jq -r '(.load_balancer.qa_pages? // null) != null' <<< "$QA_DEPLOYMENT_JSON")" == true ]]; then
+            jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
+              echo 'Configured QA Pages requires the QA API Gateway execute endpoint to remain enabled.' >&2
+              exit 1
+            }
+          fi
           if jq -e 'index("consultation") != null' <<< "$CHANGED_SERVICES" >/dev/null; then
             jq -e '.services[] | select(.key == "consultation") | .deployable == true' .github/qa-services.json >/dev/null || {
               echo 'Consultation is not deployable from the QA catalog.' >&2
@@ -286,10 +288,12 @@ jobs:
           ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
           [[ "$ci_success" == true ]] || { echo 'The exact QA commit has no successful CI run.' >&2; exit 1; }
           test -n "$QA_DEPLOYMENT_JSON" && test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
-          jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
-            echo 'QA_DEPLOYMENT_JSON must explicitly keep the QA API Gateway execute endpoint enabled.' >&2
-            exit 1
-          }
+          if [[ "$(jq -r '(.load_balancer.qa_pages? // null) != null' <<< "$QA_DEPLOYMENT_JSON")" == true ]]; then
+            jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
+              echo 'Configured QA Pages requires the QA API Gateway execute endpoint to remain enabled.' >&2
+              exit 1
+            }
+          fi
           if jq -e '.consultation_enabled == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
             if ! jq -e '.runtime == "none" and .qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
               jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
@@ -435,10 +439,12 @@ jobs:
           QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
           [[ "$QA_CLUSTER_NAME" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
-          jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
-            echo 'QA_DEPLOYMENT_JSON must explicitly keep the QA API Gateway execute endpoint enabled.' >&2
-            exit 1
-          }
+          if [[ "$(jq -r '(.load_balancer.qa_pages? // null) != null' <<< "$QA_DEPLOYMENT_JSON")" == true ]]; then
+            jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
+              echo 'Configured QA Pages requires the QA API Gateway execute endpoint to remain enabled.' >&2
+              exit 1
+            }
+          fi
           if jq -e '.consultation_enabled == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
             if ! jq -e '.runtime == "none" and .qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
               jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
