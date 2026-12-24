@@ -153,9 +153,6 @@ $services = @($serviceDefinitions)
 if ($services.Count -eq 0) {
     throw 'The service secret map must contain at least one service.'
 }
-if ($services.service -contains 'consultation') {
-    throw 'Consultation is disabled for the initial deployment.'
-}
 
 $seenServices = @{}
 $bootstrapItems = @()
@@ -164,6 +161,10 @@ foreach ($service in $services) {
     $databaseName = [string]$service.database
     $roleName = [string]$service.role
     $secretArn = [string]$service.secret_arn
+
+    if ($serviceName -eq 'consultation' -and $Environment -ne 'qa') {
+        throw 'Consultation bootstrap is supported only for the QA environment.'
+    }
 
     Assert-SafeIdentifier -Value $serviceName -Field 'service'
     Assert-SafeIdentifier -Value $databaseName -Field 'database'

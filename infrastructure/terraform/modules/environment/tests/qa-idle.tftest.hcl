@@ -395,6 +395,43 @@ run "ignore_consultation_image_when_disabled" {
   }
 }
 
+run "prepare_consultation_without_runtime_image" {
+  command = plan
+
+  variables {
+    deployment = merge(var.deployment, {
+      databases                   = true
+      runtime                     = "none"
+      qa_mode                     = "inactive"
+      consultation_enabled        = true
+      appointment_enabled         = true
+      start_fargate               = false
+      start_ec2                   = false
+      private_endpoints           = false
+      request_peering             = false
+      route_peering               = false
+      bastion_ip                  = null
+      patient_identity_private_ca = false
+      private_nlb_discovery       = false
+      images                      = {}
+      execution_role_arns         = {}
+    })
+  }
+
+  assert {
+    condition = alltrue([
+      toset(local.services) == toset(["identity", "patient", "appointment", "consultation"]),
+      length(module.database[0].instance_ids) == 1,
+      module.database[0].logical_database_contract.consultation.database == "consultation_db",
+      module.database[0].logical_database_contract.consultation.role == "consultation_app",
+      contains(keys(module.security.app_security_group_ids), "consultation"),
+      length(aws_secretsmanager_secret.application) == 4,
+      length(aws_ecs_service.app) == 0,
+    ])
+    error_message = "Inactive QA Consultation preparation must create only the shared RDS logical contract, isolated security/secret metadata and no ECS workload."
+  }
+}
+
 run "reject_consultation_without_valid_digest" {
   command = plan
 

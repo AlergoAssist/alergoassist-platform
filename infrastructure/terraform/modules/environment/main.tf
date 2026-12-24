@@ -244,11 +244,11 @@ resource "terraform_data" "guardrails" {
       error_message = "Consultation requires Appointment in the same environment."
     }
     precondition {
-      condition = !local.consultation_enabled || (
+      condition = !local.consultation_enabled || !local.active_runtime || (
         contains(keys(local.images), "consultation") &&
         can(regex("^sha256:[a-f0-9]{64}$", local.images.consultation.digest))
       )
-      error_message = "Consultation requires an explicit immutable SHA-256 image digest when enabled."
+      error_message = "An active Consultation runtime requires an explicit immutable SHA-256 image digest."
     }
     precondition {
       condition     = !contains(keys(local.settings.images), "consultation") || var.name == "qa"

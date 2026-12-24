@@ -291,10 +291,12 @@ jobs:
             exit 1
           }
           if jq -e '.consultation_enabled == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
-            jq -e '.services[] | select(.key == "consultation") | .deployable == true' .github/qa-services.json >/dev/null || {
-              echo 'Consultation cannot be enabled while deployable=false in the QA catalog.' >&2
-              exit 1
-            }
+            if ! jq -e '.runtime == "none" and .qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+              jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
+                echo 'Consultation activation requires deployable=true in the QA catalog; only inactive preparation is allowed with runtime=none and qa_mode=inactive.' >&2
+                exit 1
+              }
+            fi
           fi
           if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
             test "${#QA_PAGES_ORIGIN_SECRET}" -eq 64 && [[ "$QA_PAGES_ORIGIN_SECRET" =~ ^[0-9a-f]{64}$ ]]
@@ -438,10 +440,12 @@ jobs:
             exit 1
           }
           if jq -e '.consultation_enabled == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
-            jq -e '.services[] | select(.key == "consultation") | .deployable == true' .github/qa-services.json >/dev/null || {
-              echo 'Consultation cannot be enabled while deployable=false in the QA catalog.' >&2
-              exit 1
-            }
+            if ! jq -e '.runtime == "none" and .qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+              jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
+                echo 'Consultation activation requires deployable=true in the QA catalog; only inactive preparation is allowed with runtime=none and qa_mode=inactive.' >&2
+                exit 1
+              }
+            fi
           fi
           test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
           if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
