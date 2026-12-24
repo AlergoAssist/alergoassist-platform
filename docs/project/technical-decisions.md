@@ -47,7 +47,9 @@ The Container Instance Role is limited to ECS agent registration/control-plane a
 
 AWS Academy accounts may explicitly set `deployment.instance_profile_name = "LabInstanceProfile"` to reuse the existing profile and set `allow_shared_execution_role = true` with `execution_role_arns` pointing to the existing `LabRole` for the enabled QA services. Terraform then creates neither an instance role nor an instance profile, and never manages the Academy-owned objects. This is a documented least-privilege exception forced by the Academy `CreateRole` restriction: `LabRole` is shared by task execution and must not be assigned as an application Task Role. QA remains inactive until ECR, ECS and runtime approvals are complete.
 
-For cross-account ECR, Shared repository policies should grant only the QA `LabRole` principal the read actions `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` and `ecr:BatchCheckLayerAvailability` on the four named repositories. QA still needs `ecr:GetAuthorizationToken` on `*`; no repository write or administrative action is required. The policy is a proposal only and has not been applied.
+For cross-account ECR, Shared repository policies grant only the QA `LabRole` principal the read actions `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` and `ecr:BatchCheckLayerAvailability` on the four named repositories. QA still needs `ecr:GetAuthorizationToken` on `*`; no repository write or administrative action is required. The four Shared repository policies were updated manually and are not Terraform-managed.
+
+QA Pages is optional in `QA_DEPLOYMENT_JSON`. When `load_balancer.qa_pages` is absent, Terraform QA preparation may proceed without Pages, certificates or an origin secret. When it is present, the workflow requires `enable_execute_api=true` and retains the Pages secret and Terraform preconditions.
 
 The Linux x86-64 launch configuration retains IMDSv2 and enables ECS task IMDS blocking for `awsvpc`. The Windows-specific `ECS_ENABLE_AWSLOGS_EXECUTIONROLE_OVERRIDE` setting is not enabled because the current runtime is Linux; its need with the approved AMI remains an AWS validation item.
 
