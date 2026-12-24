@@ -48,13 +48,15 @@ These results use mocked providers and backend-disabled local initialization. Th
 - The QA network base was applied in account `072800617177` with `runtime = "none"` and `qa_mode = "inactive"`: 29 resources added, 0 changed and 0 destroyed.
 - The QA state uses the independent versioned and encrypted S3 backend. The post-correction consistency plan returned `No changes` with exit code 0; the 29 resources remain intact.
 - No additional AWS operation was performed during the Phase 5.5.1 local correction.
+- QA RDS PostgreSQL bootstrap was executed successfully twice through the approved Bastion path. The four logical databases (`identity_db`, `patient_db`, `appointment_db` and `consultation_db`) have exclusive owners, and the post-second-run validation passed 16/16 connection checks with exit code 0.
+- The four service roles retain the required administrative membership options (`ADMIN=true`, `SET=true`, `INHERIT=false`) only for `alergo_admin`; cross-service memberships are absent. Own connections succeeded and all twelve cross-service connections were rejected by PostgreSQL permissions.
 
 ## Not deployed
 
-- ECS workloads, RDS, ALB, NAT and API Gateway runtime resources were not activated by the base deployment.
+- ECS workloads, ALB, NAT and API Gateway runtime resources were not activated by the base deployment. RDS is provisioned for QA, but the application runtime remains inactive.
 - NAT, EIP, Internet Gateway and public NAT subnet are only conditional Terraform resources.
 - ECS private control-plane endpoints `ecs`, `ecs-agent` and `ecs-telemetry` were not added automatically.
-- PostgreSQL bootstrap has not been executed against RDS; only the script syntax and offline configuration have been validated.
+- PostgreSQL bootstrap execution and validation against QA RDS are complete. Further load-capacity validation is still pending.
 - No RDS stop/restart operation was executed; Terraform cannot safely model an in-place stop without an approved external scheduler/operator.
 
 ## Pending
@@ -63,7 +65,7 @@ These results use mocked providers and backend-disabled local initialization. Th
 - Confirm whether QA external service calls require the NAT profile.
 - Confirm ENI density and practical CPU/memory capacity for the selected instance type.
 - Confirm the complete professor rubric and submission requirements.
-- Execute the approved bootstrap against QA RDS and verify Flyway, TLS, ownership and cross-service denial.
+- Validate RDS behavior under representative application load, including Flyway execution and resource capacity.
 - Execute and observe the QA RDS stop/restart runbook in an approved AWS window.
 - Validate the S3 upload/read lifecycle and CloudFront HTTPS edge in AWS after an approved frontend migration design.
 - Preserve Cloudflare Pages until a replacement for Pages Functions proves HTTPS, cookies, JWT, CSRF, CORS and gRPC-Web compatibility.

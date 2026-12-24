@@ -48,9 +48,50 @@ pwsh -File .\scripts\infrastructure\bootstrap-rds-postgres.ps1 `
 
 The operation is idempotent: roles are created only when absent, passwords are synchronized from the service secrets, databases are created only when absent, and ownership, `CONNECT`, schema privileges and role memberships are reconciled on every run. Application roles are `LOGIN`, `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOREPLICATION` and `NOINHERIT`. Public database/schema access and cross-service role memberships are revoked. Flyway continues to run as the service role over `sslmode=verify-full`.
 
+The bootstrap creates a five-field `PGPASSFILE` entry (`host:port:database:username:password`) using the administrator username read from the RDS administrator secret. The temporary file is restricted to the current operator and deleted in `finally`, including failure paths. Set `PGHOSTADDR=127.0.0.1` only when using a local SSH tunnel; keep `-RdsEndpoint` as the real RDS hostname so `sslmode=verify-full` validates the certificate SAN.
+
 The script accepts Consultation for QA preparation and applies the same isolated, idempotent role and database contract. It rejects Consultation outside QA. This bootstrap does not authorize publication or deployment; the CI catalog and QA workflow keep `deployable=false` gated separately.
 
+## Confirmed QA result — Phase 5.6.6
+
+The operator executed the bootstrap against QA RDS twice through the approved Bastion and TLS tunnel. Both executions completed successfully, including the AWS RDS-compatible role reconciliation that avoids changing restricted `SUPERUSER` and `REPLICATION` attributes on application roles.
+
+- The shared physical PostgreSQL instance contains `identity_db`, `patient_db`, `appointment_db` and `consultation_db`.
+- Each database has its exclusive service owner; service roles remain non-superuser, cannot create databases or roles, cannot replicate and use `NOINHERIT`.
+- `alergo_admin` retains the required administrative memberships with `ADMIN=true`, `SET=true` and `INHERIT=false`. Unauthorized cross-service memberships are absent.
+- Four service-owned TLS connections succeeded and twelve cross-service connection attempts were rejected by PostgreSQL permissions. The validation after the second bootstrap passed 16/16 checks with exit code 0.
+
+The instance is physically shared and Single-AZ for QA. Logical database, ownership, role and privilege isolation is validated; performance and capacity under representative application load remain pending.
+
 The runtime secret contract contains no generated values in this repository. Each service requires `db_password`, `jwt_public_pem`, `rds_ca_pem`, `server_keystore_b64` and `server_keystore_password`. Identity additionally requires `jwt_private_pem`; its Active Directory fields (`ad_truststore_b64`, `ad_truststore_password`, `ad_bind_principal`, `ad_bind_password`) are required only when AD integration is enabled. Appointment requires `identity_tls_truststore_b64` and `identity_tls_truststore_password`; Patient uses `identity_tls_truststore_b64` only when its private CA option is enabled. Consultation requires `appointment_tls_truststore_b64`, `grpc_certificate_pem` and `grpc_private_key_pem`. Its Envoy secret separately requires `consultation_grpc_ca_pem`.
+
+Before running the PostgreSQL bootstrap, initialize only missing `db_password` fields with the reusable operator script. It validates the QA account, reads the non-secret `handoff` output, preserves existing JSON fields and passwords, stops when versions exist without `AWSCURRENT`, and never prints secret values:
+
+```powershell
+pwsh -File .\scripts\infrastructure\initialize-rds-runtime-secrets.ps1 `
+  -TerraformDirectory .\infrastructure\terraform\environments\qa `
+  -AwsProfile alergoassist-qa `
+  -ExpectedAccountId 072800617177 `
+  -ServiceMapPath (Join-Path $env:TEMP 'alergoassist-qa-rds-service-map.json')
+```
+
+The script must be reviewed and executed by the operator from the approved environment; it is not part of Terraform and must not be run from CI.
+
+## PostgreSQL validation
+
+Run `Inspect` first. It uses the non-secret Terraform `handoff`, reads the administrator secret through the approved AWS profile, connects with `verify-full` and reports roles, database owners and memberships without modifying PostgreSQL:
+
+```powershell
+pwsh -File .\scripts\infrastructure\validate-rds-postgres.ps1 `
+  -Mode Inspect `
+  -TerraformDirectory .\infrastructure\terraform\environments\qa `
+  -AwsProfile alergoassist-qa `
+  -ExpectedAccountId 072800617177 `
+  -CaCertificatePath <path-to-rds-ca.pem> `
+  -Port 15432
+```
+
+Set `PGHOSTADDR=127.0.0.1` for the SSH tunnel and keep the RDS hostname from `handoff` for certificate validation. Use `Validate` only after reviewing `Inspect`; it checks four own connections and twelve cross-service `CONNECT` denials.
 
 ## QA RDS cost window
 
