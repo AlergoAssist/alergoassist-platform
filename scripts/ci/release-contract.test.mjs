@@ -38,8 +38,10 @@ test('release provenance requires an approved main tag and successful QA digests
 test('QA CD and direct Terraform share a non-cancelling environment lock without reusable-workflow deadlock', () => {
   assert.match(qaWorkflow, /group: alergoassist-qa-operations/)
   assert.match(qaWorkflow, /cancel-in-progress: false/)
-  assert.match(terraformWorkflow, /github\.event_name == 'workflow_call'/)
-  assert.match(terraformWorkflow, /qa-terraform-delegated-\{0\}/)
+  assert.match(terraformWorkflow, /delegated:\r?\n\s+type: boolean[\s\S]*?default: false/)
+  assert.match(terraformWorkflow, /group: \$\{\{ inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\)/)
+  assert.doesNotMatch(terraformWorkflow, /github\.event_name == 'workflow_call'.*qa-terraform-delegated-/s)
+  assert.match(qaWorkflow, /operation: automatic\r?\n\s+delegated: true/)
   assert.match(terraformWorkflow, /'alergoassist-qa-operations'/)
 })
 
