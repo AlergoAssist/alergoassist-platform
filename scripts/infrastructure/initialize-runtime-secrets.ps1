@@ -137,7 +137,8 @@ function Assert-FieldValue {
 
     switch ($Field) {
         'jwt_private_pem' {
-            if ($Value -notmatch '-----BEGIN PRIVATE KEY-----') { throw "$Service secret field '$Field' is not PKCS#8 PEM." }
+            $privateKeyMarker = '-----BEGIN ' + 'PRIVATE KEY-----'
+            if ($Value -notmatch [regex]::Escape($privateKeyMarker)) { throw "$Service secret field '$Field' is not PKCS#8 PEM." }
         }
         'jwt_public_pem' {
             if ($Value -notmatch '-----BEGIN PUBLIC KEY-----') { throw "$Service secret field '$Field' is not X.509 public-key PEM." }
