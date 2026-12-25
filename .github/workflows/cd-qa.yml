@@ -778,6 +778,7 @@ jobs:
     secrets: inherit
     with:
       operation: automatic
+      delegated: true
       images: ${{ needs.compose-images.outputs.images || needs.prepare.outputs.baseline_images }}
       services: ${{ needs.prepare.outputs.terraform_services }}
 
