@@ -64,8 +64,8 @@ variable "active_release" {
   default     = null
 
   validation {
-    condition     = var.active_release == null || (var.site != null && can(regex("^[a-f0-9]{40}$", var.active_release)))
-    error_message = "An active Web release requires the approved site configuration and a lowercase 40-character Git SHA."
+    condition     = var.active_release == null || can(regex("^[a-f0-9]{40}$", var.active_release))
+    error_message = "An active Web release must be a lowercase 40-character Git SHA."
   }
 }
 

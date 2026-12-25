@@ -8,7 +8,7 @@ locals {
   }
 
   scaling_policies = {
-    for pair in setproduct(local.services, keys(local.scaling_metrics)) :
+    for pair in setproduct(local.runtime_services, keys(local.scaling_metrics)) :
     "${pair[0]}/${pair[1]}" => { service = pair[0], metric = pair[1] }
     if local.fargate && (local.runtime_active || local.qa_pages)
   }

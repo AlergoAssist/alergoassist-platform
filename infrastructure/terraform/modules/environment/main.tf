@@ -25,6 +25,10 @@ locals {
     local.appointment_enabled ? ["appointment"] : [],
     local.consultation_enabled ? ["consultation"] : [],
   ))
+  runtime_services = toset([
+    for service in local.services : service
+    if service != "consultation" || local.settings.consultation_deployable
+  ])
   active_runtime = local.settings.runtime != "none"
   runtime_active = local.settings.runtime == "fargate" ? local.settings.start_fargate && (var.name != "qa" || local.settings.qa_mode == "active") : local.settings.runtime == "ec2" ? local.settings.start_ec2 && (var.name != "qa" || local.settings.qa_mode == "active") : false
   fargate        = local.settings.runtime == "fargate"
@@ -73,7 +77,7 @@ locals {
   raw_images = length(local.settings.images) == 0 ? local.published_images : local.settings.images
   images = {
     for service, image in local.raw_images : service => image
-    if service != "consultation" || local.consultation_enabled
+    if service != "consultation" || local.settings.consultation_deployable
   }
 }
 
@@ -141,6 +145,17 @@ resource "terraform_data" "guardrails" {
       error_message = "Multi-AZ requires databases. Use dedicated instances for each enabled service in PROD."
     }
     precondition {
+      condition = !local.settings.identity_bootstrap.enabled || alltrue([
+        for value in [
+          local.settings.identity_bootstrap.first_name,
+          local.settings.identity_bootstrap.last_name,
+          local.settings.identity_bootstrap.email,
+          local.settings.identity_bootstrap.username,
+        ] : trimspace(value) != ""
+      ])
+      error_message = "Enabled Identity bootstrap requires first name, last name, email and application username."
+    }
+    precondition {
       condition = local.scaling_min >= local.task_baseline && local.scaling_max >= local.scaling_min && (
         floor(local.scaling_min) == local.scaling_min && floor(local.scaling_max) == local.scaling_max
         ) && alltrue([
@@ -149,11 +164,25 @@ resource "terraform_data" "guardrails" {
       error_message = "Use whole task limits at or above the environment baseline, with maximum at least minimum and utilization targets in (0, 100]."
     }
     precondition {
-      condition = (local.settings.http_api == null || local.gateway) && !(local.gateway_alb && local.gateway_nlb) && (!local.load_balancer || local.qa_pages || (
+      condition = (local.settings.http_api == null || local.gateway) && !(local.gateway_alb && local.gateway_nlb) && (!local.load_balancer || local.qa_pages || local.internal_alb_discovery || (
         local.fargate && can(regex(local.valid_domain, local.settings.load_balancer.tls_server_name)) &&
         can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", local.settings.load_balancer.certificate_arn))
       ))
       error_message = "The HTTP API requires one ingress: the attached QA NLB or an ALB with Fargate and a same-account ACM certificate in us-east-1."
+    }
+    precondition {
+      condition = !local.internal_alb_discovery || !local.runtime_active || (
+        var.name == "qa" && local.ec2 && !local.qa_pages &&
+        toset(keys(local.internal_alb_discovery_settings.certificate_arns)) == local.runtime_services &&
+        alltrue([for arn in values(local.internal_alb_discovery_settings.certificate_arns) :
+          can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", arn))
+        ])
+      )
+      error_message = "Internal ALB discovery requires active QA ECS EC2, no QA Pages, and one same-account ACM certificate ARN per runtime service."
+    }
+    precondition {
+      condition     = !local.internal_alb_discovery || local.settings.http_api == null
+      error_message = "Internal ALB discovery remains independent from API Gateway; configure HTTP API only after its backend TLS trust is approved."
     }
     precondition {
       condition = !local.qa_pages || try(
@@ -188,7 +217,7 @@ resource "terraform_data" "guardrails" {
       error_message = "QA NLB ingress requires a distinct publicly certifiable TLS server name for every enabled service."
     }
     precondition {
-      condition     = !local.consultation_enabled || !local.gateway_nlb
+      condition     = !local.settings.consultation_deployable || !local.gateway_nlb
       error_message = "Consultation gRPC-Web routing requires the ALB ingress; the existing private NLB gateway exposes native service ports only."
     }
     precondition {
@@ -224,16 +253,16 @@ resource "terraform_data" "guardrails" {
     precondition {
       condition = !local.active_runtime || (
         local.settings.databases && can(regex(local.valid_domain, local.settings.dns_suffix)) &&
-        toset(keys(local.images)) == local.services &&
+        toset(keys(local.images)) == local.runtime_services &&
         alltrue([for image in values(local.images) :
           can(regex("^[a-z0-9]+([._/-][a-z0-9]+)*$", image.repository)) && can(regex("^sha256:[a-f0-9]{64}$", image.digest))
-        ]) && length(distinct([for image in values(local.images) : image.repository])) == length(local.services)
+        ]) && length(distinct([for image in values(local.images) : image.repository])) == length(local.runtime_services)
       )
       error_message = "A runtime requires databases, a valid DNS suffix and one distinct Shared ECR repository with a pinned SHA-256 digest per enabled service."
     }
     precondition {
-      condition     = !local.settings.patient_identity_private_ca || (var.name == "qa" && local.fargate)
-      error_message = "The Patient private CA truststore is available only for QA Fargate."
+      condition     = !local.settings.patient_identity_private_ca || (var.name == "qa" && (local.fargate || local.ec2))
+      error_message = "The Patient private CA truststore is available only for QA Fargate or EC2."
     }
     precondition {
       condition     = !local.settings.private_nlb_discovery || (var.name == "qa" && local.fargate && local.settings.patient_identity_private_ca)
@@ -244,7 +273,7 @@ resource "terraform_data" "guardrails" {
       error_message = "Consultation requires Appointment in the same environment."
     }
     precondition {
-      condition = !local.consultation_enabled || !local.active_runtime || (
+      condition = !local.settings.consultation_deployable || !local.active_runtime || (
         contains(keys(local.images), "consultation") &&
         can(regex("^sha256:[a-f0-9]{64}$", local.images.consultation.digest))
       )
@@ -265,7 +294,7 @@ resource "terraform_data" "guardrails" {
     }
     precondition {
       condition = (local.fargate || local.ec2) ? (
-        toset(keys(local.settings.execution_role_arns)) == local.services &&
+        toset(keys(local.settings.execution_role_arns)) == local.runtime_services &&
         alltrue([for arn in values(local.settings.execution_role_arns) :
           can(regex("^arn:aws:iam::${var.account_id}:role/[A-Za-z0-9_+=,.@/-]+$", arn))
         ])
@@ -274,7 +303,7 @@ resource "terraform_data" "guardrails" {
     }
     precondition {
       condition = (!local.settings.allow_shared_execution_role || var.name == "qa") && (
-        (!local.fargate && !local.ec2) || length(distinct(values(local.settings.execution_role_arns))) == length(local.services) || local.settings.allow_shared_execution_role
+        (!local.fargate && !local.ec2) || length(distinct(values(local.settings.execution_role_arns))) == length(local.runtime_services) || local.settings.allow_shared_execution_role
       )
       error_message = "Use separate execution roles for each enabled service. A shared execution role requires explicit acceptance and is limited to QA."
     }
@@ -339,7 +368,7 @@ module "app_cluster" {
   subnet_ids               = [for subnet in local.app_subnets : subnet.id]
   security_group_ids       = local.app_security_group_ids
   task_execution_role_arns = local.settings.execution_role_arns
-  workloads                = local.workloads
+  workloads                = local.runtime_workloads
   target_group_arns        = module.load_balancer.target_group_arns
   discovery_service_arns   = local.cloud_map ? { for service, discovery in aws_service_discovery_service.app : service => discovery.arn } : {}
   ami_id                   = try(local.settings.ec2.ami_id, null)
@@ -350,8 +379,9 @@ module "app_cluster" {
   task_cpu                 = try(local.settings.ec2.task_cpu, {})
   task_memory              = try(local.settings.ec2.task_memory, {})
   instance_profile_name    = try(local.settings.instance_profile_name, null)
+  root_volume_encrypted    = try(local.settings.ec2.root_volume_encrypted, true)
   task_count               = local.scaling_min
-  log_group_arns           = { for service, group in aws_cloudwatch_log_group.app : service => group.arn }
+  log_group_arns           = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
   secret_arns              = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
   ecr_repository_arns      = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.shared_account}:repository/${image.repository}"]
 

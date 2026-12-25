@@ -151,7 +151,8 @@ locals {
       } : {},
       service == "identity" ? { JWT_PRIVATE_PEM = "jwt_private_pem" } : {},
       service == "patient" && local.settings.patient_identity_private_ca ? {
-        PATIENT_TLS_TRUSTSTORE_B64 = "identity_tls_truststore_b64"
+        PATIENT_TLS_TRUSTSTORE_B64      = "identity_tls_truststore_b64"
+        PATIENT_TLS_TRUSTSTORE_PASSWORD = "identity_tls_truststore_password"
       } : {},
       service == "appointment" ? {
         PATIENT_TLS_TRUSTSTORE_B64      = "identity_tls_truststore_b64"
@@ -162,7 +163,10 @@ locals {
         GRPC_CERTIFICATE_PEM           = "grpc_certificate_pem"
         GRPC_PRIVATE_KEY_PEM           = "grpc_private_key_pem"
       } : {},
-      service == "identity" && local.settings.ad != null ? local.ad_secret_fields : {}
+      service == "identity" && local.settings.ad != null ? local.ad_secret_fields : {},
+      service == "identity" && local.settings.identity_bootstrap.enabled ? {
+        IDENTITY_BOOTSTRAP_PASSWORD = "identity_bootstrap_password"
+      } : {}
     )
   }
   envoy_secret_fields = {
@@ -186,14 +190,17 @@ locals {
       entrypoint          = ["/bin/sh", "-ec"]
       command = [replace(
         templatefile("${path.module}/start.sh.tftpl", {
-          identity                    = service == "identity"
-          ad                          = service == "identity" && local.settings.ad != null
-          ec2                         = local.ec2
-          patient_identity_private_ca = service == "patient" && local.settings.patient_identity_private_ca
-          appointment                 = service == "appointment"
-          consultation                = service == "consultation"
-          gateway_tls                 = contains(keys(local.gateway_tls_server_names), service)
-          fields                      = keys(local.service_secret_fields[service])
+          identity                      = service == "identity"
+          ad                            = service == "identity" && local.settings.ad != null
+          patient_identity_private_ca   = service == "patient" && local.settings.patient_identity_private_ca
+          appointment                   = service == "appointment"
+          consultation                  = service == "consultation"
+          gateway_tls                   = contains(keys(local.gateway_tls_server_names), service)
+          identity_bootstrap            = service == "identity" && local.settings.identity_bootstrap.enabled
+          identity_bootstrap_first_name = local.settings.identity_bootstrap.first_name
+          identity_bootstrap_last_name  = local.settings.identity_bootstrap.last_name
+          identity_bootstrap_email      = local.settings.identity_bootstrap.email
+          identity_bootstrap_username   = local.settings.identity_bootstrap.username
         }),
         "\r\n",
         "\n",
@@ -202,10 +209,14 @@ locals {
       additional_ports = service == "consultation" ? [9094] : []
     }
   }
+  runtime_workloads = {
+    for service, workload in local.workloads : service => workload
+    if contains(local.runtime_services, service)
+  }
 }
 
 resource "aws_cloudwatch_log_group" "app" {
-  for_each          = local.workloads
+  for_each          = local.runtime_workloads
   name              = "/alergoassist/${var.name}/${each.key}"
   retention_in_days = var.name == "prod" ? 30 : 7
   kms_key_id        = local.settings.log_kms_key_arn
@@ -218,7 +229,7 @@ resource "aws_service_discovery_private_dns_namespace" "app" {
 }
 
 resource "aws_service_discovery_service" "app" {
-  for_each = local.cloud_map ? local.workloads : {}
+  for_each = local.cloud_map ? local.runtime_workloads : {}
   name     = each.key
 
   dns_config {
@@ -240,7 +251,7 @@ resource "aws_ecs_cluster" "app" {
 }
 
 resource "aws_ecs_task_definition" "app" {
-  for_each                 = local.fargate ? local.workloads : {}
+  for_each                 = local.fargate ? local.runtime_workloads : {}
   family                   = "${local.name}-${each.key}"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -369,7 +380,7 @@ resource "aws_ecs_task_definition" "app" {
 }
 
 resource "aws_ecs_service" "app" {
-  for_each                           = local.fargate ? local.workloads : {}
+  for_each                           = local.fargate ? local.runtime_workloads : {}
   name                               = each.key
   cluster                            = aws_ecs_cluster.app[0].id
   task_definition                    = aws_ecs_task_definition.app[each.key].arn
@@ -458,9 +469,9 @@ output "handoff" {
     database_admin_arns       = try(module.database[0].admin_secrets, {})
     database_instances        = try(module.database[0].instance_ids, {})
     runtime_secret_arns       = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
-    private_dns               = local.active_runtime ? { for service in local.services : service => "${service}.${local.namespace}" } : {}
+    private_dns               = local.active_runtime ? { for service in local.runtime_services : service => "${service}.${local.namespace}" } : {}
     ec2_instance_ids          = {}
-    ec2_workloads             = local.ec2 ? local.workloads : {}
+    ec2_workloads             = local.ec2 ? local.runtime_workloads : {}
     ecs_cluster               = try(aws_ecs_cluster.app[0].name, module.app_cluster.cluster_name)
     ecs_services              = merge({ for service, config in aws_ecs_service.app : service => config.name }, module.app_cluster.service_names)
     ec2_capacity_provider     = module.app_cluster.capacity_provider_name

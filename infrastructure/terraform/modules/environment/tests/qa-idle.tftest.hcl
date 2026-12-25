@@ -289,12 +289,13 @@ run "prepare_consultation_with_private_grpc_port" {
 
   variables {
     deployment = {
-      databases            = true
-      runtime              = "fargate"
-      consultation_enabled = true
-      appointment_enabled  = true
-      start_fargate        = false
-      dns_suffix           = "alergoassist.internal"
+      databases               = true
+      runtime                 = "fargate"
+      consultation_enabled    = true
+      consultation_deployable = true
+      appointment_enabled     = true
+      start_fargate           = false
+      dns_suffix              = "alergoassist.internal"
       images = {
         identity = {
           repository = "alergoassist/identity-service"
@@ -437,12 +438,13 @@ run "reject_consultation_without_valid_digest" {
 
   variables {
     deployment = {
-      databases            = true
-      runtime              = "fargate"
-      consultation_enabled = true
-      appointment_enabled  = true
-      start_fargate        = false
-      dns_suffix           = "alergoassist.internal"
+      databases               = true
+      runtime                 = "fargate"
+      consultation_enabled    = true
+      consultation_deployable = true
+      appointment_enabled     = true
+      start_fargate           = false
+      dns_suffix              = "alergoassist.internal"
       images = {
         identity = {
           repository = "alergoassist/identity-service"

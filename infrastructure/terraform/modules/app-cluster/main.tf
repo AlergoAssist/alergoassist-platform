@@ -195,7 +195,7 @@ resource "aws_launch_template" "this" {
   block_device_mappings {
     device_name = "/dev/xvda"
     ebs {
-      encrypted             = true
+      encrypted             = var.root_volume_encrypted ? true : null
       volume_type           = "gp3"
       volume_size           = 30
       delete_on_termination = true

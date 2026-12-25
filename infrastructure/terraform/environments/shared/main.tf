@@ -69,8 +69,8 @@ data "aws_vpc_peering_connection" "request" {
 }
 
 resource "aws_vpc_peering_connection_accepter" "environment" {
-  for_each                  = data.aws_vpc_peering_connection.request
-  vpc_peering_connection_id = each.value.id
+  for_each                  = var.peerings
+  vpc_peering_connection_id = data.aws_vpc_peering_connection.request[each.key].id
   auto_accept               = true
   tags                      = { Name = "alergoassist-${each.key}-shared" }
 }
@@ -86,6 +86,13 @@ resource "aws_route" "to_environment" {
   route_table_id            = data.aws_route_table.shared[each.key].id
   destination_cidr_block    = local.peers[each.value.env].cidr
   vpc_peering_connection_id = aws_vpc_peering_connection_accepter.environment[each.value.env].id
+}
+
+resource "aws_route53_zone_association" "qa_discovery" {
+  count      = var.qa_discovery_zone_id == null ? 0 : 1
+  zone_id    = var.qa_discovery_zone_id
+  vpc_id     = local.vpc_id
+  vpc_region = "us-east-1"
 }
 
 data "aws_security_group" "ad" {

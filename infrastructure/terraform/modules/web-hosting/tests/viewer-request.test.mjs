@@ -8,9 +8,9 @@ const hostname = 'web.example.test';
 const active = 'a'.repeat(40);
 const previous = 'b'.repeat(40);
 
-function request(uri, { host = hostname, release = active } = {}) {
+function request(uri, { host = hostname, release = active, defaultDomain = false } = {}) {
   const code = template
-    .replace('${jsonencode(hostname)}', JSON.stringify(hostname))
+    .replace('${jsonencode(hostname)}', JSON.stringify(defaultDomain ? '' : hostname))
     .replace('${jsonencode(release)}', JSON.stringify(release));
   const handler = runInNewContext(code + '\nhandler');
   return handler({ request: { headers: { host: { value: host } }, uri } });
@@ -36,4 +36,10 @@ test('rejects direct host, unpublished state, and non-SPA origin paths', () => {
     `/releases/${active}/index.html`, `/releases/${active}/manifest.json`, '/pacientes/no-es-un-id']) {
     assert.equal(request(uri).statusCode, 404);
   }
+});
+
+test('accepts the generated CloudFront hostname for the default-certificate mode', () => {
+  assert.equal(request('/', { host: 'd123example.cloudfront.net', defaultDomain: true }).uri,
+    `/releases/${active}/index.html`);
+  assert.equal(request('/', { host: 'web.example.test', defaultDomain: true }).statusCode, 403);
 });

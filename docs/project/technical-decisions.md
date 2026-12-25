@@ -6,11 +6,13 @@
 | --- | --- | --- |
 | Keep ECS on EC2 | Approved runtime target with one shared ASG and Capacity Provider | Implemented offline |
 | Keep `awsvpc` | Preserves task SGs, private IPs, Cloud Map and existing ALB IP targets | Implemented offline; AWS capacity pending |
-| Keep Cloud Map and one internal ALB | Preserves private discovery and current ingress contracts | Implemented in Terraform |
+| Keep one internal ALB and private DNS aliases | Cloud Map creation is blocked by AWS Academy; ALB IP target groups plus private Route 53 aliases preserve the approved service names without fixed task IPs | Implemented and validated in QA |
+| QA ECS root volume exception | AWS Academy denied the KMS operation required by the default `alias/aws/ebs` path during host launch; QA sets `root_volume_encrypted = false` only for ephemeral ECS host disks while the module default remains encrypted | Applied in QA; approval required before using an unencrypted host disk outside this lab |
+| Route Appointment dependencies through the ALB | Appointment resolves Identity and Patient through private ALB aliases, so SG ingress/egress is generated from one dependency map on ports 8081 and 8082 | Implemented and validated in QA |
 | Do not adopt bridge automatically | It would require public subnet/IGW design, target-group changes and port-collision review | Decision pending approval |
 | Separate IAM roles | Host role, task execution roles and optional application task roles have distinct responsibilities | Implemented offline |
 | No application Task Role by default | No confirmed application AWS API requirement exists | Implemented offline |
-| QA NAT is conditional | A single NAT path is cheaper than nine Interface Endpoints for the economic QA profile, but is only prepared, not deployed | Implemented offline |
+| QA NAT is conditional | A single NAT path is cheaper than nine Interface Endpoints for the economic QA profile and is present only while the active QA runtime is enabled | Implemented and deployed in active QA |
 | Private endpoints remain optional | They remain available when `private_endpoints=true`; they are not created together with the NAT profile | Implemented offline |
 | Shared is a separate owner | Peering acceptance, return routes, AD and Bastion remain Shared responsibilities | Confirmed; unchanged |
 | QA uses logical database isolation | One private Single-AZ RDS instance is shared physically; each enabled service keeps its own database and role contract | Implemented offline |
@@ -22,7 +24,7 @@
 | API Gateway uses ALB by default | The optional legacy NLB integration remains only for the approved private discovery profile; normal HTTP API traffic uses one ALB VPC Link | Implemented offline |
 | QA inactive removes ALB | QA inactive removes ALB and its listeners/target groups while preserving VPC, ECS definitions, databases, secrets and state | Implemented offline; AWS cost behavior pending |
 | Reuse the QA release bucket for storage contracts | `qa-releases` remains the single private bucket for Web ingress material, artifacts and backups; no duplicate storage bucket is introduced | Implemented offline |
-| CloudFront is explicit opt-in | S3 remains private and CloudFront is retained only for the approved HTTPS edge; the default Web configuration creates no CloudFront resources | Implemented offline |
+| CloudFront is explicit opt-in | S3 remains private; the default `d*.cloudfront.net` mode is available for static validation, while the complete custom-domain/API mode remains gated by DNS, ACM and API approval | Implemented offline |
 | Keep Cloudflare Pages during migration | Pages Functions currently cover behavior S3 cannot provide, including proxy/authentication, cookies, CSRF and gRPC-Web handling | Confirmed; migration pending |
 | Publish non-sensitive deployment contracts in SSM | The new `parameters` module publishes only IDs, names, ARNs and endpoints under `/alergoassist/<environment>/`; Secrets Manager remains the only credential store | Implemented offline |
 | Omit unavailable-resource parameters | QA inactive and unconfigured capabilities publish no ECS, ASG, ALB, API Gateway or RDS parameter; persistent network references remain available | Implemented offline |
@@ -63,6 +65,18 @@ QA CD now consumes `QA_AWS_ACCOUNT_ID` and `SHARED_AWS_ACCOUNT_ID` from protecte
 
 The current delivery path is selective catalog -> immutable ECR publication -> guarded ECS application deployment -> ECS/ALB health verification -> release marker. Terraform owns the baseline task definition, service wiring, cluster, capacity, network and security; CD owns subsequent task-definition revisions and `update-service`. Terraform ignores only `task_definition`; EC2 `desired_count` remains Terraform-managed so QA inactive can return to active capacity. Fargate retains its `desired_count` ignore because Application Auto Scaling owns that value. Combined application and infrastructure changes fail closed until separated.
 
+### QA runtime crypto and ingress boundary
+
+The QA EC2 activation profile keeps `load_balancer` and `http_api` unset until a same-account ACM certificate and approved TLS hostname exist. API Gateway VPC Link backend verification must not be weakened to accept the internal QA CA. The internal CA remains limited to service-to-service TLS and Java truststores.
+
+The existing QA CA private key is DPAPI-protected. The preparation script reads its passphrase locally and sends it to OpenSSL through stdin for certificate signing; it never exposes the passphrase in process arguments, logs or Terraform. Fresh server certificates and PKCS#12 stores are staged outside the repository at `qa-runtime-material-staged2`; the original CA, JWT, AD and RDS artifacts remain unchanged.
+
+The approved QA runtime now uses the internal ALB discovery profile: listeners `8081`, `8082` and `8083`, IP target groups and private Route 53 aliases for Identity, Patient and Appointment. Cloud Map is disabled because AWS Academy denies private namespace creation. The ECS cluster has two registered EC2 instances, and the three services have one healthy task each. Consultation persistence remains configured, but its workload is not deployable.
+
+External API access is not enabled by this state. The existing API Gateway module can create an HTTP API and VPC Link to the ALB, but the current internal profile intentionally rejects that combination until a shared ALB TLS listener, an approved hostname and an API-Gateway-trusted certificate chain are available. The private QA CA is not used with `insecureSkipVerification`; doing so would weaken backend certificate validation. CloudFront can serve a static release through its generated HTTPS hostname without a custom domain, but the browser application remains non-functional until an API origin is available. The complete custom-domain web mode additionally requires a public DNS name and same-account `us-east-1` ACM certificate.
+
+The minimum next approval is therefore external TLS/DNS, not a rebuild of ECS, RDS, ALB, VPC or Route 53. Once approved, add the non-secret hostname/certificate inputs, generate a plan that contains only the intended listener/API/web resources, and validate the resulting endpoint before enabling any release workflow.
+
 PROD promotion is prepared but disabled behind `PROD_DEPLOY_ENABLED`, `PROD_PROMOTION_APPROVER`, the `prod-approval` environment and `enabled=false`. It reads a successful QA deployment marker, copies exact ECR manifests from Shared to PROD with `batch-get-image`/`put-image`, requires immutable destination repositories, and verifies the resulting digest. It does not deploy PROD ECS services because PROD is not provisioned.
 
 Official releases are prepared only by `release-please` on `main`, on the first and fifteenth of each month or by manual dispatch. The generated PR is the approval point; merging it creates the SemVer tag and changelog. QA pushes and QA deployment markers do not create SemVer tags. Release provenance validates that the QA image baseline is an ancestor of the official tag before recording its digests.
@@ -74,3 +88,15 @@ Official releases are prepared only by `release-please` on `main`, on the first 
 - Spring Boot remains 4.1.4; local execution resolved Tomcat 11.0.30, removing the earlier Tomcat finding. No workflow, Terraform, AWS or business-logic changes were made.
 - Local Docker builds and Trivy scans passed for all four images with 0 HIGH and 0 CRITICAL. The Consultation protobuf Maven issue remains a Windows-local validation blocker; its packaged Docker build succeeded, while Linux CI confirmation is pending.
 - Jammy images are larger than the retained Alpine comparison images. This is an accepted security/operability trade-off subject to CI and runtime validation.
+
+## QA runtime activation profile
+
+The local QA activation profile selects ECS on EC2 with two proposed `t3.medium` hosts, the confirmed ECS-optimized AL2023 AMI, `LabInstanceProfile`, and `LabRole` as the explicitly approved shared Task Execution Role for Identity, Patient and Appointment. Consultation remains database-prepared but is excluded from ECS. NAT is conditional on active QA; private interface endpoints remain disabled. The profile uses only the three approved immutable ECR digests and preserves the existing RDS credentials.
+
+The single internal ALB and HTTP API VPC Link are not enabled in the local profile yet. Terraform requires a same-account ACM certificate and a valid TLS server name for this EC2/ALB integration, and no QA certificate ARN has been confirmed. This is a real approval/input blocker, not a placeholder value to commit or apply.
+
+The internal QA CA is suitable for ECS service-to-service TLS, RDS trust and Java truststores, but it is not treated as an API Gateway backend trust anchor. The current VPC Link integration verifies the ALB server name and does not opt into insecure certificate verification; therefore a private CA cannot be silently substituted for the pending ACM/domain decision.
+
+Consultation persistence and deployment are separate controls. `consultation_enabled` retains its database, secret and security contract; `consultation_deployable` controls inclusion in ECS/Fargate workloads and defaults to `false`. This keeps the contract available without requiring an image, execution role or Task Definition for the initial QA runtime.
+
+QA EC2 may use `patient_identity_private_ca` when the internal CA is the approved Identity certificate authority. The existing validated Appointment truststore is reused for Patient; the initializer adds the two Patient truststore fields only when `-PatientIdentityPrivateCa` is explicitly supplied.
