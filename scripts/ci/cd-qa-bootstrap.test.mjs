@@ -298,6 +298,33 @@ test('backend deployment waits for a successful infrastructure preflight when ac
   assert.match(deployJob, /previous_definitions\[\"\$service\"\]/)
 })
 
+test('ALB validation ignores draining old targets but requires every current task IP to be healthy', () => {
+  assert.match(workflow, /privateIPv4Address/)
+  assert.match(workflow, /draining old targets are ignored/)
+  assert.match(workflow, /\(\$states \| length\) == \(\$expected \| length\)/)
+
+  const validateTargets = (expectedIps, descriptions) => {
+    const states = descriptions
+      .filter(({ id }) => expectedIps.includes(id))
+      .map(({ state }) => state)
+    return expectedIps.length > 0 && states.length === expectedIps.length && states.every((state) => state === 'healthy')
+  }
+
+  assert.equal(validateTargets(['10.0.0.2'], [
+    { id: '10.0.0.1', state: 'draining' },
+    { id: '10.0.0.2', state: 'healthy' },
+  ]), true)
+  assert.equal(validateTargets(['10.0.0.2'], [{ id: '10.0.0.2', state: 'unhealthy' }]), false)
+  assert.equal(validateTargets(['10.0.0.2'], [{ id: '10.0.0.1', state: 'healthy' }]), false)
+  assert.equal(validateTargets([], [{ id: '10.0.0.1', state: 'healthy' }]), false)
+})
+
+test('rollback waits for stability and verifies every previous task definition', () => {
+  assert.match(workflow, /Rollback did not reach ECS service stability/)
+  assert.match(workflow, /Rollback did not restore the previous task definition for \$service/)
+  assert.match(workflow, /QA ECS rollback restored and verified the previous task definitions/)
+})
+
 test('the reusable Terraform preflight uses an explicit delegated lock independent of the triggering event', () => {
   assert.match(terraformWorkflow, /delegated:\r?\n\s+type: boolean[\s\S]*?default: false/)
   assert.match(terraformWorkflow, /group: \$\{\{ inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\)/)
