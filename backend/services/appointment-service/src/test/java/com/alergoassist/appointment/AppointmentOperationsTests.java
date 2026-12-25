@@ -197,6 +197,9 @@ class AppointmentOperationsTests {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE patient_id = ?", Integer.class,
                 invalid.patient())).isZero();
 
+        assertThat(request("GET", PATH + "/patients?search=invalid-page", ASSISTANT, "ASSISTANT", null, null)
+                .status()).isEqualTo(502);
+
         var failed = fixture();
         jdbc.execute("""
                 ALTER TABLE outbox_events ADD CONSTRAINT reject_test_outbox
@@ -394,7 +397,13 @@ class AppointmentOperationsTests {
             boolean doctor = claims.getStringListClaim("roles").contains("DOCTOR");
             UUID caller = UUID.fromString(claims.getSubject());
             if (path.length == 5) {
-                send(request, Map.of("content", List.of(), "page", 0, "size", 20, "totalElements", 0, "totalPages", 0));
+                if (request.getRequestURI().getRawQuery().contains("search=invalid-page")) {
+                    send(request, Map.of("content", List.of(), "page", 0, "size", 20,
+                            "totalElements", 1, "totalPages", 0));
+                } else {
+                    send(request, Map.of("content", List.of(), "page", 0, "size", 20,
+                            "totalElements", 0, "totalPages", 0));
+                }
                 return;
             }
             UUID subject = UUID.fromString(path[5]);

@@ -83,7 +83,8 @@ class HttpEligibility implements Eligibility {
         }
         long total = data.path("totalElements").asLong(-1);
         long pages = data.path("totalPages").asLong(-1);
-        if (total < results.size() || pages < 0) {
+        long expectedPages = total < 0 ? -1 : Math.ceilDiv(total, 20);
+        if (total < results.size() || pages != expectedPages) {
             throw invalidResponse();
         }
         return new PatientOptions(List.copyOf(results), page, 20, total, pages);
