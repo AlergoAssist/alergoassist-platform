@@ -247,19 +247,8 @@ jobs:
                 terraform_services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
               fi
               if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$services")" != 0 ]]; then
-                echo 'Application and infrastructure changes must be released separately; refusing to update ECS without an infrastructure preflight.' >> "$GITHUB_STEP_SUMMARY"
-                emit eligible false
-                emit skip true
-                emit backend_services '[]'
-                emit terraform_services "$terraform_services"
-                emit frontend false
-                emit infrastructure true
-                emit baseline_sha "$baseline_sha"
-                emit baseline_images "$baseline_images"
-                emit baseline_recordable false
-                emit publish_eligible false
-                emit deploy_eligible false
-                exit 0
+                terraform_services='[]'
+                echo 'Application changes detected with accumulated infrastructure changes; a no-op Terraform preflight is required before ECS deployment.' >> "$GITHUB_STEP_SUMMARY"
               fi
               if [[ "$baseline_valid" == false ]]; then
                 if [[ "$(jq -r 'length' <<< "$services")" == 0 && "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" != true ]]; then
@@ -777,10 +766,10 @@ jobs:
     if: >-
       always() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
-      needs.prepare.outputs.backend_services == '[]' &&
-      needs.prepare.outputs.terraform_services != '[]' &&
       needs.prepare.outputs.infrastructure == 'true' &&
-      needs.compose-images.result == 'skipped'
+      ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.terraform_services != '[]' &&
+        needs.compose-images.result == 'skipped'))
     permissions:
       actions: read
       contents: read
@@ -793,12 +782,14 @@ jobs:
       services: ${{ needs.prepare.outputs.terraform_services }}
 
   deploy-qa-ecs:
-    needs: [prepare, qa-mode-gate, compose-images]
+    needs: [prepare, qa-mode-gate, compose-images, terraform-preflight-and-deploy]
     if: >-
       always() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
       needs.prepare.outputs.deploy_eligible == 'true' && needs.prepare.outputs.backend_services != '[]' &&
-      needs.qa-mode-gate.result == 'success' && needs.compose-images.result == 'success'
+      needs.qa-mode-gate.result == 'success' && needs.compose-images.result == 'success' &&
+      ((needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped') ||
+       (needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: qa-aws
@@ -890,7 +881,9 @@ jobs:
     if: >-
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' &&
-      ((needs.prepare.outputs.backend_services != '[]' && needs.deploy-qa-ecs.result == 'success' && needs.prepare.outputs.infrastructure != 'true') ||
+      ((needs.prepare.outputs.backend_services != '[]' && needs.deploy-qa-ecs.result == 'success' &&
+        ((needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped') ||
+         (needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success'))) ||
        (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success') ||
        (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped'))
     runs-on: ubuntu-latest
@@ -963,8 +956,10 @@ jobs:
        (needs.prepare.outputs.backend_services != '[]' && needs.publish-ecr.result == 'success')) &&
       ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
        (needs.prepare.outputs.backend_services == '[]' && needs.compose-images.result == 'skipped')) &&
-      ((needs.prepare.outputs.backend_services != '[]' && needs.prepare.outputs.infrastructure != 'true' &&
-        needs.deploy-qa-ecs.result == 'success' && needs.terraform-preflight-and-deploy.result == 'skipped') ||
+      ((needs.prepare.outputs.backend_services != '[]' &&
+        ((needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success') ||
+         (needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped')) &&
+        needs.deploy-qa-ecs.result == 'success') ||
        (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure == 'true' &&
         needs.terraform-preflight-and-deploy.result == 'success') ||
        (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' &&

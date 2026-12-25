@@ -16,7 +16,8 @@ test('an invalid automatic baseline fails closed without expanding to the servic
 test('historical Terraform changes are delegated to the protected preflight', () => {
   const infrastructureGate = workflow.match(/elif \[\[ "\$infrastructure" == true[\s\S]*?Terraform source changed since the last release;[\s\S]*?(?=\r?\n\s+fi\r?\n\s+if \[\[)/)?.[0] ?? ''
   assert.match(infrastructureGate, /protected Terraform preflight will validate the plan/)
-  assert.doesNotMatch(infrastructureGate, /exit 1/)
+  assert.match(workflow, /no-op Terraform preflight is required before ECS deployment/)
+  assert.match(workflow, /terraform_services='\[\]'/)
   assert.match(workflow, /needs\.prepare\.outputs\.infrastructure == 'true'/)
 })
 
@@ -270,6 +271,25 @@ test('infrastructure-only preflight preserves the complete baseline image map wi
   assert.match(terraformWorkflow, /Infrastructure-only preflight requires the complete immutable baseline image map/)
   assert.match(terraformWorkflow, /Terraform preflight was a no-op; no apply was run\./)
   assert.match(workflow, /needs\.prepare\.outputs\.terraform_services != '\[\]'/)
+  assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' && needs\.compose-images\.result == 'success'/)
+})
+
+test('backend deployment waits for a successful infrastructure preflight when accumulated infrastructure changed', () => {
+  const deployJob = workflow.match(/deploy-qa-ecs:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
+  assert.match(deployJob, /needs: \[prepare, qa-mode-gate, compose-images, terraform-preflight-and-deploy\]/)
+  assert.match(deployJob, /infrastructure == 'true' && needs\.terraform-preflight-and-deploy\.result == 'success'/)
+  assert.match(deployJob, /infrastructure != 'true' && needs\.terraform-preflight-and-deploy\.result == 'skipped'/)
+  assert.match(workflow, /backend_services != '\[\]' &&\s+\(\(needs\.prepare\.outputs\.infrastructure == 'true'/)
+
+  const canDeployAppointment = ({ infrastructure, preflight, baselineValid, releaseEnabled, frontend }) =>
+    baselineValid && releaseEnabled && !frontend &&
+    ((infrastructure && preflight === 'success') || (!infrastructure && preflight === 'skipped'))
+  assert.equal(canDeployAppointment({ infrastructure: true, preflight: 'success', baselineValid: true, releaseEnabled: true, frontend: false }), true)
+  assert.equal(canDeployAppointment({ infrastructure: true, preflight: 'failure', baselineValid: true, releaseEnabled: true, frontend: false }), false)
+  assert.equal(canDeployAppointment({ infrastructure: false, preflight: 'skipped', baselineValid: true, releaseEnabled: true, frontend: false }), true)
+  assert.equal(canDeployAppointment({ infrastructure: true, preflight: 'success', baselineValid: false, releaseEnabled: true, frontend: false }), false)
+  assert.match(deployJob, /previous_definitions/)
+  assert.match(deployJob, /previous_definitions\[\"\$service\"\]/)
 })
 
 test('application deployment is owned by CD and is blocked while QA is inactive', () => {
@@ -282,7 +302,7 @@ test('application deployment is owned by CD and is blocked while QA is inactive'
   assert.match(workflow, /qa-release-freshness\.mjs -- aws ecs update-service/)
   assert.match(workflow, /previous_definitions/)
   assert.match(workflow, /terraform-preflight-and-deploy\.result == 'skipped'/)
-  assert.match(workflow, /Application and infrastructure changes must be released separately/)
+  assert.match(workflow, /a no-op Terraform preflight is required before ECS deployment/)
 })
 
 test('ECR publication is independently gated from ECS deployment', () => {
