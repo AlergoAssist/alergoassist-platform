@@ -26,6 +26,7 @@ permissions:
   deployments: write
 
 env:
+  AWS_REGION: us-east-1
   QA_AWS_ACCOUNT_ID: ${{ vars.QA_AWS_ACCOUNT_ID }}
   SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
 
@@ -915,8 +916,9 @@ jobs:
             done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' <<< "$target_groups")
           fi
           image_args=()
+          registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
           while IFS= read -r service; do
-            image_args+=("$service=$(jq -r --arg service "$service" '.[$service] | .repository + "@" + .digest' <<< "$IMAGES")")
+            image_args+=("$service=$(jq -r --arg service "$service" --arg registry "$registry" '.[$service] | $registry + "/" + .repository + "@" + .digest' <<< "$IMAGES")")
           done < <(jq -r '.[]' <<< "$SERVICES")
           bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
           trap - EXIT

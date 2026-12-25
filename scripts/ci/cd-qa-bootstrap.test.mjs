@@ -253,6 +253,14 @@ test('effective job gates reject skipped backend publication and failed preparat
   assert.equal(canCompose({ prepare: 'success', eligible: false, skip: true, backend: ['identity'], publish: 'skipped' }), false)
 })
 
+test('all ECS verification callers pass fully qualified immutable ECR images', () => {
+  const expectedExpression = '$registry + "/" + .repository + "@" + .digest'
+  for (const [source, expectedCount] of [[workflow, 1], [terraformWorkflow, 2]]) {
+    assert.equal(source.split(expectedExpression).length - 1, expectedCount)
+    assert.equal(source.includes("'.repository + \"@\" + .digest' <<<"), false)
+  }
+})
+
 test('infrastructure-only preflight preserves the complete baseline image map without applying', () => {
   assert.match(workflow, /terraform_services: \$\{\{ steps\.prepare\.outputs\.terraform_services \}\}/)
   assert.match(workflow, /images: \$\{\{ needs\.prepare\.outputs\.terraform_services != '\[\]' && needs\.compose-images\.outputs\.images \|\| needs\.prepare\.outputs\.baseline_images \}\}/)
