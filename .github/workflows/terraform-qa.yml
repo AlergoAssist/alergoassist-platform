@@ -22,6 +22,10 @@ on:
       operation:
         type: string
         required: true
+      delegated:
+        type: boolean
+        required: false
+        default: false
       images:
         type: string
         required: false
@@ -64,7 +68,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_call' && format('qa-terraform-delegated-{0}', github.run_id) || 'alergoassist-qa-operations' }}
+  group: ${{ inputs.delegated && format('qa-terraform-delegated-{0}', github.run_id) || 'alergoassist-qa-operations' }}
   cancel-in-progress: false
 
 env:

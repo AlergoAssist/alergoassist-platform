@@ -292,6 +292,13 @@ test('backend deployment waits for a successful infrastructure preflight when ac
   assert.match(deployJob, /previous_definitions\[\"\$service\"\]/)
 })
 
+test('the reusable Terraform preflight uses an explicit delegated lock independent of the triggering event', () => {
+  assert.match(terraformWorkflow, /delegated:\r?\n\s+type: boolean[\s\S]*?default: false/)
+  assert.match(terraformWorkflow, /group: \$\{\{ inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\)/)
+  assert.doesNotMatch(terraformWorkflow, /github\.event_name == 'workflow_call'.*qa-terraform-delegated/)
+  assert.match(workflow, /operation: automatic\r?\n\s+delegated: true/)
+})
+
 test('application deployment is owned by CD and is blocked while QA is inactive', () => {
   assert.match(workflow, /qa-mode-gate:/)
   assert.match(workflow, /\/alergoassist\/qa\/runtime\/qa_mode/)
