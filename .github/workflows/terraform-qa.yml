@@ -241,8 +241,9 @@ jobs:
           mapfile -t services < <(jq -r '.[]' <<< "$CHANGED_SERVICES")
           aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${services[@]}"
           image_args=()
+          registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
           while IFS= read -r service; do
-            image_args+=("$service=$(jq -r --arg service "$service" '.[$service] | .repository + "@" + .digest' <<< "$IMAGE_MAP")")
+            image_args+=("$service=$(jq -r --arg service "$service" --arg registry "$registry" '.[$service] | $registry + "/" + .repository + "@" + .digest' <<< "$IMAGE_MAP")")
           done < <(jq -r '.[]' <<< "$CHANGED_SERVICES")
           QA_CLUSTER_NAME="$QA_CLUSTER_NAME" bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -497,9 +498,9 @@ jobs:
           jq -e '.safe == true and .sensitive_changes == false' "$work/summary.json" >/dev/null
           node scripts/ci/qa-release-freshness.mjs -- terraform -chdir=infrastructure/terraform/environments/qa apply -input=false -no-color -auto-approve "$work/qa.tfplan"
           aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
-          registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com"
+          registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
           image_args=()
           while IFS= read -r service; do
-            image_args+=("$service=$(jq -r --arg service "$service" '.[$service] | .repository + "@" + .digest' <<< "$images_json")")
+            image_args+=("$service=$(jq -r --arg service "$service" --arg registry "$registry" '.[$service] | $registry + "/" + .repository + "@" + .digest' <<< "$images_json")")
           done < <(jq -r '.[]' <<< "$active_keys")
           QA_CLUSTER_NAME="$QA_CLUSTER_NAME" bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"

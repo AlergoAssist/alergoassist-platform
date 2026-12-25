@@ -96,6 +96,18 @@ test('rejects a missing container, an incorrect runtime digest, or a stopped app
   }
 })
 
+test('rejects an incorrect ECR registry or immutable digest', () => {
+  const data = fixture('appointment')
+  for (const image of [
+    data.image.replace('registry', 'other-registry'),
+    data.image.replace(digest, 'sha256:' + 'b'.repeat(64)),
+  ]) {
+    const result = runValidator({ ...data, image })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /expected immutable image/)
+  }
+})
+
 test('rejects a scratch initializer that has not stopped successfully', () => {
   for (const state of [
     { lastStatus: 'RUNNING', exitCode: 0 },
