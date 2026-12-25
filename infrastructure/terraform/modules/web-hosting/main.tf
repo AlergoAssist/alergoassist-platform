@@ -3,7 +3,7 @@ locals {
   bucket_name = "${local.name}-${var.account_id}"
   bucket_arn  = "arn:aws:s3:::${local.bucket_name}"
   origin_id   = "private-web-bucket"
-  enabled     = var.enable_cloudfront && var.site != null && var.active_release != null
+  enabled     = var.enable_cloudfront && var.active_release != null
 }
 
 # Academy denies the provider's Object Lock read on aws_s3_bucket in QA.
@@ -120,7 +120,7 @@ resource "aws_cloudfront_function" "web" {
 }
 
 resource "aws_cloudfront_trust_store" "web" {
-  count = local.enabled ? 1 : 0
+  count = local.enabled && var.site != null ? 1 : 0
   name  = local.name
 
   ca_certificates_bundle_source {
@@ -177,7 +177,7 @@ resource "aws_cloudfront_distribution" "web" {
     cloudfront_default_certificate = var.site == null
     acm_certificate_arn            = try(var.site.certificate_arn, null)
     ssl_support_method             = var.site == null ? null : "sni-only"
-    minimum_protocol_version       = var.site == null ? "TLSv1" : "TLSv1.2_2021"
+    minimum_protocol_version       = "TLSv1.2_2021"
   }
 
   dynamic "viewer_mtls_config" {

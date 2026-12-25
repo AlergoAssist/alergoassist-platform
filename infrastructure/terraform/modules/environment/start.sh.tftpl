@@ -1,15 +1,6 @@
 umask 077
 runtime_dir=$(mktemp -d /tmp/alergoassist.XXXXXX)
 mkdir "$runtime_dir/config"
-%{ if ec2 ~}
-
-for name in ${join(" ", fields)}; do
-  value=$(cat "/run/alergoassist-injected/$name")
-  export "$name=$value"
-done
-unset value
-%{ endif ~}
-
 printf '%s\n' "$${JWT_PUBLIC_PEM:?}" > "$runtime_dir/jwt-public.pem"
 printf '%s\n' "$${RDS_CA_PEM:?}" > "$runtime_dir/rds-ca.pem"
 printf '%s' "$${SERVER_KEYSTORE_B64:?}" | base64 -d > "$runtime_dir/server.p12"
@@ -38,6 +29,16 @@ export SERVER_SSL_KEY_STORE="file:$runtime_dir/server.p12"
 export SPRING_DATASOURCE_URL="$${DB_JDBC_URL:?}&sslrootcert=$runtime_dir/rds-ca.pem"
 unset JWT_PUBLIC_PEM RDS_CA_PEM SERVER_KEYSTORE_B64 DB_JDBC_URL
 unset SPRING_DATASOURCE_PASSWORD SERVER_SSL_KEY_STORE_PASSWORD
+%{ if identity_bootstrap ~}
+printf '%s' "$${IDENTITY_BOOTSTRAP_PASSWORD:?}" > "$runtime_dir/identity-bootstrap-password"
+export IDENTITY_BOOTSTRAP_ENABLED=true
+export IDENTITY_BOOTSTRAP_FIRST_NAME="${identity_bootstrap_first_name}"
+export IDENTITY_BOOTSTRAP_LAST_NAME="${identity_bootstrap_last_name}"
+export IDENTITY_BOOTSTRAP_EMAIL="${identity_bootstrap_email}"
+export IDENTITY_BOOTSTRAP_USERNAME="${identity_bootstrap_username}"
+export IDENTITY_BOOTSTRAP_PASSWORD_FILE="$runtime_dir/identity-bootstrap-password"
+unset IDENTITY_BOOTSTRAP_PASSWORD
+%{ endif ~}
 %{ if identity ~}
 printf '%s\n' "$${JWT_PRIVATE_PEM:?}" > "$runtime_dir/jwt-private.pem"
 export IDENTITY_JWT_PRIVATE_KEY_PATH="$runtime_dir/jwt-private.pem"
@@ -76,7 +77,7 @@ exec java "-Djavax.net.ssl.trustStore=$runtime_dir/identity-trust.p12" "-Djavax.
 %{ if patient_identity_private_ca ~}
 printf '%s' "$${PATIENT_TLS_TRUSTSTORE_B64:?}" | base64 -d > "$runtime_dir/identity-trust.p12"
 unset PATIENT_TLS_TRUSTSTORE_B64
-exec java "-Djavax.net.ssl.trustStore=$runtime_dir/identity-trust.p12" -Djavax.net.ssl.trustStoreType=PKCS12 -jar /app/service.jar
+exec java "-Djavax.net.ssl.trustStore=$runtime_dir/identity-trust.p12" "-Djavax.net.ssl.trustStorePassword=$${PATIENT_TLS_TRUSTSTORE_PASSWORD:?}" -Djavax.net.ssl.trustStoreType=PKCS12 -jar /app/service.jar
 %{ else ~}
   %{ if consultation ~}
 exec java "-Djavax.net.ssl.trustStore=$runtime_dir/appointment-trust.p12" -Djavax.net.ssl.trustStoreType=PKCS12 -jar /app/service.jar

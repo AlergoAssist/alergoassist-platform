@@ -24,6 +24,17 @@ variable "ad_security_group_id" {
   default     = null
 }
 
+variable "qa_discovery_zone_id" {
+  description = "Existing QA private hosted zone managed here only for the Shared VPC association."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.qa_discovery_zone_id == null || can(regex("^Z[A-Z0-9]+$", var.qa_discovery_zone_id))
+    error_message = "qa_discovery_zone_id must be a valid Route 53 hosted zone ID."
+  }
+}
+
 variable "ecr_pull_roles" {
   description = "Existing Shared ECR repository names mapped to authorized QA/PROD execution or instance-role ARNs."
   type        = map(set(string))

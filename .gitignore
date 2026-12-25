@@ -84,6 +84,7 @@ compose.override.yml
 
 # Logs and runtime files
 *.log
+ci-backend-errors-*.txt
 logs/
 *.pid
 *.pid.lock

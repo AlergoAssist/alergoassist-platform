@@ -32,6 +32,7 @@ variable "deployment" {
     runtime                       = optional(string, "none")
     appointment_enabled           = optional(bool, false)
     consultation_enabled          = optional(bool, false)
+    consultation_deployable       = optional(bool, false)
     consultation_envoy_image      = optional(string, "envoyproxy/envoy:v1.31.0")
     consultation_grpc_server_name = optional(string, "consultation")
     start_fargate                 = optional(bool, false)
@@ -46,6 +47,9 @@ variable "deployment" {
     load_balancer = optional(object({
       certificate_arn = optional(string)
       tls_server_name = optional(string)
+      internal_alb_discovery = optional(object({
+        certificate_arns = map(string)
+      }))
       qa_pages = optional(object({
         discovery_certificate_arns = map(string)
         use_alb_discovery          = optional(bool, false)
@@ -72,9 +76,16 @@ variable "deployment" {
     secret_kms_key_arn          = optional(string)
     dns_suffix                  = optional(string)
     patient_identity_private_ca = optional(bool, false)
-    private_nlb_discovery       = optional(bool, false)
-    private_nlb_state           = optional(string, "attached")
-    endpoint_az_count           = optional(number, 1)
+    identity_bootstrap = optional(object({
+      enabled    = optional(bool, false)
+      first_name = optional(string, "")
+      last_name  = optional(string, "")
+      email      = optional(string, "")
+      username   = optional(string, "")
+    }), {})
+    private_nlb_discovery = optional(bool, false)
+    private_nlb_state     = optional(string, "attached")
+    endpoint_az_count     = optional(number, 1)
     images = optional(map(object({
       repository = string
       digest     = string
@@ -83,13 +94,14 @@ variable "deployment" {
     allow_shared_execution_role = optional(bool, false)
     instance_profile_name       = optional(string)
     ec2 = optional(object({
-      ami_id        = string
-      instance_type = optional(string, "t3.medium")
-      min_size      = optional(number, 1)
-      desired_size  = optional(number, 1)
-      max_size      = optional(number, 1)
-      task_cpu      = optional(map(number), {})
-      task_memory   = optional(map(number), {})
+      ami_id                = string
+      instance_type         = optional(string, "t3.medium")
+      root_volume_encrypted = optional(bool, true)
+      min_size              = optional(number, 1)
+      desired_size          = optional(number, 1)
+      max_size              = optional(number, 1)
+      task_cpu              = optional(map(number), {})
+      task_memory           = optional(map(number), {})
     }))
   })
   default = {}

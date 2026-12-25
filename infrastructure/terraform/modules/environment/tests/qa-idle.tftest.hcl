@@ -292,6 +292,7 @@ run "prepare_consultation_with_private_grpc_port" {
       databases            = true
       runtime              = "fargate"
       consultation_enabled = true
+      consultation_deployable = true
       appointment_enabled  = true
       start_fargate        = false
       dns_suffix           = "alergoassist.internal"
@@ -440,6 +441,7 @@ run "reject_consultation_without_valid_digest" {
       databases            = true
       runtime              = "fargate"
       consultation_enabled = true
+      consultation_deployable = true
       appointment_enabled  = true
       start_fargate        = false
       dns_suffix           = "alergoassist.internal"

@@ -110,3 +110,9 @@ variable "instance_profile_name" {
   default     = null
   nullable    = true
 }
+
+variable "root_volume_encrypted" {
+  description = "Encrypt the ephemeral ECS host root volume. Keep enabled outside restricted QA labs."
+  type        = bool
+  default     = true
+}

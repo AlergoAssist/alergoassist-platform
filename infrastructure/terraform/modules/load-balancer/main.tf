@@ -17,6 +17,9 @@ variable "app_security_group_ids" { type = map(string) }
 variable "ingress_ports" { type = map(number) }
 variable "enabled" { type = bool }
 variable "qa_pages" { type = bool }
+variable "internal_alb_discovery" { type = bool }
+variable "internal_discovery_certificate_arns" { type = map(string) }
+variable "internal_discovery_services" { type = set(string) }
 variable "qa_pages_origin_secret" {
   type      = string
   sensitive = true
@@ -96,7 +99,7 @@ variable "health_check_paths" { type = map(string) }
 variable "health_check_matchers" { type = map(string) }
 
 resource "aws_lb_listener" "https" {
-  count             = var.enabled && !var.qa_pages ? 1 : 0
+  count             = var.enabled && !var.qa_pages && !var.internal_alb_discovery ? 1 : 0
   load_balancer_arn = aws_lb.app[0].arn
   port              = 443
   protocol          = "HTTPS"
@@ -142,8 +145,22 @@ resource "aws_lb_listener" "qa_discovery" {
   }
 }
 
+resource "aws_lb_listener" "internal_discovery" {
+  for_each          = var.enabled && var.internal_alb_discovery ? { for service, port in var.ingress_ports : service => port if contains(var.internal_discovery_services, service) } : {}
+  load_balancer_arn = aws_lb.app[0].arn
+  port              = each.value
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.internal_discovery_certificate_arns[each.key]
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.app[each.key].arn
+  }
+}
+
 resource "aws_lb_listener_rule" "api" {
-  for_each     = var.enabled && (!var.qa_pages || nonsensitive(var.qa_pages_origin_secret != null)) ? var.api_paths : {}
+  for_each     = var.enabled && !var.internal_alb_discovery && (!var.qa_pages || nonsensitive(var.qa_pages_origin_secret != null)) ? var.api_paths : {}
   listener_arn = var.qa_pages ? aws_lb_listener.qa_pages[0].arn : aws_lb_listener.https[0].arn
 
   action {
@@ -177,17 +194,19 @@ output "zone_id" { value = try(aws_lb.app[0].zone_id, null) }
 output "target_group_arns" { value = { for service, group in aws_lb_target_group.app : service => group.arn } }
 output "https_listener_arn" { value = try(aws_lb_listener.https[0].arn, null) }
 output "qa_pages_listener_arn" { value = try(aws_lb_listener.qa_pages[0].arn, null) }
+output "internal_discovery_listener_arns" { value = { for service, listener in aws_lb_listener.internal_discovery : service => listener.arn } }
 
 output "resources" {
   value = {
-    security_group         = aws_security_group.alb
-    egress_rules           = aws_vpc_security_group_egress_rule.alb_to_app
-    ingress_rules          = aws_vpc_security_group_ingress_rule.app_from_alb
-    alb                    = aws_lb.app
-    target_groups          = aws_lb_target_group.app
-    https_listener         = aws_lb_listener.https
-    qa_pages_listener      = aws_lb_listener.qa_pages
-    qa_discovery_listeners = aws_lb_listener.qa_discovery
-    listener_rules         = aws_lb_listener_rule.api
+    security_group               = aws_security_group.alb
+    egress_rules                 = aws_vpc_security_group_egress_rule.alb_to_app
+    ingress_rules                = aws_vpc_security_group_ingress_rule.app_from_alb
+    alb                          = aws_lb.app
+    target_groups                = aws_lb_target_group.app
+    https_listener               = aws_lb_listener.https
+    qa_pages_listener            = aws_lb_listener.qa_pages
+    qa_discovery_listeners       = aws_lb_listener.qa_discovery
+    internal_discovery_listeners = aws_lb_listener.internal_discovery
+    listener_rules               = aws_lb_listener_rule.api
   }
 }

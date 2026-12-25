@@ -1,9 +1,11 @@
 locals {
-  load_balancer     = local.settings.load_balancer != null && (var.name != "qa" || local.settings.qa_mode == "active")
-  api_id_pattern    = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
-  qa_pages_settings = try(local.settings.load_balancer.qa_pages, null)
-  qa_pages          = local.qa_pages_settings != null
-  qa_alb_discovery  = try(local.qa_pages_settings.use_alb_discovery, false)
+  load_balancer                   = local.settings.load_balancer != null && (var.name != "qa" || local.settings.qa_mode == "active")
+  api_id_pattern                  = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+  qa_pages_settings               = try(local.settings.load_balancer.qa_pages, null)
+  qa_pages                        = local.qa_pages_settings != null
+  qa_alb_discovery                = try(local.qa_pages_settings.use_alb_discovery, false)
+  internal_alb_discovery_settings = try(local.settings.load_balancer.internal_alb_discovery, null)
+  internal_alb_discovery          = var.name == "qa" && local.internal_alb_discovery_settings != null
 
   alb_probe_paths = {
     identity     = "/api/v1/permissions"
@@ -53,7 +55,7 @@ locals {
     "/api/v1/appointments/schedules/{doctorId}"                          = { service = "appointment", methods = ["GET", "PUT"] }
     "/api/v1/appointments/schedules/{doctorId}/exceptions"               = { service = "appointment", methods = ["POST"] }
     "/api/v1/appointments/schedules/{doctorId}/exceptions/{exceptionId}" = { service = "appointment", methods = ["PUT"] }
-    } : {}, local.consultation_enabled ? {
+    } : {}, local.settings.consultation_deployable ? {
     "/grpc/consultation/{proxy+}" = { service = "consultation", methods = ["POST"] }
   } : {})
 
@@ -85,20 +87,25 @@ locals {
 module "load_balancer" {
   source = "../load-balancer"
 
-  name                          = local.name
-  environment_name              = var.name
-  vpc_id                        = local.vpc_id
-  subnet_ids                    = [for subnet in local.app_subnets : subnet.id]
-  app_security_group_ids        = local.app_security_group_ids
-  ingress_ports                 = local.ingress_ports
-  enabled                       = local.load_balancer
-  qa_pages                      = local.qa_pages
-  qa_pages_origin_secret        = var.qa_pages_origin_secret
-  certificate_arn               = try(local.settings.load_balancer.certificate_arn, null)
-  qa_discovery_certificate_arns = try(local.qa_pages_settings.discovery_certificate_arns, {})
-  api_paths                     = local.api_paths
-  api_regex_paths               = local.api_regex_paths
-  api_preflight_methods         = local.api_preflight_methods
-  health_check_paths            = local.alb_probe_paths
-  health_check_matchers         = local.alb_probe_matchers
+  name                   = local.name
+  environment_name       = var.name
+  vpc_id                 = local.vpc_id
+  subnet_ids             = [for subnet in local.app_subnets : subnet.id]
+  app_security_group_ids = local.app_security_group_ids
+  ingress_ports = local.internal_alb_discovery ? {
+    for service, port in local.ingress_ports : service => port if contains(local.runtime_services, service)
+  } : local.ingress_ports
+  enabled                             = local.load_balancer
+  qa_pages                            = local.qa_pages
+  internal_alb_discovery              = local.internal_alb_discovery
+  internal_discovery_services         = local.runtime_services
+  internal_discovery_certificate_arns = try(local.internal_alb_discovery_settings.certificate_arns, {})
+  qa_pages_origin_secret              = var.qa_pages_origin_secret
+  certificate_arn                     = try(local.settings.load_balancer.certificate_arn, null)
+  qa_discovery_certificate_arns       = try(local.qa_pages_settings.discovery_certificate_arns, {})
+  api_paths                           = local.api_paths
+  api_regex_paths                     = local.api_regex_paths
+  api_preflight_methods               = local.api_preflight_methods
+  health_check_paths                  = local.alb_probe_paths
+  health_check_matchers               = local.alb_probe_matchers
 }

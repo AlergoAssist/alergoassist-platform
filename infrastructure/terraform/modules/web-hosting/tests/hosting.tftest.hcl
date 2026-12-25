@@ -93,14 +93,36 @@ run "private_origin_and_cloudflare_mtls" {
   }
 }
 
-run "reject_release_without_perimeter_inputs" {
+run "reject_invalid_release_sha" {
   command = plan
 
   variables {
-    active_release = "dc2eac93410388840ced2eff31bd85025286973a"
+    active_release = "not-a-sha"
   }
 
   expect_failures = [var.active_release]
+}
+
+run "private_origin_with_default_cloudfront_certificate" {
+  command = plan
+
+  variables {
+    active_release    = "dc2eac93410388840ced2eff31bd85025286973a"
+    enable_cloudfront = true
+    site              = null
+  }
+
+  assert {
+    condition = (
+      length(aws_cloudfront_distribution.web) == 1 &&
+      length(aws_cloudfront_trust_store.web) == 0 &&
+      length(aws_cloudfront_distribution.web[0].aliases) == 0 &&
+      one(aws_cloudfront_distribution.web[0].viewer_certificate).cloudfront_default_certificate &&
+      one(aws_cloudfront_distribution.web[0].viewer_certificate).minimum_protocol_version == "TLSv1.2_2021" &&
+      aws_cloudfront_origin_access_control.web[0].signing_behavior == "always"
+    )
+    error_message = "The default CloudFront hostname must use HTTPS, OAC and no custom-domain trust store."
+  }
 }
 
 run "production_module_reuse" {

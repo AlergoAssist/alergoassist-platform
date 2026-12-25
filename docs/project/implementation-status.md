@@ -50,24 +50,29 @@ These results use mocked providers and backend-disabled local initialization. Th
 - No additional AWS operation was performed during the Phase 5.5.1 local correction.
 - QA RDS PostgreSQL bootstrap was executed successfully twice through the approved Bastion path. The four logical databases (`identity_db`, `patient_db`, `appointment_db` and `consultation_db`) have exclusive owners, and the post-second-run validation passed 16/16 connection checks with exit code 0.
 - The four service roles retain the required administrative membership options (`ADMIN=true`, `SET=true`, `INHERIT=false`) only for `alergo_admin`; cross-service memberships are absent. Own connections succeeded and all twelve cross-service connections were rejected by PostgreSQL permissions.
+- QA runtime is deployed with two healthy ECS EC2 instances, the internal ALB, private Route 53 aliases and Identity, Patient and Appointment at `1/1 RUNNING` with completed rollouts. Functional QA validation passed AD, JWT, roles, Patient, Appointment and Appointment-to-Patient HTTPS communication.
+- Appointment-to-ALB access is explicit and least-privilege: four security-group rules cover ports 8081 and 8082 without changing application images or persistent resources.
+- AWS Academy blocks the default EBS KMS path for the ECS host root volume. QA explicitly uses `root_volume_encrypted = false` only for ephemeral ECS host disks; the Terraform default remains encrypted for other environments and PROD.
 
 ## Not deployed
 
-- ECS workloads, ALB, NAT and API Gateway runtime resources were not activated by the base deployment. RDS is provisioned for QA, but the application runtime remains inactive.
-- NAT, EIP, Internet Gateway and public NAT subnet are only conditional Terraform resources.
+- API Gateway and the public frontend edge are not deployed. The approved QA runtime is active: ECS EC2, the internal ALB, private Route 53 aliases and the three application services are deployed and healthy. RDS, Secrets Manager, ECR and CloudWatch Logs remain operational.
+- Consultation remains persistent but is not deployed as an ECS workload.
+- QA active currently includes one NAT Gateway, EIP, Internet Gateway and public NAT subnet; QA inactive omits those paid runtime resources.
 - ECS private control-plane endpoints `ecs`, `ecs-agent` and `ecs-telemetry` were not added automatically.
 - PostgreSQL bootstrap execution and validation against QA RDS are complete. Further load-capacity validation is still pending.
 - No RDS stop/restart operation was executed; Terraform cannot safely model an in-place stop without an approved external scheduler/operator.
+- Cloud Map is not deployed; AWS Academy denied private namespace creation. ALB IP target groups and private Route 53 aliases provide the observed QA discovery path.
 
 ## Pending
 
-- Validate the approved ECS AMI, Academy IAM permissions, ECS Agent registration and task execution roles in AWS.
-- Confirm whether QA external service calls require the NAT profile.
-- Confirm ENI density and practical CPU/memory capacity for the selected instance type.
+- Validate practical CPU/memory capacity under representative load for the selected instance type.
 - Confirm the complete professor rubric and submission requirements.
 - Validate RDS behavior under representative application load, including Flyway execution and resource capacity.
 - Execute and observe the QA RDS stop/restart runbook in an approved AWS window.
 - Validate the S3 upload/read lifecycle and CloudFront HTTPS edge in AWS after an approved frontend migration design.
+- Supply and approve the public DNS name plus an API-Gateway-trusted backend certificate before enabling the HTTP API VPC Link. The current private QA CA is not accepted implicitly for that integration, and TLS verification must remain enabled.
+- Supply and approve a frontend DNS name and same-account `us-east-1` ACM certificate before enabling the private S3 + CloudFront path.
 - Preserve Cloudflare Pages until a replacement for Pages Functions proves HTTPS, cookies, JWT, CSRF, CORS and gRPC-Web compatibility.
 - Validate the updated CI/CD contracts against the exported parameter names and keep service deployment separate from the Terraform lifecycle in an approved AWS environment.
 - Turborepo service catalog integration, per-service CI/CD ownership transfer and deployment orchestration remain pending contracts; the existing catalog and workflows were preserved.
@@ -125,3 +130,19 @@ SemVer/release validation is offline only: release workflow contracts, branch ga
 - Validated locally: Docker Desktop builds completed for all four images; Trivy with the CI HIGH/CRITICAL policy reported 0 HIGH and 0 CRITICAL for each image; `git diff --check` passed.
 - Pending: validate images in CI/Linux and observe runtime behavior in an approved environment. No image was published or deployed.
 - Known blocker: Consultation's Windows Maven protobuf generation failed with the existing plugin path error after two attempts. Its Docker packaged build succeeded; Linux CI remains the appropriate confirmation path.
+
+## Phase 5.7.6–5.8 runtime preparation
+
+- Prepared locally: `infrastructure/terraform/environments/qa/qa-runtime-ec2-active.tfvars` contains the approved QA EC2 profile with the three published ECR digests, `LabInstanceProfile`, shared `LabRole` execution ARNs, the confirmed ECS AL2023 AMI, two proposed `t3.medium` instances, NAT enabled only for active QA, and Consultation excluded.
+- Preserved: the validated inactive QA configuration, RDS instance, logical databases, database passwords, peering, Shared AD and Bastion contracts. No AWS resource, secret version, GitHub variable or deployment was changed.
+- Pending approval: the two-instance capacity proposal, ACM certificate and TLS server name required before enabling the single internal ALB and API Gateway VPC Link. The active local profile intentionally omits `load_balancer` and `http_api` until those non-secret values are approved.
+- Runtime secret names required for the three services remain `db_password`, `jwt_public_pem`, `rds_ca_pem`, `server_keystore_b64` and `server_keystore_password`; Identity additionally requires `jwt_private_pem` and the AD fields when AD integration is enabled. Existing database passwords must be preserved.
+- Prepared locally: `scripts/infrastructure/initialize-runtime-secrets.ps1` fills only missing runtime fields from operator-supplied protected material, preserves valid existing values, rejects missing `AWSCURRENT`, and never generates AD credentials or certificates. No remote secret was changed.
+- Reused locally: an existing QA CA, JWT pair, Identity/Patient certificates, AD certificate/truststore and RDS CA were found outside the repository. Appointment server material is the only missing service certificate in the inspected set.
+- Prepared locally: `scripts/infrastructure/prepare-qa-crypto-material.ps1` reuses those artifacts, generates only missing Appointment/server material, keeps the CA and existing certificates stable, creates protected PKCS#12/truststore material and optionally prompts for AD bind credentials. It refuses repository output paths and does not access AWS.
+- Confirmed blocker: the current API Gateway VPC Link integration uses HTTPS with `server_name_to_verify` and does not enable `insecureSkipVerification`; a private self-signed QA CA therefore cannot be assumed acceptable for the ALB backend. ACM/domain approval remains separate from internal service TLS.
+- Prepared locally: `qa-runtime-material-staged2` contains newly issued Identity, Patient and Appointment server certificates signed by the existing QA CA, protected PKCS#12 stores, the Appointment truststore, and initializer-compatible JWT, AD and RDS material. Originals were preserved.
+- Corrected: `prepare-qa-crypto-material.ps1` reads the existing DPAPI-protected CA passphrase and supplies it to OpenSSL through stdin (`-passin stdin`); it does not place the passphrase in arguments or logs.
+- Pending operator input: verify that `ad_bind_principal` is the real read-only AD UPN. The value `AlergoAssist QA` is not sufficient evidence of a valid UPN.
+- Corrected locally: `consultation_enabled=true` preserves Consultation persistence while `consultation_deployable=false` excludes its ECS/Fargate workloads. Identity, Patient and Appointment remain deployable.
+- Corrected locally: QA EC2 enables `patient_identity_private_ca`; Patient reuses the validated internal-CA truststore and receives both `identity_tls_truststore_b64` and `identity_tls_truststore_password` through the explicit initializer option.

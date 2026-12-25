@@ -3,7 +3,12 @@ function handler(event) {
   const hostname = ${jsonencode(hostname)}
   const release = ${jsonencode(release)}
 
-  if (!release || request.headers.host?.value !== hostname) {
+  const requestHost = request.headers.host?.value || ''
+  const hostAllowed = hostname
+    ? requestHost === hostname
+    : /^[a-z0-9-]+\.cloudfront\.net$/.test(requestHost)
+
+  if (!release || !hostAllowed) {
     return { statusCode: 403, statusDescription: 'Forbidden' }
   }
 

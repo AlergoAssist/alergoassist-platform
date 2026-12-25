@@ -220,9 +220,11 @@ run "qa_prepared_with_private_ca" {
       local.namespace == "qa.alergoassist.internal" &&
       local.workloads["patient"].env.PATIENT_IDENTITY_BASE_URL == "https://identity.qa.alergoassist.internal:8081" &&
       local.workloads["patient"].secret_fields.PATIENT_TLS_TRUSTSTORE_B64 == "identity_tls_truststore_b64" &&
+      local.workloads["patient"].secret_fields.PATIENT_TLS_TRUSTSTORE_PASSWORD == "identity_tls_truststore_password" &&
       !contains(keys(local.workloads["identity"].secret_fields), "PATIENT_TLS_TRUSTSTORE_B64") &&
       !contains(keys(local.workloads["patient"].secret_fields), "JWT_PRIVATE_PEM") &&
       strcontains(local.workloads["patient"].command[0], "-Djavax.net.ssl.trustStore=") &&
+      strcontains(local.workloads["patient"].command[0], "-Djavax.net.ssl.trustStorePassword=") &&
       !strcontains(local.workloads["identity"].command[0], "-Djavax.net.ssl.trustStore=") &&
       !strcontains(local.workloads["identity"].command[0], "\r") &&
       !strcontains(local.workloads["patient"].command[0], "\r") &&
