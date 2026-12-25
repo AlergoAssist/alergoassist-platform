@@ -159,6 +159,7 @@ jobs:
           QA_PAGES_ORIGIN_SECRET: ${{ secrets.TF_VAR_qa_pages_origin_secret }}
           QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
           QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+          TF_VAR_authorized_account_id: ${{ vars.QA_AWS_ACCOUNT_ID }}
           IMAGE_MAP: ${{ inputs.images }}
           CHANGED_SERVICES: ${{ inputs.services }}
         run: |
@@ -275,6 +276,7 @@ jobs:
           QA_PAGES_ORIGIN_SECRET: ${{ secrets.TF_VAR_qa_pages_origin_secret }}
           QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
           QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+          TF_VAR_authorized_account_id: ${{ vars.QA_AWS_ACCOUNT_ID }}
           IDENTITY_DIGEST: ${{ inputs.identity_digest }}
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
@@ -428,6 +430,7 @@ jobs:
           QA_PAGES_ORIGIN_SECRET: ${{ secrets.TF_VAR_qa_pages_origin_secret }}
           QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
           QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+          TF_VAR_authorized_account_id: ${{ vars.QA_AWS_ACCOUNT_ID }}
           IDENTITY_DIGEST: ${{ inputs.identity_digest }}
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}

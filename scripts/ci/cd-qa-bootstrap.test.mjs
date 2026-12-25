@@ -255,7 +255,7 @@ test('effective job gates reject skipped backend publication and failed preparat
 
 test('infrastructure-only preflight preserves the complete baseline image map without applying', () => {
   assert.match(workflow, /terraform_services: \$\{\{ steps\.prepare\.outputs\.terraform_services \}\}/)
-  assert.match(workflow, /images: \$\{\{ needs\.compose-images\.outputs\.images \|\| needs\.prepare\.outputs\.baseline_images \}\}/)
+  assert.match(workflow, /images: \$\{\{ needs\.prepare\.outputs\.terraform_services != '\[\]' && needs\.compose-images\.outputs\.images \|\| needs\.prepare\.outputs\.baseline_images \}\}/)
   assert.match(workflow, /terraform_services="\$\(jq -c '\[\.services\[\] \| select\(\.deployable != false\) \| \.key\] \| sort' \.github\/qa-services\.json\)"/)
   const active = ['appointment', 'identity', 'patient']
   const acceptsImageInput = ({ services, imageMap }) =>
@@ -272,6 +272,12 @@ test('infrastructure-only preflight preserves the complete baseline image map wi
   assert.match(terraformWorkflow, /Terraform preflight was a no-op; no apply was run\./)
   assert.match(workflow, /needs\.prepare\.outputs\.terraform_services != '\[\]'/)
   assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' && needs\.compose-images\.result == 'success'/)
+  assert.match(workflow, /terraform_services != '\[\]' && needs\.compose-images\.outputs\.images \|\| needs\.prepare\.outputs\.baseline_images/)
+})
+
+test('accumulated infrastructure preflight uses deployed baseline digests while ECS receives published digests', () => {
+  assert.match(workflow, /terraform_services != '\[\]' && needs\.compose-images\.outputs\.images \|\| needs\.prepare\.outputs\.baseline_images/)
+  assert.match(workflow, /IMAGES: \$\{\{ needs\.compose-images\.outputs\.images \}\}/)
 })
 
 test('backend deployment waits for a successful infrastructure preflight when accumulated infrastructure changed', () => {
