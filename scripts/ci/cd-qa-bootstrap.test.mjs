@@ -2,9 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import './verify-qa-alb-targets.test.mjs'
 
 const workflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
 const terraformWorkflow = readFileSync('.github/workflows/terraform-qa.yml', 'utf8')
+const albValidationScript = readFileSync('scripts/ci/verify-qa-alb-targets.sh', 'utf8')
 
 test('an invalid automatic baseline fails closed without expanding to the service catalog', () => {
   assert.match(workflow, /No valid QA release baseline exists; publication requires QA_PUBLISH_ENABLED=true/)
@@ -299,9 +301,11 @@ test('backend deployment waits for a successful infrastructure preflight when ac
 })
 
 test('ALB validation ignores draining old targets but requires every current task IP to be healthy', () => {
-  assert.match(workflow, /privateIPv4Address/)
-  assert.match(workflow, /draining old targets are ignored/)
-  assert.match(workflow, /\(\$states \| length\) == \(\$expected \| length\)/)
+  assert.match(workflow, /bash scripts\/ci\/verify-qa-alb-targets\.sh "\$QA_CLUSTER_NAME" "\$target_groups"/)
+  assert.match(albValidationScript, /privateIPv4Address/)
+  assert.match(albValidationScript, /draining old targets|current target states/)
+  assert.match(albValidationScript, /TargetHealthDescriptions\?/)
+  assert.match(albValidationScript, /matched_count.*expected_count/)
 
   const validateTargets = (expectedIps, descriptions) => {
     const states = descriptions
