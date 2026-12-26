@@ -77,7 +77,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: alergoassist-qa-operations
+  group: ${{ inputs.delegated && format('qa-terraform-delegated-{0}', github.run_id) || 'alergoassist-qa-operations' }}
   cancel-in-progress: false
 
 env:

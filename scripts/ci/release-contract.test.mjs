@@ -35,14 +35,14 @@ test('release provenance requires an approved main tag and successful QA digests
   assert.doesNotMatch(provenanceWorkflow, /docker build|aws ecr|terraform apply/)
 })
 
-test('QA CD and direct Terraform share a non-cancelling environment lock without reusable-workflow deadlock', () => {
+test('QA CD and direct Terraform coordinate safely without reusable-workflow deadlock', () => {
   assert.match(qaWorkflow, /group: alergoassist-qa-operations/)
   assert.match(qaWorkflow, /cancel-in-progress: false/)
   assert.match(terraformWorkflow, /delegated:\r?\n\s+type: boolean[\s\S]*?default: false/)
-  assert.match(terraformWorkflow, /group: alergoassist-qa-operations/)
-  assert.doesNotMatch(terraformWorkflow, /github\.event_name == 'workflow_call'.*qa-terraform-delegated-/s)
+  assert.match(terraformWorkflow, /group: \$\{\{ inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\) \|\| 'alergoassist-qa-operations' \}\}/)
+  assert.match(terraformWorkflow, /cancel-in-progress: false/)
   assert.match(qaWorkflow, /operation: automatic\r?\n\s+delegated: true/)
-  assert.match(terraformWorkflow, /group: alergoassist-qa-operations/)
+  assert.doesNotMatch(terraformWorkflow, /group:\s+alergoassist-qa-operations\r?\n\s+cancel-in-progress: false/)
 })
 
 test('CI authenticates Docker Hub for Testcontainers without disabling Ryuk', () => {
