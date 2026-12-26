@@ -104,30 +104,29 @@ const persistentTypes = new Set([
   'aws_security_group', 'aws_security_group_rule', 'aws_vpc_security_group_ingress_rule',
   'aws_vpc_security_group_egress_rule',
 ])
-const transientAddresses = [
+const operationalAddresses = [
+  /^module\.platform\.terraform_data\.contract$/,
+  /^module\.environment(?:\.module\.app_cluster)?\.terraform_data\.guardrails$/,
   /^module\.environment(?:\.module\.[^.]+)*\.aws_ecs_(?:service|task_definition)\.app\["[^"].+"\]$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_autoscaling_group\.[^\.]+(?:\[.*\])?$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_launch_template\.[^\.]+(?:\[.*\])?$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_ecs_capacity_provider\.[^\.]+(?:\[.*\])?$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_lb\.(?:discovery|app)$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_lb_listener\.(?:discovery|app)\[.*\]$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_lb_target_group\.(?:discovery|app)\[.*\]$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_nat_gateway\.[^\.]+$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_eip\.[^\.]+$/,
-  /^module\.environment(?:\.module\.[^.]+)*\.aws_vpc_endpoint\.[^\.]+$/,
+  /^module\.environment(?:\.module\.app_cluster)?\.aws_(?:autoscaling_group\.this|launch_template\.this|ecs_capacity_provider\.this)\[0\]$/,
+  /^module\.environment\.module\.load_balancer\.aws_(?:lb\.app|lb_listener\.(?:internal_discovery|qa_discovery|https)|lb_target_group\.app)\[?.*$/,
+  /^module\.environment\.module\.load_balancer\.aws_(?:security_group\.alb|vpc_security_group_(?:egress_rule\.alb_to_app|ingress_rule\.app_from_alb))\[?.*$/,
+  /^module\.environment\.aws_vpc_security_group_(?:ingress_rule\.(?:alb_from_bastion|alb_from_patient|alb_from_service)|egress_rule\.(?:patient_to_alb|service_to_alb))\[?.*$/,
+  /^module\.environment\.aws_route53_record\.discovery\["[^"]+"\]$/,
+  /^module\.environment\.module\.security\.aws_vpc_security_group_egress_rule\.internet_https\["(?:appointment|consultation|identity|patient)"\]$/,
+  /^module\.environment\.module\.parameters\.aws_ssm_parameter\.contract\["(?:runtime\/qa_mode|ecs\/(?:cluster_name|capacity_provider_name|autoscaling_group_name)|alb\/(?:arn|dns_name|target_group_arns))"\]$/,
+  /^module\.environment\.module\.network\.aws_(?:nat_gateway\.this|eip\.nat|route\.(?:nat|public_nat_default)|route_table\.(?:public_nat)|route_table_association\.(?:public_nat)|subnet\.public_nat|internet_gateway\.nat)\[0\]$/,
+  /^module\.environment\.aws_(?:vpc_endpoint\.s3|vpc_security_group_(?:egress_rule\.app_to_s3))\[?.*$/,
 ]
-function isTransientAddress(address) {
-  return transientAddresses.some((pattern) => pattern.test(address))
+function isOperationalAddress(address) {
+  return operationalAddresses.some((pattern) => pattern.test(address))
 }
 function validateManualInfrastructureChange(change, actionKey) {
-  if (persistentTypes.has(change.type) || /\.security_group|\.secret|\.database|\.state|\.ecr|\.certificate|\.route53/.test(change.address)) {
+  if (!isOperationalAddress(change.address)) {
     throw new Error(`Persistent infrastructure change is not allowed by the manual validator: ${change.address} ${actionKey}`)
   }
-  if (!isTransientAddress(change.address)) {
-    throw new Error(`Infrastructure change is outside the approved active/inactive transition set: ${change.address} ${actionKey}`)
-  }
   const allowedActions = validationMode === 'manual-inactive'
-    ? new Set(['["create"]', '["update"]', '["delete"]', '["delete","create"]', '["create","delete"]'])
+    ? new Set(['["create"]', '["update"]', '["delete"]'])
     : new Set(['["create"]', '["update"]'])
   if (!allowedActions.has(actionKey)) {
     throw new Error(`Unsafe manual infrastructure transition: ${change.address} ${actionKey}`)
@@ -140,6 +139,9 @@ function validateManualInfrastructureChange(change, actionKey) {
     if (change.type === 'aws_ecs_service' && change.change.before?.desired_count !== 0) {
       throw new Error(`QA inactive cannot remove a running ECS service: ${change.address}`)
     }
+    if (change.type === 'aws_ecs_task_definition') {
+      throw new Error(`QA inactive cannot remove an ECS task definition owned by the bootstrap: ${change.address}`)
+    }
   }
 }
 if (validationMode === 'automatic' && services.length === 0 && actionable.length > 0) {
@@ -150,8 +152,8 @@ for (const change of actionable) {
   if (containsTrue(change.change.before_sensitive) || containsTrue(change.change.after_sensitive)) {
     throw new Error(`Sensitive resource changes are not allowed: ${change.address}.`)
   }
-  if (validationMode === 'manual-inactive' && isTransientAddress(change.address) &&
-      ['aws_ecs_service', 'aws_ecs_task_definition'].includes(change.type) &&
+  if (validationMode === 'manual-inactive' && isOperationalAddress(change.address) &&
+      change.type === 'aws_ecs_service' &&
       actionKey === '["delete"]') {
     if (change.type === 'aws_ecs_service' && change.change.before?.desired_count !== 0) {
       throw new Error(`QA inactive cannot remove a running ECS service: ${change.address}`)

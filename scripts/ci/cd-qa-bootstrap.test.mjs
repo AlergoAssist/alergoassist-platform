@@ -292,7 +292,7 @@ test('accumulated infrastructure preflight uses deployed baseline digests while 
 
 test('backend deployment waits for a successful infrastructure preflight when accumulated infrastructure changed', () => {
   const deployJob = workflow.match(/deploy-qa-ecs:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
-  assert.match(deployJob, /needs: \[prepare, qa-mode-gate, compose-images, terraform-preflight-and-deploy\]/)
+  assert.match(deployJob, /needs: \[prepare, qa-mode-gate, compose-images, terraform-preflight-and-deploy, qa-operation-lock\]/)
   assert.match(deployJob, /infrastructure == 'true' && needs\.terraform-preflight-and-deploy\.result == 'success'/)
   assert.match(deployJob, /infrastructure != 'true' && needs\.terraform-preflight-and-deploy\.result == 'skipped'/)
   assert.match(workflow, /backend_services != '\[\]' &&\s+\(\(needs\.prepare\.outputs\.infrastructure == 'true'/)
@@ -342,10 +342,25 @@ test('the reusable Terraform preflight uses an explicit delegated lock independe
   assert.match(terraformWorkflow, /group: \$\{\{ inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\)/)
   assert.doesNotMatch(terraformWorkflow, /github\.event_name == 'workflow_call'.*qa-terraform-delegated/)
   assert.match(workflow, /operation: automatic\r?\n\s+delegated: true/)
+  assert.match(workflow, /operation_lock_token: \$\{\{ needs\.qa-operation-lock\.outputs\.token \}\}/)
+  assert.match(terraformWorkflow, /Verify delegated QA operation lock/)
+})
+
+test('all mutable QA paths use the shared conditional operation lock', () => {
+  assert.match(workflow, /qa-operation-lock:/)
+  assert.match(workflow, /qa-operation-lock\.ps1 -Action Acquire/)
+  assert.match(workflow, /release-qa-operation-lock:/)
+  assert.match(workflow, /qa-operation-lock\.ps1 -Action Release/)
+  assert.match(workflow, /needs: \[qa-operation-lock, terraform-preflight-and-deploy, deploy-qa-ecs, publish-pages, record-release\]/)
+  assert.match(terraformWorkflow, /qa-operation-lock\.ps1 -Action Acquire/)
+  assert.match(terraformWorkflow, /qa-operation-lock\.ps1 -Action Release/)
+  assert.match(workflow, /alergoassist\/qa-v2\/operations\.lock/)
+  assert.match(terraformWorkflow, /alergoassist\/qa-v2\/operations\.lock/)
 })
 
 test('application deployment is owned by CD and is blocked while QA is inactive', () => {
   assert.match(workflow, /qa-mode-gate:/)
+  assert.match(workflow, /qa-operation-lock:/)
   assert.match(workflow, /\/alergoassist\/qa\/runtime\/qa_mode/)
   assert.match(workflow, /deploy-qa-ecs:/)
   assert.match(workflow, /ecs-task-definition-input\.mjs/)
@@ -361,7 +376,7 @@ test('ECR publication is independently gated from ECS deployment', () => {
   assert.match(workflow, /publish_eligible: \$\{\{ steps\.prepare\.outputs\.publish_eligible \}\}/)
   assert.match(workflow, /deploy_eligible: \$\{\{ steps\.prepare\.outputs\.deploy_eligible \}\}/)
   assert.match(workflow, /if: needs\.prepare\.outputs\.publish_eligible == 'true'/)
-  assert.match(workflow, /if: needs\.prepare\.outputs\.deploy_eligible == 'true' && needs\.prepare\.outputs\.backend_services != '\[\]'/)
+  assert.match(workflow, /needs\.prepare\.outputs\.deploy_eligible == 'true' && needs\.prepare\.outputs\.backend_services != '\[\]'/)
   assert.match(workflow, /QA_PUBLISH_ENABLED must be true/)
   assert.match(workflow, /\$QA_RELEASE_ENABLED" == true && "\$baseline_valid" == true/)
   assert.match(workflow, /QA is inactive; ECS deployment is blocked/)

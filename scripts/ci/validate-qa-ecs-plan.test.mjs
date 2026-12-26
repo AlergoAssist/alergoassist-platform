@@ -207,14 +207,14 @@ test('rejects an infrastructure update in the automatic validator', () => {
 test('manual mode accepts only an approved ASG capacity update', () => {
   const plan = validPlan()
   plan.resource_changes.push({
-    address: 'module.environment.aws_autoscaling_group.app',
+    address: 'module.environment.module.app_cluster.aws_autoscaling_group.this[0]',
     type: 'aws_autoscaling_group',
     mode: 'managed',
     change: { actions: ['update'], before: { desired_capacity: 0 }, after: { desired_capacity: 2 } },
   })
   const result = runValidator(plan, ['identity'], 'manual')
   assert.equal(result.status, 0, result.stderr)
-  assert.ok(JSON.parse(result.stdout).some((change) => change.address.endsWith('aws_autoscaling_group.app')))
+  assert.ok(JSON.parse(result.stdout).some((change) => change.address.endsWith('aws_autoscaling_group.this[0]')))
 })
 
 test('manual mode rejects persistent changes even when they are non-destructive', () => {
@@ -244,7 +244,7 @@ test('manual mode accepts only a zero-to-one ECS capacity transition', () => {
 test('manual inactive mode rejects removal of non-zero ASG capacity', () => {
   const plan = validPlan()
   plan.resource_changes.push({
-    address: 'module.environment.module.app_cluster.aws_autoscaling_group.app',
+    address: 'module.environment.module.app_cluster.aws_autoscaling_group.this[0]',
     type: 'aws_autoscaling_group',
     mode: 'managed',
     change: { actions: ['delete'], before: { min_size: 1, desired_capacity: 1 }, after: null },
@@ -257,13 +257,94 @@ test('manual inactive mode rejects removal of non-zero ASG capacity', () => {
 test('manual inactive mode accepts deletion only for an approved transient resource', () => {
   const plan = validPlan()
   plan.resource_changes.push({
-    address: 'module.environment.aws_autoscaling_group.app',
+    address: 'module.environment.module.app_cluster.aws_autoscaling_group.this[0]',
     type: 'aws_autoscaling_group',
     mode: 'managed',
     change: { actions: ['delete'], before: { min_size: 0, desired_capacity: 0 }, after: null },
   })
   const result = runValidator(plan, ['identity'], 'manual-inactive')
   assert.equal(result.status, 0, result.stderr)
+})
+
+test('manual inactive mode accepts only runtime-owned discovery records and ALB resources', () => {
+  const plan = {
+    resource_changes: [
+      {
+        address: 'module.environment.aws_route53_record.discovery["appointment"]',
+        type: 'aws_route53_record',
+        mode: 'managed',
+        change: { actions: ['delete'], before: { name: 'appointment.qa.alergoassist.internal' }, after: null },
+      },
+      {
+        address: 'module.environment.module.load_balancer.aws_security_group.alb[0]',
+        type: 'aws_security_group',
+        mode: 'managed',
+        change: { actions: ['delete'], before: { name: 'alergoassist-qa-alb' }, after: null },
+      },
+    ],
+  }
+  const result = runValidator(plan, [], 'manual-inactive')
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('active to active is an idempotent no-op', () => {
+  const result = runValidator({ resource_changes: [] }, [], 'manual')
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('active to inactive accepts the bounded runtime transition contract', () => {
+  const result = runValidator({ resource_changes: [
+    {
+      address: 'module.platform.terraform_data.contract',
+      type: 'terraform_data', mode: 'managed',
+      change: { actions: ['update'], before: { input: 'active' }, after: { input: 'inactive' } },
+    },
+    {
+      address: 'module.environment.module.app_cluster.aws_autoscaling_group.this[0]',
+      type: 'aws_autoscaling_group', mode: 'managed',
+      change: { actions: ['update'], before: { min_size: 2, desired_capacity: 2 }, after: { min_size: 0, desired_capacity: 0 } },
+    },
+    {
+      address: 'module.environment.aws_route53_record.discovery["appointment"]',
+      type: 'aws_route53_record', mode: 'managed',
+      change: { actions: ['delete'], before: { name: 'appointment.qa.alergoassist.internal' }, after: null },
+    },
+  ] }, [], 'manual-inactive')
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('inactive to active accepts recovery of runtime capacity and discovery', () => {
+  const result = runValidator({ resource_changes: [
+    {
+      address: 'module.environment.module.app_cluster.aws_autoscaling_group.this[0]',
+      type: 'aws_autoscaling_group', mode: 'managed',
+      change: { actions: ['update'], before: { min_size: 0, desired_capacity: 0 }, after: { min_size: 2, desired_capacity: 2 } },
+    },
+    {
+      address: 'module.environment.aws_route53_record.discovery["identity"]',
+      type: 'aws_route53_record', mode: 'managed',
+      change: { actions: ['create'], before: null, after: { name: 'identity.qa.alergoassist.internal' } },
+    },
+  ] }, [], 'manual')
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('inactive to inactive is an idempotent no-op', () => {
+  const result = runValidator({ resource_changes: [] }, [], 'manual-inactive')
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('manual inactive mode rejects a persistent Route 53 zone', () => {
+  const result = runValidator({
+    resource_changes: [{
+      address: 'module.environment.aws_route53_zone.discovery[0]',
+      type: 'aws_route53_zone',
+      mode: 'managed',
+      change: { actions: ['delete'], before: { name: 'qa.alergoassist.internal' }, after: null },
+    }],
+  }, [], 'manual-inactive')
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Persistent infrastructure change is not allowed|protected or unapproved/)
 })
 
 test('rejects a service update that changes desired capacity', () => {

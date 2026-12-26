@@ -172,7 +172,7 @@ resource "aws_launch_template" "this" {
 
   vpc_security_group_ids = [aws_security_group.instance[0].id]
 
-  user_data = base64encode(join("\n", [
+  user_data = base64encode(replace(join("\n", [
     "#!/bin/bash",
     "set -euo pipefail",
     "cat >/etc/ecs/ecs.config <<'EOF'",
@@ -184,7 +184,7 @@ resource "aws_launch_template" "this" {
     "ECS_ENGINE_TASK_CLEANUP_WAIT_DURATION=10m",
     "EOF",
     "",
-  ]))
+  ]), "\r\n", "\n"))
 
   metadata_options {
     http_endpoint               = "enabled"

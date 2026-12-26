@@ -32,6 +32,15 @@ on:
       services:
         type: string
         required: false
+      operation_lock_token:
+        type: string
+        required: false
+      operation_lock_version_id:
+        type: string
+        required: false
+      operation_lock_etag:
+        type: string
+        required: false
   workflow_dispatch:
     inputs:
       operation:
@@ -152,6 +161,16 @@ jobs:
           aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
           aws-region: us-east-1
           allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Verify delegated QA operation lock
+        if: inputs.delegated == true
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_OPERATION_LOCK_KEY: alergoassist/qa-v2/operations.lock
+          QA_LOCK_TOKEN: ${{ inputs.operation_lock_token }}
+          QA_LOCK_VERSION_ID: ${{ inputs.operation_lock_version_id }}
+          QA_LOCK_ETAG: ${{ inputs.operation_lock_etag }}
+        run: |
+          pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Verify -Bucket "$QA_TF_STATE_BUCKET" -Key "$QA_OPERATION_LOCK_KEY" -Token "$QA_LOCK_TOKEN" -VersionId "$QA_LOCK_VERSION_ID" -ETag "$QA_LOCK_ETAG"
       - name: Plan, constrain and apply only changed ECS images
         env:
           GH_TOKEN: ${{ github.token }}
@@ -441,7 +460,15 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/qa-apply"
           mkdir -m 700 -p "$work"
-          trap 'rm -rf "$work"' EXIT
+          lock_token="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+          lock_json="$(pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket "$QA_TF_STATE_BUCKET" -Key alergoassist/qa-v2/operations.lock -Token "$lock_token" -Operation 'TerraformApply' -Origin 'github-actions' -RunId "$GITHUB_RUN_ID")"
+          lock_version_id="$(jq -r '.version_id' <<< "$lock_json")"
+          lock_etag="$(jq -r '.etag' <<< "$lock_json")"
+          cleanup() {
+            pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release -Bucket "$QA_TF_STATE_BUCKET" -Key alergoassist/qa-v2/operations.lock -Token "$lock_token" -VersionId "$lock_version_id" -ETag "$lock_etag" || echo 'QA operation lock was retained; recover it explicitly with Inspect and Recover.' >&2
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
           account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || { echo 'AWS Academy QA credentials are expired or invalid.' >&2; exit 1; }
           test -n "$QA_AWS_ACCOUNT_ID" && test "$account" = "$QA_AWS_ACCOUNT_ID"
           QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
