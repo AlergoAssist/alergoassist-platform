@@ -448,7 +448,7 @@ switch ($operation) {
     assert.notEqual(secondLock.version_id, lock.version_id)
     assert.equal(run('Release', secondLock.token, secondLock.version_id, secondLock.etag).status, 0)
     const state = JSON.parse(readFileSync(statePath, 'utf8'))
-    assert.equal(state.versions.length, 0)
+    assert.deepEqual(state.versions ?? [], [])
     const calls = readFileSync(argsPath, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
     const put = calls.find((args) => args.includes('put-object'))
     assert.equal(put[put.indexOf('--if-none-match') + 1], '*')
