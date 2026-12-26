@@ -340,13 +340,22 @@ test('rollback waits for stability and verifies every previous task definition',
   assert.match(workflow, /QA ECS rollback restored and verified the previous task definitions/)
 })
 
-test('the reusable Terraform preflight uses an explicit delegated lock independent of the triggering event', () => {
+test('the reusable Terraform preflight isolates delegated concurrency from the caller lock', () => {
   assert.match(terraformWorkflow, /delegated:\r?\n\s+type: boolean[\s\S]*?default: false/)
-  assert.match(terraformWorkflow, /group: alergoassist-qa-operations/)
-  assert.doesNotMatch(terraformWorkflow, /qa-terraform-delegated-/)
+  assert.match(terraformWorkflow, /group: \$\{\{ inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\) \|\| 'alergoassist-qa-operations' \}\}/)
+  assert.match(terraformWorkflow, /cancel-in-progress: false/)
   assert.match(workflow, /operation: automatic\r?\n\s+delegated: true/)
   assert.match(workflow, /operation_lock_token: \$\{\{ needs\.qa-operation-lock\.outputs\.token \}\}/)
   assert.match(terraformWorkflow, /Verify delegated QA operation lock/)
+})
+
+test('contract tests reject a repeated concurrency group between CD and delegated Terraform', () => {
+  const callerGroup = workflow.match(/concurrency:\r?\n\s+group:\s+([^\r\n]+)/)?.[1] ?? ''
+  const delegatedGroup = terraformWorkflow.match(/concurrency:\r?\n\s+group:\s+([^\r\n]+)/)?.[1] ?? ''
+  assert.equal(callerGroup, 'alergoassist-qa-operations')
+  assert.match(delegatedGroup, /inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\)/)
+  assert.doesNotMatch(delegatedGroup, /^alergoassist-qa-operations$/)
+  assert.match(delegatedGroup, /\|\| 'alergoassist-qa-operations'/)
 })
 
 test('delegated Terraform reuses the CD lock and direct apply owns its own lock', () => {
