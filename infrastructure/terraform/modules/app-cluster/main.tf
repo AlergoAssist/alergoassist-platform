@@ -239,7 +239,7 @@ resource "aws_ecs_capacity_provider" "this" {
     managed_termination_protection = "DISABLED"
 
     managed_scaling {
-      status                    = var.active ? "ENABLED" : "DISABLED"
+      status                    = "ENABLED"
       target_capacity           = 100
       minimum_scaling_step_size = 1
       maximum_scaling_step_size = 1
