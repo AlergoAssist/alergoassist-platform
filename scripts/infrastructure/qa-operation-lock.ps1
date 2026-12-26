@@ -29,7 +29,7 @@ function Invoke-S3Api {
 
 function Get-LockDocument {
     param([string]$ExpectedVersion)
-    $temporary = Join-Path $env:TEMP ('alergoassist-lock-' + [guid]::NewGuid().ToString('N') + '.json')
+    $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ('alergoassist-lock-' + [guid]::NewGuid().ToString('N') + '.json')
     try {
         $args = @('get-object', '--bucket', $Bucket, '--key', $Key)
         if ($ExpectedVersion) { $args += @('--version-id', $ExpectedVersion) }
@@ -55,7 +55,7 @@ switch ($Action) {
     'Acquire' {
         if ($Token -notmatch '^[a-f0-9-]{36}$') { throw 'Acquire requires a GUID token.' }
         if ([string]::IsNullOrWhiteSpace($Operation) -or [string]::IsNullOrWhiteSpace($Origin)) { throw 'Acquire requires operation and origin.' }
-        $temporary = Join-Path $env:TEMP ('alergoassist-lock-' + $Token + '.json')
+        $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ('alergoassist-lock-' + $Token + '.json')
         try {
             [ordered]@{
                 token = $Token
