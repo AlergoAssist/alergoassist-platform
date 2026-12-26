@@ -103,8 +103,8 @@ run "qa_inactive_zero_capacity" {
   }
 
   assert {
-    condition     = aws_autoscaling_group.this[0].min_size == 0 && aws_autoscaling_group.this[0].desired_capacity == 0 && aws_autoscaling_group.this[0].max_size == 0 && aws_ecs_capacity_provider.this[0].auto_scaling_group_provider[0].managed_scaling[0].status == "DISABLED"
-    error_message = "Inactive QA must stop EC2 capacity and disable managed scaling."
+    condition     = aws_autoscaling_group.this[0].min_size == 0 && aws_autoscaling_group.this[0].desired_capacity == 0 && aws_autoscaling_group.this[0].max_size == 0 && aws_ecs_capacity_provider.this[0].auto_scaling_group_provider[0].managed_scaling[0].status == "ENABLED"
+    error_message = "Inactive QA must stop EC2 capacity while keeping managed scaling stable."
   }
 
   assert {

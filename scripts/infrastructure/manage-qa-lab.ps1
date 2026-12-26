@@ -31,7 +31,9 @@ function Invoke-AwsJson {
 
     $output = & aws --profile $ProfileName --region $Region @Arguments 2>&1
     if ($LASTEXITCODE -ne 0) {
-        throw "AWS operation '$($Arguments[0..1] -join ' ')' failed for profile '$ProfileName'."
+        $detail = ($output | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 1)
+        if ([string]::IsNullOrWhiteSpace($detail)) { $detail = 'AWS CLI returned no diagnostic text.' }
+        throw "AWS operation '$($Arguments[0..1] -join ' ')' failed for profile '$ProfileName' (exit $LASTEXITCODE): $detail"
     }
 
     if (-not $output) { return $null }
@@ -43,7 +45,9 @@ function Invoke-AwsText {
 
     $output = & aws --profile $ProfileName --region $Region @Arguments 2>&1
     if ($LASTEXITCODE -ne 0) {
-        throw "AWS operation '$($Arguments[0..1] -join ' ')' failed for profile '$ProfileName'."
+        $detail = ($output | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 1)
+        if ([string]::IsNullOrWhiteSpace($detail)) { $detail = 'AWS CLI returned no diagnostic text.' }
+        throw "AWS operation '$($Arguments[0..1] -join ' ')' failed for profile '$ProfileName' (exit $LASTEXITCODE): $detail"
     }
 
     return ($output -join "`n").Trim()
@@ -283,14 +287,20 @@ function Get-QaStatus {
     }).Count -eq @($services).Count
     $capacityHealthy = $null -ne $asg -and $asg.healthy -ge $asg.desired -and $asg.instances -le $asg.max
     $runtimeInactive = (@($services).Count -eq 0 -or @($services | Where-Object { $_.desired -gt 0 -or $_.running -gt 0 }).Count -eq 0) -and
-        ($null -eq $asg -or $asg.desired -eq 0)
-    $overallState = if ($runtimeInactive -and ($null -eq $cluster -or $cluster.running -eq 0)) {
+        ($null -eq $asg -or ($asg.desired -eq 0 -and $asg.instances -eq 0)) -and
+        ($null -eq $cluster -or ($cluster.running -eq 0 -and $cluster.pending -eq 0 -and $cluster.instances -eq 0))
+    $runtimeTransitioning = ($null -ne $asg -and (($asg.desired -eq 0 -and $asg.instances -gt 0) -or ($asg.desired -gt 0 -and $asg.instances -lt $asg.desired))) -or
+        @($services | Where-Object { $_.desired -ne $_.running -or $_.pending -gt 0 }).Count -gt 0 -or
+        ($null -ne $cluster -and $cluster.pending -gt 0)
+    $overallState = if ($runtimeInactive) {
         'inactive'
     } elseif ($bastion.state -eq 'running' -and $directory.state -eq 'running' -and
         $rds.status -eq 'available' -and $cluster.status -eq 'ACTIVE' -and $serviceHealthy -and $capacityHealthy -and
         @($targetHealth).Count -gt 0 -and @($targetHealth | Where-Object { -not $_.healthy }).Count -eq 0 -and
         $baseline.state -eq 'available' -and $baselineComparison.state -eq 'consistent') {
         'operational'
+    } elseif ($runtimeTransitioning) {
+        'transitional'
     } elseif ($null -eq $bastion -or $null -eq $directory -or $null -eq $rds -or $null -eq $cluster) {
         'unknown'
     } else {
@@ -324,8 +334,7 @@ function Get-OperatorPublicIp {
 
 function Get-SshRuleContract {
     $rule = Invoke-AwsJson $SharedProfile @(
-        'ec2', 'describe-security-group-rules', '--group-id', $BastionSecurityGroupId,
-        '--security-group-rule-ids', $SshSecurityGroupRuleId,
+        'ec2', 'describe-security-group-rules', '--security-group-rule-ids', $SshSecurityGroupRuleId,
         '--query', 'SecurityGroupRules[0].{group:GroupId,egress:IsEgress,protocol:IpProtocol,from:FromPort,to:ToPort,cidr:CidrIpv4,description:Description}', '--output', 'json'
     )
     if ($null -eq $rule -or $rule.group -ne $BastionSecurityGroupId -or $rule.egress -ne $false -or
@@ -335,10 +344,30 @@ function Get-SshRuleContract {
     $rule
 }
 
+function Invoke-QaOperationLockScript {
+    param([string[]]$Arguments)
+
+    $previousProfile = $env:AWS_PROFILE
+    $previousRegion = $env:AWS_REGION
+    try {
+        $env:AWS_PROFILE = $QaProfile
+        $env:AWS_REGION = $Region
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'qa-operation-lock.ps1') @Arguments 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "QA operation lock process failed (exit $LASTEXITCODE)." }
+    } finally {
+        if ($null -eq $previousProfile) { Remove-Item Env:AWS_PROFILE -ErrorAction SilentlyContinue } else { $env:AWS_PROFILE = $previousProfile }
+        if ($null -eq $previousRegion) { Remove-Item Env:AWS_REGION -ErrorAction SilentlyContinue } else { $env:AWS_REGION = $previousRegion }
+    }
+}
+
 function Invoke-Terraform {
     param([string[]]$Arguments)
     $output = & terraform @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Terraform operation failed: $($Arguments[0..1] -join ' ')" }
+    if ($LASTEXITCODE -ne 0) {
+        $exitCode = $LASTEXITCODE
+        $output | ForEach-Object { Write-Host $_ }
+        throw "Terraform operation failed (exit $exitCode): $($Arguments[0..1] -join ' ')"
+    }
     $output
 }
 
@@ -446,7 +475,8 @@ function New-QaTerraformPlan {
                 $imageReplacement = ('$1"' + $image.repository + '"$2"' + $image.digest + '"')
                 $sourceForPlan = [regex]::Replace($sourceForPlan, $imagePattern, $imageReplacement)
             }
-            $sourceForPlan -replace '(?m)^(\s*qa_mode\s*=\s*)"[^"]+"\s*$', ('$1"' + $Mode + '"') | Set-Content -LiteralPath $varsFile -Encoding utf8NoBOM
+            $sourceForPlan = $sourceForPlan -replace '(?m)^(\s*qa_mode\s*=\s*)"[^"]+"\s*$', ('$1"' + $Mode + '"')
+            $sourceForPlan | Set-Content -LiteralPath $varsFile -Encoding utf8NoBOM
         }
         $previousProfile = $env:AWS_PROFILE
         $previousRegion = $env:AWS_REGION
@@ -492,10 +522,8 @@ function Remove-QaPlanArtifacts {
 
 function Acquire-QaOperationLock {
     param([ValidateSet('Start', 'Stop')][string]$Operation)
-    $lockScript = Join-Path $PSScriptRoot 'qa-operation-lock.ps1'
     $token = [guid]::NewGuid().ToString()
-    $raw = & pwsh -NoProfile -File $lockScript -Action Acquire -Bucket $TerraformStateBucket -Key $OperationLockKey -Token $token -Operation $Operation -Origin 'powershell' -RunId $PID 2>&1
-    if ($LASTEXITCODE -ne 0) { throw 'QA operation lock is held or unavailable; no AWS mutation was started.' }
+    $raw = Invoke-QaOperationLockScript @('-Action', 'Acquire', '-Bucket', $TerraformStateBucket, '-Key', $OperationLockKey, '-Token', $token, '-Operation', $Operation, '-Origin', 'powershell', '-RunId', $PID)
     $lock = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
     if ([string]::IsNullOrWhiteSpace([string]$lock.token) -or
         [string]::IsNullOrWhiteSpace([string]$lock.version_id) -or
@@ -508,9 +536,9 @@ function Acquire-QaOperationLock {
 function Release-QaOperationLock {
     param([object]$Lock)
     if ($null -eq $Lock) { return }
-    $lockScript = Join-Path $PSScriptRoot 'qa-operation-lock.ps1'
-    & pwsh -NoProfile -File $lockScript -Action Release -Bucket $TerraformStateBucket -Key $OperationLockKey -Token $Lock.token -VersionId $Lock.version_id -ETag $Lock.etag 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Error 'QA operation lock could not be released; use Inspect and explicit Recover.' }
+    try {
+        Invoke-QaOperationLockScript @('-Action', 'Release', '-Bucket', $TerraformStateBucket, '-Key', $OperationLockKey, '-Token', $Lock.token, '-VersionId', $Lock.version_id, '-ETag', $Lock.etag) | Out-Null
+    } catch { Write-Error 'QA operation lock could not be released; use Inspect and explicit Recover.' }
 }
 
 function Start-QaLab {
