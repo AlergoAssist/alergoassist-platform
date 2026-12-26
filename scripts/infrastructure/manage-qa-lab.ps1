@@ -18,6 +18,7 @@ param(
     [string]$TerraformVarsPath,
     [string]$TerraformStateBucket,
     [string]$TerraformStateKey,
+    [string]$OperationLockKey = 'alergoassist/qa-v2/operations.lock',
     [switch]$Apply,
     [switch]$StartSharedDependencies,
     [switch]$StopRds
@@ -351,21 +352,38 @@ function Test-PersistentPlanChange {
     $persistent | Where-Object { $Change.type -eq $_ -or $address -match "\.$($_)\b|$($_)\." }
 }
 
+function Test-OperationalTransitionAddress {
+    param([string]$Address)
+    $patterns = @(
+        '^module\.platform\.terraform_data\.contract$',
+        '^module\.environment(?:\.module\.app_cluster)?\.terraform_data\.guardrails$',
+        '^module\.environment(?:\.module\.[^.]+)*\.aws_ecs_(?:service|task_definition)\.app\["[^"]+"\]$',
+        '^module\.environment(?:\.module\.app_cluster)?\.aws_(?:autoscaling_group\.this|launch_template\.this|ecs_capacity_provider\.this)\[0\]$',
+        '^module\.environment\.module\.load_balancer\.aws_(?:lb\.app|lb_listener\.(?:internal_discovery|qa_discovery|https)|lb_target_group\.app)',
+        '^module\.environment\.module\.load_balancer\.aws_(?:security_group\.alb|vpc_security_group_(?:egress_rule\.alb_to_app|ingress_rule\.app_from_alb))',
+        '^module\.environment\.aws_vpc_security_group_(?:ingress_rule\.(?:alb_from_bastion|alb_from_patient|alb_from_service)|egress_rule\.(?:patient_to_alb|service_to_alb))',
+        '^module\.environment\.aws_route53_record\.discovery\["[^"]+"\]$',
+        '^module\.environment\.module\.security\.aws_vpc_security_group_egress_rule\.internet_https\["(?:appointment|consultation|identity|patient)"\]$',
+        '^module\.environment\.module\.parameters\.aws_ssm_parameter\.contract\["(?:runtime/qa_mode|ecs/(?:cluster_name|capacity_provider_name|autoscaling_group_name)|alb/(?:arn|dns_name|target_group_arns))"\]$',
+        '^module\.environment\.module\.network\.aws_(?:nat_gateway\.this|eip\.nat|route\.(?:nat|public_nat_default)|route_table\.public_nat|route_table_association\.public_nat|subnet\.public_nat|internet_gateway\.nat)',
+        '^module\.environment\.aws_(?:vpc_endpoint\.s3|vpc_security_group_(?:egress_rule\.app_to_s3))'
+    )
+    @($patterns | Where-Object { $Address -match $_ }).Count -gt 0
+}
+
 function Test-ApprovedPlan {
     param([string]$PlanJsonPath, [ValidateSet('active', 'inactive')][string]$Mode)
     $plan = Get-Content -LiteralPath $PlanJsonPath -Raw | ConvertFrom-Json
-    $transient = @('aws_ecs_service', 'aws_ecs_task_definition', 'aws_autoscaling_group', 'aws_launch_template',
-        'aws_ecs_capacity_provider', 'aws_lb', 'aws_lb_listener', 'aws_lb_target_group', 'aws_nat_gateway', 'aws_eip', 'aws_vpc_endpoint')
     foreach ($change in @($plan.resource_changes | Where-Object { $_.mode -eq 'managed' -and $_.change.actions -notcontains 'no-op' -and $_.change.actions -notcontains 'read' })) {
         $actions = [string]($change.change.actions -join ',')
-        if ((Test-PersistentPlanChange $change).Count -gt 0) { throw "The plan changes persistent resource '$($change.address)' and cannot be applied by QA $Mode." }
-        if ($transient -notcontains $change.type) { throw "The plan contains an unapproved resource '$($change.address)'." }
-        if ($change.address -notmatch '^module\.environment(?:\.module\.[^.]+)*\.' -or
-            $change.address -notmatch [regex]::Escape($change.type)) {
-            throw "The resource address '$($change.address)' is outside the environment runtime ownership boundary."
-        }
+        $operational = Test-OperationalTransitionAddress $change.address
+        if (-not $operational) { throw "The plan changes protected or unapproved resource '$($change.address)' in QA $Mode." }
+        if ($change.type -eq 'aws_ecs_task_definition') { throw "Terraform cannot change CD-owned ECS task definitions during a QA transition: $($change.address)" }
         if ($Mode -eq 'active' -and $actions -notin @('create', 'update')) { throw "QA active cannot delete or replace '$($change.address)'." }
-        if ($Mode -eq 'inactive' -and $actions -notin @('create', 'update', 'delete', 'delete,create', 'create,delete')) { throw "QA inactive contains an unsafe transition for '$($change.address)'." }
+        if ($Mode -eq 'inactive' -and $actions -notin @('create', 'update', 'delete')) { throw "QA inactive contains an unsafe transition for '$($change.address)'." }
+        if ($Mode -eq 'inactive' -and $actions -eq 'delete' -and $change.type -eq 'aws_ecs_task_definition') { throw "QA inactive cannot remove an ECS task definition owned by the bootstrap: $($change.address)" }
+        if ($Mode -eq 'inactive' -and $actions -eq 'delete' -and $change.type -eq 'aws_ecs_service' -and $change.change.before.desired_count -ne 0) { throw "QA inactive cannot remove a running ECS service: $($change.address)" }
+        if ($Mode -eq 'inactive' -and $actions -eq 'delete' -and $change.type -eq 'aws_autoscaling_group' -and ($change.change.before.desired_capacity -ne 0 -or $change.change.before.min_size -ne 0)) { throw "QA inactive cannot remove a non-zero ASG: $($change.address)" }
     }
 }
 
@@ -412,7 +430,7 @@ function New-QaTerraformPlan {
         if ($isJson) {
             $deployment.images = $baseline.images
             $deployment.qa_mode = $Mode
-            if ($source.deployment) { $source.deployment = $deployment; $variables = $source } else { $variables = @{ deployment = $deployment } }
+            if ($source.deployment) { $source.deployment = $deployment; $variables = $source } else { $variables = $source; $variables.deployment = $deployment }
             $variables | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $varsFile -Encoding utf8NoBOM
         } else {
             $declaredImages = @{}
@@ -472,31 +490,52 @@ function Remove-QaPlanArtifacts {
     }
 }
 
+function Acquire-QaOperationLock {
+    param([ValidateSet('Start', 'Stop')][string]$Operation)
+    $lockScript = Join-Path $PSScriptRoot 'qa-operation-lock.ps1'
+    $token = [guid]::NewGuid().ToString()
+    $raw = & pwsh -NoProfile -File $lockScript -Action Acquire -Bucket $TerraformStateBucket -Key $OperationLockKey -Token $token -Operation $Operation -Origin 'powershell' -RunId $PID 2>&1
+    if ($LASTEXITCODE -ne 0) { throw 'QA operation lock is held or unavailable; no AWS mutation was started.' }
+    $raw | ConvertFrom-Json
+}
+
+function Release-QaOperationLock {
+    param([object]$Lock)
+    if ($null -eq $Lock) { return }
+    $lockScript = Join-Path $PSScriptRoot 'qa-operation-lock.ps1'
+    & pwsh -NoProfile -File $lockScript -Action Release -Bucket $TerraformStateBucket -Key $OperationLockKey -Token $Lock.token -VersionId $Lock.version_id -ETag $Lock.etag 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Error 'QA operation lock could not be released; use Inspect and explicit Recover.' }
+}
+
 function Start-QaLab {
     Assert-AwsAccount $QaProfile $QaAccountId
     Assert-AwsAccount $SharedProfile $SharedAccountId
-    $plan = New-QaTerraformPlan 'active'
-    Ensure-SshRule | Out-Null
-    if (-not $Apply) { Write-Output ("QA START plan valid for baseline {0}: {1} actionable change(s). No AWS mutation was performed." -f $plan.baselineId, @($plan.changes).Count); Remove-QaPlanArtifacts $plan; return }
-    $bastion = Get-InstanceState $SharedProfile $BastionInstanceId
-    $directory = Get-InstanceState $SharedProfile $ActiveDirectoryInstanceId
-    $toStart = @($bastion, $directory) | Where-Object { $_.state -eq 'stopped' }
-    if ($toStart.Count -gt 0 -and -not $StartSharedDependencies) { throw 'Shared Bastion or Active Directory is stopped; rerun with -StartSharedDependencies only after confirming no other consumer depends on Shared.' }
-    if ($toStart.Count -gt 0) { Invoke-AwsJson $SharedProfile @('ec2', 'start-instances', '--instance-ids', ($toStart.id), '--output', 'json') | Out-Null; Invoke-AwsJson $SharedProfile @('ec2', 'wait', 'instance-running', '--instance-ids', ($toStart.id)) | Out-Null }
-    $rds = Invoke-AwsText $QaProfile @('rds', 'describe-db-instances', '--db-instance-identifier', $RdsIdentifier, '--query', 'DBInstances[0].DBInstanceStatus', '--output', 'text')
-    if ($rds -eq 'stopped') { Invoke-AwsJson $QaProfile @('rds', 'start-db-instance', '--db-instance-identifier', $RdsIdentifier, '--output', 'json') | Out-Null; Invoke-AwsJson $QaProfile @('rds', 'wait', 'db-instance-available', '--db-instance-identifier', $RdsIdentifier) | Out-Null }
+    $lock = $null
     try {
+        if ($Apply) { $lock = Acquire-QaOperationLock 'Start' }
+        $plan = New-QaTerraformPlan 'active'
+        if (-not $Apply) { Write-Output ("QA START plan valid for baseline {0}: {1} actionable change(s). No AWS mutation was performed." -f $plan.baselineId, @($plan.changes).Count); Remove-QaPlanArtifacts $plan; return }
+        Ensure-SshRule | Out-Null
+        $bastion = Get-InstanceState $SharedProfile $BastionInstanceId
+        $directory = Get-InstanceState $SharedProfile $ActiveDirectoryInstanceId
+        $toStart = @($bastion, $directory) | Where-Object { $_.state -eq 'stopped' }
+        if ($toStart.Count -gt 0 -and -not $StartSharedDependencies) { throw 'Shared Bastion or Active Directory is stopped; rerun with -StartSharedDependencies only after confirming no other consumer depends on Shared.' }
+        if ($toStart.Count -gt 0) { Invoke-AwsJson $SharedProfile @('ec2', 'start-instances', '--instance-ids', ($toStart.id), '--output', 'json') | Out-Null; Invoke-AwsJson $SharedProfile @('ec2', 'wait', 'instance-running', '--instance-ids', ($toStart.id)) | Out-Null }
+        $rds = Invoke-AwsText $QaProfile @('rds', 'describe-db-instances', '--db-instance-identifier', $RdsIdentifier, '--query', 'DBInstances[0].DBInstanceStatus', '--output', 'text')
+        if ($rds -eq 'stopped') { Invoke-AwsJson $QaProfile @('rds', 'start-db-instance', '--db-instance-identifier', $RdsIdentifier, '--output', 'json') | Out-Null; Invoke-AwsJson $QaProfile @('rds', 'wait', 'db-instance-available', '--db-instance-identifier', $RdsIdentifier) | Out-Null }
         $applyOutput = Invoke-Terraform @("-chdir=$TerraformRoot", 'apply', '-input=false', '-no-color', '-auto-approve', $plan.plan)
         $applyOutput | ForEach-Object { Write-Host $_ }
         Write-Output 'QA START applied through Terraform; run Status and functional checks before declaring it operational.'
-    } finally { Remove-QaPlanArtifacts $plan }
+    } finally { Remove-QaPlanArtifacts $plan; Release-QaOperationLock $lock }
 }
 
 function Stop-QaLab {
     Assert-AwsAccount $QaProfile $QaAccountId
-    $plan = New-QaTerraformPlan 'inactive'
-    if (-not $Apply) { Write-Output ("QA STOP plan valid for baseline {0}: {1} actionable change(s). No AWS mutation was performed." -f $plan.baselineId, @($plan.changes).Count); Remove-QaPlanArtifacts $plan; return }
+    $lock = $null
     try {
+        if ($Apply) { $lock = Acquire-QaOperationLock 'Stop' }
+        $plan = New-QaTerraformPlan 'inactive'
+        if (-not $Apply) { Write-Output ("QA STOP plan valid for baseline {0}: {1} actionable change(s). No AWS mutation was performed." -f $plan.baselineId, @($plan.changes).Count); Remove-QaPlanArtifacts $plan; return }
         $applyOutput = Invoke-Terraform @("-chdir=$TerraformRoot", 'apply', '-input=false', '-no-color', '-auto-approve', $plan.plan)
         $applyOutput | ForEach-Object { Write-Host $_ }
         $deadline = (Get-Date).AddMinutes(10)
@@ -509,7 +548,7 @@ function Stop-QaLab {
             if ($rdsFinal -ne 'stopped') { throw 'RDS did not reach stopped state after the bounded stop operation.' }
         }
         Write-Output 'QA STOP applied through Terraform; persistent data, secrets, ECR, networking and Shared resources were preserved.'
-    } finally { Remove-QaPlanArtifacts $plan }
+    } finally { Remove-QaPlanArtifacts $plan; Release-QaOperationLock $lock }
 }
 
 switch ($Operation) {

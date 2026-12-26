@@ -405,8 +405,12 @@ jobs:
           emit deploy_eligible "$deploy_eligible"
 
   qa-mode-gate:
-    needs: prepare
-    if: needs.prepare.outputs.deploy_eligible == 'true' && needs.prepare.outputs.backend_services != '[]'
+    needs: [prepare, qa-operation-lock]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.deploy_eligible == 'true' &&
+      needs.prepare.outputs.backend_services != '[]' &&
+      needs.qa-operation-lock.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: qa-aws
@@ -425,6 +429,44 @@ jobs:
           set -euo pipefail
           mode="$(aws ssm get-parameter --name /alergoassist/qa/runtime/qa_mode --query 'Parameter.Value' --output text 2>/dev/null)"
           [[ "$mode" == active ]] || { echo 'QA is inactive; ECS deployment is blocked.' >&2; exit 1; }
+
+  qa-operation-lock:
+    needs: prepare
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.outputs.deploy_eligible == 'true' || needs.prepare.outputs.infrastructure == 'true' || needs.prepare.outputs.frontend == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      token: ${{ steps.lock.outputs.token }}
+      version_id: ${{ steps.lock.outputs.version_id }}
+      etag: ${{ steps.lock.outputs.etag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Acquire QA operation lock
+        id: lock
+        shell: pwsh
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_OPERATION_LOCK_KEY: alergoassist/qa-v2/operations.lock
+          QA_RUN_ID: ${{ github.run_id }}
+        run: |
+          $lock = & pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket $env:QA_TF_STATE_BUCKET -Key $env:QA_OPERATION_LOCK_KEY -Token ([guid]::NewGuid().ToString()) -Operation 'CD' -Origin 'github-actions' -RunId $env:QA_RUN_ID | ConvertFrom-Json
+          "token=$($lock.token)" >> $env:GITHUB_OUTPUT
+          "version_id=$($lock.version_id)" >> $env:GITHUB_OUTPUT
+          "etag=$($lock.etag)" >> $env:GITHUB_OUTPUT
 
   publish-ecr:
     needs: prepare
@@ -763,7 +805,7 @@ jobs:
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
   terraform-preflight-and-deploy:
-    needs: [prepare, compose-images]
+    needs: [prepare, compose-images, qa-operation-lock]
     if: >-
       always() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
@@ -771,6 +813,7 @@ jobs:
       ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
        (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.terraform_services != '[]' &&
         needs.compose-images.result == 'skipped'))
+      && needs.qa-operation-lock.result == 'success'
     permissions:
       actions: read
       contents: read
@@ -782,16 +825,20 @@ jobs:
       delegated: true
       images: ${{ needs.prepare.outputs.terraform_services != '[]' && needs.compose-images.outputs.images || needs.prepare.outputs.baseline_images }}
       services: ${{ needs.prepare.outputs.terraform_services }}
+      operation_lock_token: ${{ needs.qa-operation-lock.outputs.token }}
+      operation_lock_version_id: ${{ needs.qa-operation-lock.outputs.version_id }}
+      operation_lock_etag: ${{ needs.qa-operation-lock.outputs.etag }}
 
   deploy-qa-ecs:
-    needs: [prepare, qa-mode-gate, compose-images, terraform-preflight-and-deploy]
+    needs: [prepare, qa-mode-gate, compose-images, terraform-preflight-and-deploy, qa-operation-lock]
     if: >-
       always() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
       needs.prepare.outputs.deploy_eligible == 'true' && needs.prepare.outputs.backend_services != '[]' &&
       needs.qa-mode-gate.result == 'success' && needs.compose-images.result == 'success' &&
       ((needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped') ||
-       (needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success'))
+       (needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success')) &&
+      needs.qa-operation-lock.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: qa-aws
@@ -900,7 +947,7 @@ jobs:
           trap - EXIT
 
   publish-pages:
-    needs: [prepare, deploy-qa-ecs, terraform-preflight-and-deploy]
+    needs: [prepare, deploy-qa-ecs, terraform-preflight-and-deploy, qa-operation-lock]
     if: >-
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' &&
@@ -908,7 +955,8 @@ jobs:
         ((needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped') ||
          (needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success'))) ||
        (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success') ||
-       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped'))
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped')) &&
+      needs.qa-operation-lock.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: qa-pages
@@ -971,7 +1019,7 @@ jobs:
           retention-days: 7
 
   record-release:
-    needs: [prepare, publish-ecr, compose-images, deploy-qa-ecs, terraform-preflight-and-deploy, publish-pages]
+    needs: [prepare, publish-ecr, compose-images, deploy-qa-ecs, terraform-preflight-and-deploy, publish-pages, qa-operation-lock]
     if: >-
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' &&
@@ -990,7 +1038,8 @@ jobs:
       ((needs.prepare.outputs.frontend == 'true' && needs.publish-pages.result == 'success') ||
        (needs.prepare.outputs.frontend != 'true' && needs.publish-pages.result == 'skipped')) &&
       (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') &&
-      needs.prepare.outputs.baseline_recordable == 'true'
+      needs.prepare.outputs.baseline_recordable == 'true' &&
+      needs.qa-operation-lock.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1014,3 +1063,33 @@ jobs:
           node scripts/ci/qa-release-freshness.mjs -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" \
             -f state=success -f environment=qa-application-release \
             -f description='QA application components passed post-deployment checks' >/dev/null
+
+  release-qa-operation-lock:
+    needs: [qa-operation-lock, terraform-preflight-and-deploy, deploy-qa-ecs, publish-pages, record-release]
+    if: >-
+      always() && needs.qa-operation-lock.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Release QA operation lock conditionally
+        shell: pwsh
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_OPERATION_LOCK_KEY: alergoassist/qa-v2/operations.lock
+          QA_LOCK_TOKEN: ${{ needs.qa-operation-lock.outputs.token }}
+          QA_LOCK_VERSION_ID: ${{ needs.qa-operation-lock.outputs.version_id }}
+          QA_LOCK_ETAG: ${{ needs.qa-operation-lock.outputs.etag }}
+        run: |
+          & pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release -Bucket $env:QA_TF_STATE_BUCKET -Key $env:QA_OPERATION_LOCK_KEY -Token $env:QA_LOCK_TOKEN -VersionId $env:QA_LOCK_VERSION_ID -ETag $env:QA_LOCK_ETAG
