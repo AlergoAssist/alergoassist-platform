@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import './verify-qa-alb-targets.test.mjs'
 
 const workflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
@@ -339,11 +342,122 @@ test('rollback waits for stability and verifies every previous task definition',
 
 test('the reusable Terraform preflight uses an explicit delegated lock independent of the triggering event', () => {
   assert.match(terraformWorkflow, /delegated:\r?\n\s+type: boolean[\s\S]*?default: false/)
-  assert.match(terraformWorkflow, /group: \$\{\{ inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\)/)
-  assert.doesNotMatch(terraformWorkflow, /github\.event_name == 'workflow_call'.*qa-terraform-delegated/)
+  assert.match(terraformWorkflow, /group: alergoassist-qa-operations/)
+  assert.doesNotMatch(terraformWorkflow, /qa-terraform-delegated-/)
   assert.match(workflow, /operation: automatic\r?\n\s+delegated: true/)
   assert.match(workflow, /operation_lock_token: \$\{\{ needs\.qa-operation-lock\.outputs\.token \}\}/)
   assert.match(terraformWorkflow, /Verify delegated QA operation lock/)
+})
+
+test('delegated Terraform reuses the CD lock and direct apply owns its own lock', () => {
+  const applyJob = terraformWorkflow.match(/\r?\n  apply:\r?\n([\s\S]*)$/)?.[1] ?? ''
+  assert.match(applyJob, /if \[\[ "\$DELEGATED" == true \]\]/)
+  assert.match(applyJob, /OPERATION_LOCK_TOKEN/)
+  assert.match(applyJob, /release_lock=false/)
+  assert.match(applyJob, /release_lock=true/)
+  assert.equal((applyJob.match(/-Action Acquire/g) ?? []).length, 1)
+  assert.match(applyJob, /if \[\[ "\$release_lock" == true \]\]/)
+})
+
+test('QA lock acquisition validates process status and complete S3 metadata before publishing outputs', () => {
+  const lockJob = workflow.match(/\r?\n  qa-operation-lock:\r?\n([\s\S]*?)\r?\n  publish-ecr:/)?.[1] ?? ''
+  assert.match(lockJob, /if \(\$LASTEXITCODE -ne 0\)/)
+  assert.match(lockJob, /ConvertFrom-Json/)
+  assert.match(lockJob, /lock\.version_id/)
+  assert.match(lockJob, /lock\.etag/)
+})
+
+test('Linux executes the real lock script against a native versioned S3 simulator', { skip: process.platform !== 'linux' }, () => {
+  const directory = mkdtempSync(join(tmpdir(), 'qa-operation-lock-linux-'))
+  const statePath = join(directory, 'state.json')
+  const argsPath = join(directory, 'arguments.jsonl')
+  const fakeAwsPath = join(directory, 'aws')
+  const fakeAwsScriptPath = join(directory, 'fake-aws.ps1')
+  const lockScriptPath = fileURLToPath(new URL('../infrastructure/qa-operation-lock.ps1', import.meta.url))
+  const fakeAwsScript = String.raw`
+param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+$statePath = $env:QA_LOCK_TEST_STATE
+$argsPath = $env:QA_LOCK_TEST_ARGS
+($Arguments | ConvertTo-Json -Compress) | Add-Content -LiteralPath $argsPath
+$state = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } else { [pscustomobject]@{ current = $null; versions = @() } }
+function Get-Argument([string]$name) { $index = [array]::IndexOf($Arguments, $name); if ($index -lt 0) { return $null }; return $Arguments[$index + 1] }
+$operation = $Arguments[1]
+switch ($operation) {
+  'put-object' {
+    if ($null -ne $state.current) { [Console]::Error.WriteLine('PreconditionFailed'); exit 1 }
+    $id = 'v' + (@($state.versions).Count + 1)
+    $etag = '"etag-' + $id + '"'
+    $version = [pscustomobject]@{ id = $id; etag = $etag; document = (Get-Content -LiteralPath (Get-Argument '--body') -Raw) }
+    $state.versions = @($state.versions) + $version
+    $state.current = $version
+    $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $statePath
+    [pscustomobject]@{ VersionId = $id; ETag = $etag } | ConvertTo-Json -Compress
+  }
+  'head-object' {
+    if ($null -eq $state.current) { [Console]::Error.WriteLine('NotFound'); exit 1 }
+    [pscustomobject]@{ VersionId = $state.current.id; ETag = $state.current.etag } | ConvertTo-Json -Compress
+  }
+  'get-object' {
+    $version = @($state.versions) | Where-Object id -eq (Get-Argument '--version-id') | Select-Object -First 1
+    if ($null -eq $version) { [Console]::Error.WriteLine('NotFound'); exit 1 }
+    Set-Content -LiteralPath $Arguments[$Arguments.Count - 1] -Value $version.document -NoNewline
+    [pscustomobject]@{ VersionId = $version.id; ETag = $version.etag } | ConvertTo-Json -Compress
+  }
+  'delete-object' {
+    $version = @($state.versions) | Where-Object id -eq (Get-Argument '--version-id') | Select-Object -First 1
+    if ($null -eq $version) { [Console]::Error.WriteLine('NotFound'); exit 1 }
+    $state.versions = @($state.versions) | Where-Object id -ne $version.id
+    $state.current = $null
+    $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $statePath
+    '{}'
+  }
+  default { [Console]::Error.WriteLine('UnknownOperation'); exit 1 }
+}
+`
+  const nativeWrapper = '#!/usr/bin/env bash\nexec pwsh -NoProfile -File "' + fakeAwsScriptPath + '" "$@"\n'
+  writeFileSync(fakeAwsScriptPath, fakeAwsScript)
+  writeFileSync(fakeAwsPath, nativeWrapper)
+  chmodSync(fakeAwsPath, 0o700)
+  writeFileSync(argsPath, '')
+  const environment = {
+    ...process.env,
+    PATH: `${directory}:${process.env.PATH}`,
+    QA_LOCK_TEST_STATE: statePath,
+    QA_LOCK_TEST_ARGS: argsPath,
+  }
+  const run = (action, token, versionId, etag) => {
+    const args = ['-NoProfile', '-File', lockScriptPath, '-Action', action, '-Bucket', 'simulated', '-Key', 'operations.lock']
+    if (token) args.push('-Token', token)
+    if (versionId) args.push('-VersionId', versionId)
+    if (etag) args.push('-ETag', etag)
+    if (action === 'Acquire') args.push('-Operation', 'LinuxTest', '-Origin', 'ci', '-RunId', 'linux')
+    return spawnSync('pwsh', args, { env: environment, encoding: 'utf8' })
+  }
+  try {
+    const token1 = '11111111-1111-1111-1111-111111111111'
+    const acquire = run('Acquire', token1)
+    assert.equal(acquire.status, 0, acquire.stderr)
+    const lock = JSON.parse(acquire.stdout)
+    assert.equal(run('Verify', lock.token, lock.version_id, lock.etag).status, 0)
+    assert.equal(run('Inspect').status, 0)
+    assert.notEqual(run('Acquire', '22222222-2222-2222-2222-222222222222').status, 0)
+    assert.equal(run('Release', lock.token, lock.version_id, lock.etag).status, 0)
+    const reacquire = run('Acquire', '33333333-3333-3333-3333-333333333333')
+    assert.equal(reacquire.status, 0, reacquire.stderr)
+    const secondLock = JSON.parse(reacquire.stdout)
+    assert.notEqual(secondLock.version_id, lock.version_id)
+    assert.equal(run('Release', secondLock.token, secondLock.version_id, secondLock.etag).status, 0)
+    const state = JSON.parse(readFileSync(statePath, 'utf8'))
+    assert.deepEqual(state.versions ?? [], [])
+    const calls = readFileSync(argsPath, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    const put = calls.find((args) => args.includes('put-object'))
+    assert.equal(put[put.indexOf('--if-none-match') + 1], '*')
+    const deletes = calls.filter((args) => args.includes('delete-object'))
+    assert.equal(deletes.length, 2)
+    assert.ok(deletes.every((args) => args.includes('--version-id') && !args.includes('--if-match')))
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })
 
 test('all mutable QA paths use the shared conditional operation lock', () => {

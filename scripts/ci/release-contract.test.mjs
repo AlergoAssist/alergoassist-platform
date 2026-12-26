@@ -39,10 +39,10 @@ test('QA CD and direct Terraform share a non-cancelling environment lock without
   assert.match(qaWorkflow, /group: alergoassist-qa-operations/)
   assert.match(qaWorkflow, /cancel-in-progress: false/)
   assert.match(terraformWorkflow, /delegated:\r?\n\s+type: boolean[\s\S]*?default: false/)
-  assert.match(terraformWorkflow, /group: \$\{\{ inputs\.delegated && format\('qa-terraform-delegated-\{0\}', github\.run_id\)/)
+  assert.match(terraformWorkflow, /group: alergoassist-qa-operations/)
   assert.doesNotMatch(terraformWorkflow, /github\.event_name == 'workflow_call'.*qa-terraform-delegated-/s)
   assert.match(qaWorkflow, /operation: automatic\r?\n\s+delegated: true/)
-  assert.match(terraformWorkflow, /'alergoassist-qa-operations'/)
+  assert.match(terraformWorkflow, /group: alergoassist-qa-operations/)
 })
 
 test('CI authenticates Docker Hub for Testcontainers without disabling Ryuk', () => {
