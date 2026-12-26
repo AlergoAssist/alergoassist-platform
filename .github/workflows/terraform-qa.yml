@@ -177,7 +177,7 @@ jobs:
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
           jq -e 'type == "array" and all(.[]; . == "identity" or . == "patient" or . == "appointment" or . == "consultation") and (length == (unique | length))' <<< "$CHANGED_SERVICES" >/dev/null
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
-          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true)) | .key' .github/qa-services.json)
+            mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           jq -e --argjson active "$active_keys" --argjson selected "$CHANGED_SERVICES" '($selected | sort) as $actual | ($active | map(select(. as $key | ($selected | index($key)) != null)) | sort) as $expected | $actual == $expected' <<< '{}' >/dev/null || {
@@ -301,13 +301,11 @@ jobs:
               exit 1
             }
           fi
-          if jq -e '.consultation_enabled == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
-            if ! jq -e '.runtime == "none" and .qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
-              jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
-                echo 'Consultation activation requires deployable=true in the QA catalog; only inactive preparation is allowed with runtime=none and qa_mode=inactive.' >&2
-                exit 1
-              }
-            fi
+          if jq -e '.consultation_deployable == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
+              echo 'Consultation deployment requires deployable=true in the QA catalog.' >&2
+              exit 1
+            }
           fi
           if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
             test "${#QA_PAGES_ORIGIN_SECRET}" -eq 64 && [[ "$QA_PAGES_ORIGIN_SECRET" =~ ^[0-9a-f]{64}$ ]]
@@ -317,7 +315,7 @@ jobs:
           else
             secret_var_file=()
           fi
-          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true)) | .key' .github/qa-services.json)
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
@@ -336,8 +334,10 @@ jobs:
           planned_state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
           test "$planned_state_meta" = "$state_meta" || { echo 'Remote Terraform state changed while creating the reviewed plan; generate a fresh plan.' >&2; exit 1; }
           terraform -chdir=infrastructure/terraform/environments/qa show -json "$work/qa.tfplan" > "$work/plan.json"
+          validator_mode=manual
+          if jq -e '.qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then validator_mode=manual-inactive; fi
           node scripts/ci/validate-qa-ecs-plan.mjs "$work/plan.json" \
-            <(printf '%s' "$images_json") <(printf '%s' "$active_keys") > "$work/validated-ecs.json"
+            <(printf '%s' "$images_json") <(printf '%s' "$active_keys") "$validator_mode" > "$work/validated-ecs.json"
           node scripts/ci/summarize-qa-plan.mjs "$work/plan.json" "$work/validated-ecs.json" > "$work/summary.json"
           cp "$work/summary.json" "$RUNNER_TEMP/qa-plan-summary.json"
           summary_hash="$(sha256sum "$work/summary.json" | cut -d ' ' -f 1)"
@@ -406,7 +406,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(sha256sum "$RUNNER_TEMP/qa-plan-review/qa-plan-summary.json" | cut -d ' ' -f 1)" = "$PLAN_SUMMARY_SHA256"
-          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true)) | .key' .github/qa-services.json)
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           expected_images="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
@@ -453,13 +453,11 @@ jobs:
               exit 1
             }
           fi
-          if jq -e '.consultation_enabled == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
-            if ! jq -e '.runtime == "none" and .qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
-              jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
-                echo 'Consultation activation requires deployable=true in the QA catalog; only inactive preparation is allowed with runtime=none and qa_mode=inactive.' >&2
-                exit 1
-              }
-            fi
+          if jq -e '.consultation_deployable == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
+              echo 'Consultation deployment requires deployable=true in the QA catalog.' >&2
+              exit 1
+            }
           fi
           test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
           if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
@@ -470,7 +468,7 @@ jobs:
           else
             secret_var_file=()
           fi
-          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true)) | .key' .github/qa-services.json)
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
@@ -491,8 +489,10 @@ jobs:
           planned_state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
           test "$planned_state_meta" = "$expected_state" || { echo 'Remote Terraform state changed while recreating the reviewed plan; stop and generate a fresh plan.' >&2; exit 1; }
           terraform -chdir=infrastructure/terraform/environments/qa show -json "$work/qa.tfplan" > "$work/plan.json"
+          validator_mode=manual
+          if jq -e '.qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then validator_mode=manual-inactive; fi
           node scripts/ci/validate-qa-ecs-plan.mjs "$work/plan.json" \
-            <(printf '%s' "$images_json") <(printf '%s' "$active_keys") > "$work/validated-ecs.json"
+            <(printf '%s' "$images_json") <(printf '%s' "$active_keys") "$validator_mode" > "$work/validated-ecs.json"
           node scripts/ci/summarize-qa-plan.mjs "$work/plan.json" "$work/validated-ecs.json" > "$work/summary.json"
           test "$(sha256sum "$work/summary.json" | cut -d ' ' -f 1)" = "$PLAN_SUMMARY_SHA256"
           jq -e '.safe == true and .sensitive_changes == false' "$work/summary.json" >/dev/null

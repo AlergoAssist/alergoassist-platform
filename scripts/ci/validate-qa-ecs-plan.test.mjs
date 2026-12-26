@@ -30,7 +30,7 @@ function taskDefinition(image, service) {
   return JSON.stringify(containers)
 }
 
-function runValidator(plan, services = ['identity']) {
+function runValidator(plan, services = ['identity'], mode = 'automatic') {
   const directory = mkdtempSync(join(tmpdir(), 'qa-plan-test-'))
   const planPath = join(directory, 'plan.json')
   const imagesPath = join(directory, 'images.json')
@@ -39,7 +39,7 @@ function runValidator(plan, services = ['identity']) {
     writeFileSync(planPath, JSON.stringify(plan))
     writeFileSync(imagesPath, JSON.stringify(imageMap))
     writeFileSync(servicesPath, JSON.stringify(services))
-    return spawnSync(process.execPath, [script, planPath, imagesPath, servicesPath], {
+    return spawnSync(process.execPath, [script, planPath, imagesPath, servicesPath, mode], {
       encoding: 'utf8',
       env: { ...process.env, SHARED_AWS_ACCOUNT_ID: '763348635102' },
     })
@@ -105,8 +105,27 @@ test('accepts the computed metadata and empty tags_all mask from an AWS provider
   assert.equal(result.status, 0, result.stderr)
 })
 
+test('accepts ECS addresses owned by the nested app-cluster module', () => {
+  const plan = validPlan()
+  plan.resource_changes[0].address = plan.resource_changes[0].address.replace('module.environment.', 'module.environment.module.app_cluster.')
+  plan.resource_changes[1].address = plan.resource_changes[1].address.replace('module.environment.', 'module.environment.module.app_cluster.')
+  const result = runValidator(plan)
+  assert.equal(result.status, 0, result.stderr)
+})
+
 test('accepts a preflight with no selected services and no managed changes', () => {
   const result = runValidator({ resource_changes: [] }, [])
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), [])
+})
+
+test('ignores no-op and read-only resources in an otherwise strict preflight', () => {
+  const result = runValidator({
+    resource_changes: [
+      { address: 'aws_db_instance.patient', type: 'aws_db_instance', mode: 'managed', change: { actions: ['no-op'] } },
+      { address: 'data.aws_caller_identity.current', type: 'aws_caller_identity', mode: 'data', change: { actions: ['read'] } },
+    ],
+  }, [])
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), [])
 })
@@ -177,12 +196,74 @@ test('rejects malformed container definitions without printing their contents', 
   assert.ok(!result.stderr.includes(privateMarker))
 })
 
-test('rejects a non-ECS infrastructure change', () => {
+test('rejects an infrastructure update in the automatic validator', () => {
   const plan = validPlan()
   plan.resource_changes.push({ address: 'aws_db_instance.patient', type: 'aws_db_instance', mode: 'managed', change: { actions: ['update'] } })
   const result = runValidator(plan)
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /Unexpected Terraform resource change/)
+  assert.match(result.stderr, /Unexpected or unsafe infrastructure change/)
+})
+
+test('manual mode accepts only an approved ASG capacity update', () => {
+  const plan = validPlan()
+  plan.resource_changes.push({
+    address: 'module.environment.aws_autoscaling_group.app',
+    type: 'aws_autoscaling_group',
+    mode: 'managed',
+    change: { actions: ['update'], before: { desired_capacity: 0 }, after: { desired_capacity: 2 } },
+  })
+  const result = runValidator(plan, ['identity'], 'manual')
+  assert.equal(result.status, 0, result.stderr)
+  assert.ok(JSON.parse(result.stdout).some((change) => change.address.endsWith('aws_autoscaling_group.app')))
+})
+
+test('manual mode rejects persistent changes even when they are non-destructive', () => {
+  const plan = validPlan()
+  plan.resource_changes.push({ address: 'aws_db_instance.patient', type: 'aws_db_instance', mode: 'managed', change: { actions: ['update'] } })
+  const result = runValidator(plan, ['identity'], 'manual')
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Persistent infrastructure change is not allowed/)
+})
+
+test('manual mode accepts only a zero-to-one ECS capacity transition', () => {
+  const plan = { resource_changes: [{
+    address: 'module.environment.module.app_cluster.aws_ecs_service.app["identity"]',
+    type: 'aws_ecs_service',
+    mode: 'managed',
+    change: {
+      actions: ['update'],
+      before: { name: 'identity', desired_count: 0, task_definition: 'same' },
+      after: { name: 'identity', desired_count: 1, task_definition: 'same' },
+    },
+  }] }
+  const result = runValidator(plan, ['identity'], 'manual')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout)[0].capacity_transition, [0, 1])
+})
+
+test('manual inactive mode rejects removal of non-zero ASG capacity', () => {
+  const plan = validPlan()
+  plan.resource_changes.push({
+    address: 'module.environment.module.app_cluster.aws_autoscaling_group.app',
+    type: 'aws_autoscaling_group',
+    mode: 'managed',
+    change: { actions: ['delete'], before: { min_size: 1, desired_capacity: 1 }, after: null },
+  })
+  const result = runValidator(plan, ['identity'], 'manual-inactive')
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /non-zero capacity/)
+})
+
+test('manual inactive mode accepts deletion only for an approved transient resource', () => {
+  const plan = validPlan()
+  plan.resource_changes.push({
+    address: 'module.environment.aws_autoscaling_group.app',
+    type: 'aws_autoscaling_group',
+    mode: 'managed',
+    change: { actions: ['delete'], before: { min_size: 0, desired_capacity: 0 }, after: null },
+  })
+  const result = runValidator(plan, ['identity'], 'manual-inactive')
+  assert.equal(result.status, 0, result.stderr)
 })
 
 test('rejects a service update that changes desired capacity', () => {
@@ -241,7 +322,21 @@ test('rejects infrastructure deletion', () => {
   const result = runValidator(plan)
 
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /Unexpected Terraform resource change/)
+  assert.match(result.stderr, /Unexpected or unsafe infrastructure change/)
+})
+
+test('rejects infrastructure replacement', () => {
+  const plan = validPlan()
+  plan.resource_changes.push({
+    address: 'aws_security_group_rule.replaced',
+    type: 'aws_security_group_rule',
+    mode: 'managed',
+    change: { actions: ['delete', 'create'], before: {}, after: {} },
+  })
+  const result = runValidator(plan)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Unexpected or unsafe infrastructure change/)
 })
 
 test('rejects changes to a service that was not selected', () => {

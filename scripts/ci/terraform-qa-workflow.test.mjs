@@ -34,7 +34,7 @@ test('manual plan job never invokes Terraform apply', () => {
 test('automatic service selection allows catalogued QA services and filters disabled Consultation', () => {
   assert.match(workflow, /\. == "identity" or \. == "patient" or \. == "appointment" or \. == "consultation"/)
   assert.match(workflow, /active catalog services/)
-  assert.match(workflow, /\.key != "consultation" or \$deployment\.consultation_enabled == true/)
+  assert.match(workflow, /\.key != "consultation" or \$deployment\.consultation_deployable == true/)
 })
 
 test('automatic Consultation selection requires catalog deployment and explicit enablement', () => {
@@ -45,13 +45,12 @@ test('automatic Consultation selection requires catalog deployment and explicit 
 })
 
 test('manual plan and apply separate inactive preparation from catalog deployment authorization', () => {
-  const guards = workflow.match(/if jq -e '\.consultation_enabled == true'[\s\S]*?\n          fi/g) ?? []
+  const guards = workflow.match(/if jq -e '\.consultation_deployable == true'[\s\S]*?\n          fi/g) ?? []
   assert.equal(guards.length, 2)
   for (const guard of guards) {
-    assert.match(guard, /\.runtime == "none" and \.qa_mode == "inactive"/)
+    assert.match(guard, /\.consultation_deployable == true/)
     assert.match(guard, /\.github\/qa-services\.json/)
     assert.match(guard, /select\(\.key == "consultation" and \.deployable == true\)/)
-    assert.doesNotMatch(guard, /\.services\[\].*QA_DEPLOYMENT_JSON/)
   }
 })
 

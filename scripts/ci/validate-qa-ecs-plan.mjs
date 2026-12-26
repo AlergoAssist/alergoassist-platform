@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs'
 
-const [planPath, imagesPath, servicesPath] = process.argv.slice(2)
+const [planPath, imagesPath, servicesPath, validationMode = 'automatic'] = process.argv.slice(2)
 if (!planPath || !imagesPath || !servicesPath) {
-  throw new Error('Usage: validate-qa-ecs-plan.mjs <plan.json> <images.json> <services.json>')
+  throw new Error('Usage: validate-qa-ecs-plan.mjs <plan.json> <images.json> <services.json> [automatic|manual|manual-inactive]')
+}
+if (!['automatic', 'manual', 'manual-inactive'].includes(validationMode)) {
+  throw new Error('Validation mode must be automatic, manual or manual-inactive.')
 }
 
 const plan = JSON.parse(readFileSync(planPath, 'utf8'))
@@ -34,9 +37,8 @@ const actionable = (plan.resource_changes ?? []).filter(
 )
 
 function serviceFromAddress(address, resourceType) {
-  const prefix = `module.environment.${resourceType}.app["`
-  if (!address.startsWith(prefix) || !address.endsWith('"]')) return null
-  return address.slice(prefix.length, -2)
+  const match = address.match(new RegExp(`(?:^|\\.)${resourceType}\\.app\\["([^"\\]]+)"\\]$`))
+  return match?.[1] ?? null
 }
 
 function parseContainers(value, address) {
@@ -95,13 +97,67 @@ function equal(left, right) {
 }
 
 const summary = []
-if (services.length === 0 && actionable.length > 0) {
+const persistentTypes = new Set([
+  'aws_db_instance', 'aws_secretsmanager_secret', 'aws_s3_bucket', 'aws_vpc', 'aws_subnet',
+  'aws_route_table', 'aws_route', 'aws_vpc_peering_connection', 'aws_vpc_peering_connection_accepter',
+  'aws_ecr_repository', 'aws_acm_certificate', 'aws_route53_zone', 'aws_route53_record',
+  'aws_security_group', 'aws_security_group_rule', 'aws_vpc_security_group_ingress_rule',
+  'aws_vpc_security_group_egress_rule',
+])
+const transientAddresses = [
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_ecs_(?:service|task_definition)\.app\["[^"].+"\]$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_autoscaling_group\.[^\.]+(?:\[.*\])?$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_launch_template\.[^\.]+(?:\[.*\])?$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_ecs_capacity_provider\.[^\.]+(?:\[.*\])?$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_lb\.(?:discovery|app)$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_lb_listener\.(?:discovery|app)\[.*\]$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_lb_target_group\.(?:discovery|app)\[.*\]$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_nat_gateway\.[^\.]+$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_eip\.[^\.]+$/,
+  /^module\.environment(?:\.module\.[^.]+)*\.aws_vpc_endpoint\.[^\.]+$/,
+]
+function isTransientAddress(address) {
+  return transientAddresses.some((pattern) => pattern.test(address))
+}
+function validateManualInfrastructureChange(change, actionKey) {
+  if (persistentTypes.has(change.type) || /\.security_group|\.secret|\.database|\.state|\.ecr|\.certificate|\.route53/.test(change.address)) {
+    throw new Error(`Persistent infrastructure change is not allowed by the manual validator: ${change.address} ${actionKey}`)
+  }
+  if (!isTransientAddress(change.address)) {
+    throw new Error(`Infrastructure change is outside the approved active/inactive transition set: ${change.address} ${actionKey}`)
+  }
+  const allowedActions = validationMode === 'manual-inactive'
+    ? new Set(['["create"]', '["update"]', '["delete"]', '["delete","create"]', '["create","delete"]'])
+    : new Set(['["create"]', '["update"]'])
+  if (!allowedActions.has(actionKey)) {
+    throw new Error(`Unsafe manual infrastructure transition: ${change.address} ${actionKey}`)
+  }
+  if (validationMode === 'manual-inactive' && actionKey !== '["create"]' && actionKey !== '["update"]') {
+    if (change.type === 'aws_autoscaling_group' &&
+        (change.change.before?.desired_capacity !== 0 || change.change.before?.min_size !== 0)) {
+      throw new Error(`QA inactive cannot remove an ASG with non-zero capacity: ${change.address}`)
+    }
+    if (change.type === 'aws_ecs_service' && change.change.before?.desired_count !== 0) {
+      throw new Error(`QA inactive cannot remove a running ECS service: ${change.address}`)
+    }
+  }
+}
+if (validationMode === 'automatic' && services.length === 0 && actionable.length > 0) {
   throw new Error('A frontend-only release requires a no-op Terraform plan; infrastructure changes need the controlled Terraform path.')
 }
 for (const change of actionable) {
   const actionKey = JSON.stringify(change.change.actions)
   if (containsTrue(change.change.before_sensitive) || containsTrue(change.change.after_sensitive)) {
     throw new Error(`Sensitive resource changes are not allowed: ${change.address}.`)
+  }
+  if (validationMode === 'manual-inactive' && isTransientAddress(change.address) &&
+      ['aws_ecs_service', 'aws_ecs_task_definition'].includes(change.type) &&
+      actionKey === '["delete"]') {
+    if (change.type === 'aws_ecs_service' && change.change.before?.desired_count !== 0) {
+      throw new Error(`QA inactive cannot remove a running ECS service: ${change.address}`)
+    }
+    summary.push({ address: change.address, type: change.type, actions: change.change.actions })
+    continue
   }
   if (change.type === 'aws_ecs_task_definition') {
     const service = serviceFromAddress(change.address, change.type)
@@ -155,6 +211,16 @@ for (const change of actionable) {
     if (unknown.length > 0) {
       throw new Error(`ECS service contains unknown settings beyond its task definition for ${service}: ${unknown.join(', ')}.`)
     }
+    const capacityOnly = validationMode !== 'automatic' &&
+      Number.isInteger(change.change.before?.desired_count) && Number.isInteger(change.change.after?.desired_count) &&
+      [0, 1].includes(change.change.before.desired_count) && [0, 1].includes(change.change.after.desired_count) &&
+      change.change.before.desired_count !== change.change.after.desired_count &&
+      equal(withoutKeys(change.change.before, new Set(['task_definition', 'desired_count'])),
+        withoutKeys(change.change.after, new Set(['task_definition', 'desired_count'])))
+    if (capacityOnly) {
+      summary.push({ address: change.address, actions: change.change.actions, service, capacity_transition: [change.change.before.desired_count, change.change.after.desired_count] })
+      continue
+    }
     const previousTaskDefinition = change.change.before?.task_definition
     const nextTaskDefinition = change.change.after?.task_definition
     const nextTaskDefinitionUnknown = change.change.after_unknown?.task_definition === true
@@ -169,11 +235,16 @@ for (const change of actionable) {
     byService.get(service).service = change
     summary.push({ address: change.address, actions: change.change.actions, service })
   } else {
-    throw new Error(`Unexpected Terraform resource change: ${change.address} (${change.type}).`)
+    if (validationMode === 'automatic') {
+      throw new Error(`Unexpected or unsafe infrastructure change: ${change.address} ${actionKey}`)
+    }
+    validateManualInfrastructureChange(change, actionKey)
+    summary.push({ address: change.address, type: change.type, actions: change.change.actions })
   }
 }
 
 for (const [service, changes] of byService) {
+  if (validationMode === 'manual-inactive' && changes.task === null && changes.service === null) continue
   if (Boolean(changes.task) !== Boolean(changes.service)) {
     throw new Error(`Task definition and ECS service changes must be paired for ${service}.`)
   }
