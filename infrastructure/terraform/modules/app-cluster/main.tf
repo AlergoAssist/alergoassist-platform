@@ -172,19 +172,19 @@ resource "aws_launch_template" "this" {
 
   vpc_security_group_ids = [aws_security_group.instance[0].id]
 
-  user_data = base64encode(<<-EOT
-    #!/bin/bash
-    set -euo pipefail
-    cat >/etc/ecs/ecs.config <<'EOF'
-    ECS_CLUSTER=${var.name}
-    ECS_ENABLE_TASK_IAM_ROLE=true
-    ECS_ENABLE_TASK_IAM_ROLE_NETWORK_HOST=true
-    ECS_AWSVPC_BLOCK_IMDS=true
-    ECS_AVAILABLE_LOGGING_DRIVERS=["json-file","awslogs"]
-    ECS_ENGINE_TASK_CLEANUP_WAIT_DURATION=10m
-    EOF
-  EOT
-  )
+  user_data = base64encode(join("\n", [
+    "#!/bin/bash",
+    "set -euo pipefail",
+    "cat >/etc/ecs/ecs.config <<'EOF'",
+    "ECS_CLUSTER=${var.name}",
+    "ECS_ENABLE_TASK_IAM_ROLE=true",
+    "ECS_ENABLE_TASK_IAM_ROLE_NETWORK_HOST=true",
+    "ECS_AWSVPC_BLOCK_IMDS=true",
+    "ECS_AVAILABLE_LOGGING_DRIVERS=[\"json-file\",\"awslogs\"]",
+    "ECS_ENGINE_TASK_CLEANUP_WAIT_DURATION=10m",
+    "EOF",
+    "",
+  ]))
 
   metadata_options {
     http_endpoint               = "enabled"
@@ -275,11 +275,13 @@ resource "aws_ecs_task_definition" "app" {
   }
 
   volume {
-    name = "scratch"
+    name                = "scratch"
+    configure_at_launch = false
   }
 
   volume {
-    name = "envoy-config"
+    name                = "envoy-config"
+    configure_at_launch = false
   }
 
   container_definitions = jsonencode(concat([
@@ -373,6 +375,11 @@ resource "aws_ecs_task_definition" "app" {
       }
     }]
   ))
+
+  lifecycle {
+    # CD administra las revisiones de aplicación después de crear la línea base.
+    ignore_changes = [container_definitions]
+  }
 }
 
 resource "aws_ecs_service" "app" {
