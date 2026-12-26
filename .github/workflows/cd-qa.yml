@@ -438,6 +438,7 @@ jobs:
       (needs.prepare.outputs.deploy_eligible == 'true' || needs.prepare.outputs.infrastructure == 'true' || needs.prepare.outputs.frontend == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: qa-aws
     permissions:
       contents: read
     outputs:
@@ -1070,6 +1071,7 @@ jobs:
       always() && needs.qa-operation-lock.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: qa-aws
     permissions:
       contents: read
     steps:
