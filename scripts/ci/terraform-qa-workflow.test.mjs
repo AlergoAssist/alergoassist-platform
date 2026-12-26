@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 const workflow = readFileSync('.github/workflows/terraform-qa.yml', 'utf8').replaceAll('\r\n', '\n')
 
@@ -69,4 +72,35 @@ test('QA Pages is optional and its execute endpoint is guarded when configured',
 
 test('production workflow is not referenced by the QA Terraform workflow', () => {
   assert.doesNotMatch(workflow, /cd-prod\.yml|terraform-prod/i)
+})
+
+test('all Terraform QA shell blocks pass bash syntax validation', () => {
+  const lines = workflow.split('\n')
+  const blocks = []
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index] !== '        run: |') continue
+    const body = []
+    index += 1
+    while (index < lines.length && (lines[index].startsWith('          ') || lines[index].trim() === '')) {
+      body.push(lines[index].startsWith('          ') ? lines[index].slice(10) : '')
+      index += 1
+    }
+    index -= 1
+    blocks.push(body.join('\n'))
+  }
+
+  assert.ok(blocks.length > 0, 'workflow must contain shell run blocks')
+  const bash = process.env.QA_TEST_BASH ?? (process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash')
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-qa-shell-'))
+  try {
+    blocks.forEach((block, index) => {
+      const scriptPath = join(directory, `block-${index + 1}.sh`)
+      writeFileSync(scriptPath, `${block}\n`)
+      const result = spawnSync(bash, ['-n', scriptPath], { encoding: 'utf8' })
+      assert.equal(result.error, undefined, result.error?.message)
+      assert.equal(result.status, 0, `Shell block ${index + 1} is invalid:\n${result.stderr}`)
+    })
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })
