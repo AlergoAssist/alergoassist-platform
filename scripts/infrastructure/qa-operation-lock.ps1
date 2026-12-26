@@ -19,12 +19,33 @@ $ErrorActionPreference = 'Stop'
 
 function Invoke-S3Api {
     param([string[]]$Arguments)
-    $result = & aws s3api @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        $message = ($result | ForEach-Object { $_.ToString() } | Select-Object -Last 1)
+    $awsCommand = Get-Command aws -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $awsPath = if ([string]::IsNullOrWhiteSpace([string]$awsCommand.Source)) { $awsCommand.Path } else { $awsCommand.Source }
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $awsPath
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    [void]$startInfo.ArgumentList.Add('s3api')
+    foreach ($argument in $Arguments) {
+        [void]$startInfo.ArgumentList.Add([string]$argument)
+    }
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    [void]$process.Start()
+    $stdout = $process.StandardOutput.ReadToEnd()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    $exitCode = $process.ExitCode
+    $process.Dispose()
+
+    if ($exitCode -ne 0) {
+        $message = ($stderr -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
+        if ([string]::IsNullOrWhiteSpace($message)) { $message = 'AWS CLI returned a non-zero exit code.' }
         throw "S3 lock operation failed: $message"
     }
-    $result
+    $stdout
 }
 
 function Get-LockDocument {
@@ -36,6 +57,13 @@ function Get-LockDocument {
         $args += $temporary
         $metadata = Invoke-S3Api $args | ConvertFrom-Json
         $document = Get-Content -LiteralPath $temporary -Raw | ConvertFrom-Json
+        if ($null -eq $document -or
+            [string]::IsNullOrWhiteSpace([string]$document.token) -or
+            [string]::IsNullOrWhiteSpace([string]$document.operation) -or
+            [string]::IsNullOrWhiteSpace([string]$document.origin) -or
+            [string]::IsNullOrWhiteSpace([string]$document.acquired_at_utc)) {
+            throw 'The QA operation lock document is missing required fields.'
+        }
         [pscustomobject]@{ Document = $document; Metadata = $metadata }
     } finally {
         Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
@@ -44,7 +72,11 @@ function Get-LockDocument {
 
 function Get-CurrentMetadata {
     $raw = Invoke-S3Api @('head-object', '--bucket', $Bucket, '--key', $Key, '--output', 'json')
-    $raw | ConvertFrom-Json
+    $metadata = $raw | ConvertFrom-Json
+    if ([string]::IsNullOrWhiteSpace([string]$metadata.VersionId) -or [string]::IsNullOrWhiteSpace([string]$metadata.ETag)) {
+        throw 'The current QA operation lock metadata is missing VersionId or ETag.'
+    }
+    $metadata
 }
 
 if ([string]::IsNullOrWhiteSpace($Bucket) -or [string]::IsNullOrWhiteSpace($Key)) {
@@ -65,6 +97,9 @@ switch ($Action) {
                 acquired_at_utc = [DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
             } | ConvertTo-Json -Compress | Set-Content -LiteralPath $temporary -Encoding utf8NoBOM
             $metadata = Invoke-S3Api @('put-object', '--bucket', $Bucket, '--key', $Key, '--body', $temporary, '--if-none-match', '*', '--content-type', 'application/json', '--output', 'json') | ConvertFrom-Json
+            if ([string]::IsNullOrWhiteSpace([string]$metadata.VersionId) -or [string]::IsNullOrWhiteSpace([string]$metadata.ETag)) {
+                throw 'S3 lock acquisition did not return a VersionId and ETag.'
+            }
             [ordered]@{ token = $Token; version_id = $metadata.VersionId; etag = $metadata.ETag; operation = $Operation; origin = $Origin; run_id = $RunId } | ConvertTo-Json -Compress
         } finally {
             Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
@@ -84,7 +119,8 @@ switch ($Action) {
         if ($metadata.VersionId -ne $VersionId -or $metadata.ETag -ne $ETag) { throw 'Refusing to release a lock version no longer current.' }
         $lock = Get-LockDocument $VersionId
         if ($lock.Document.token -ne $Token) { throw 'Refusing to release a lock owned by another operation.' }
-        Invoke-S3Api @('delete-object', '--bucket', $Bucket, '--key', $Key, '--version-id', $VersionId, '--if-match', $ETag, '--output', 'json') | Out-Null
+        # La versión exacta ya fue validada junto con su ETag; S3 no implementa If-Match en DeleteObject.
+        Invoke-S3Api @('delete-object', '--bucket', $Bucket, '--key', $Key, '--version-id', $VersionId, '--output', 'json') | Out-Null
         'released'
     }
     'Inspect' {
@@ -98,7 +134,7 @@ switch ($Action) {
         if ($metadata.VersionId -ne $RecoveryVersionId -or $metadata.ETag -ne $RecoveryETag) { throw 'The inspected lock changed; refusing recovery.' }
         $lock = Get-LockDocument $RecoveryVersionId
         if ($lock.Document.token -ne $RecoveryToken) { throw 'The inspected lock token does not match.' }
-        Invoke-S3Api @('delete-object', '--bucket', $Bucket, '--key', $Key, '--version-id', $RecoveryVersionId, '--if-match', $RecoveryETag, '--output', 'json') | Out-Null
+        Invoke-S3Api @('delete-object', '--bucket', $Bucket, '--key', $Key, '--version-id', $RecoveryVersionId, '--output', 'json') | Out-Null
         'recovered'
     }
 }

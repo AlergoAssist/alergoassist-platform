@@ -77,7 +77,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ inputs.delegated && format('qa-terraform-delegated-{0}', github.run_id) || 'alergoassist-qa-operations' }}
+  group: alergoassist-qa-operations
   cancel-in-progress: false
 
 env:
@@ -456,16 +456,31 @@ jobs:
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
           CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
           PLAN_SUMMARY_SHA256: ${{ inputs.plan_summary_sha256 }}
+          DELEGATED: ${{ inputs.delegated }}
+          OPERATION_LOCK_TOKEN: ${{ inputs.operation_lock_token }}
+          OPERATION_LOCK_VERSION_ID: ${{ inputs.operation_lock_version_id }}
+          OPERATION_LOCK_ETAG: ${{ inputs.operation_lock_etag }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/qa-apply"
           mkdir -m 700 -p "$work"
-          lock_token="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-          lock_json="$(pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket "$QA_TF_STATE_BUCKET" -Key alergoassist/qa-v2/operations.lock -Token "$lock_token" -Operation 'TerraformApply' -Origin 'github-actions' -RunId "$GITHUB_RUN_ID")"
-          lock_version_id="$(jq -r '.version_id' <<< "$lock_json")"
-          lock_etag="$(jq -r '.etag' <<< "$lock_json")"
+          release_lock=false
+          if [[ "$DELEGATED" == true ]]; then
+            lock_token="$OPERATION_LOCK_TOKEN"
+            lock_version_id="$OPERATION_LOCK_VERSION_ID"
+            lock_etag="$OPERATION_LOCK_ETAG"
+            [[ "$lock_token" =~ ^[a-f0-9-]{36}$ && -n "$lock_version_id" && -n "$lock_etag" ]]
+          else
+            lock_token="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+            lock_json="$(pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket "$QA_TF_STATE_BUCKET" -Key alergoassist/qa-v2/operations.lock -Token "$lock_token" -Operation 'TerraformApply' -Origin 'github-actions' -RunId "$GITHUB_RUN_ID")"
+            lock_version_id="$(jq -er '.version_id // empty' <<< "$lock_json")"
+            lock_etag="$(jq -er '.etag // empty' <<< "$lock_json")"
+            release_lock=true
+          fi
           cleanup() {
-            pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release -Bucket "$QA_TF_STATE_BUCKET" -Key alergoassist/qa-v2/operations.lock -Token "$lock_token" -VersionId "$lock_version_id" -ETag "$lock_etag" || echo 'QA operation lock was retained; recover it explicitly with Inspect and Recover.' >&2
+            if [[ "$release_lock" == true ]]; then
+              pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release -Bucket "$QA_TF_STATE_BUCKET" -Key alergoassist/qa-v2/operations.lock -Token "$lock_token" -VersionId "$lock_version_id" -ETag "$lock_etag" || echo 'QA operation lock was retained; recover it explicitly with Inspect and Recover.' >&2
+            fi
             rm -rf "$work"
           }
           trap cleanup EXIT

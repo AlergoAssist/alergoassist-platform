@@ -496,7 +496,13 @@ function Acquire-QaOperationLock {
     $token = [guid]::NewGuid().ToString()
     $raw = & pwsh -NoProfile -File $lockScript -Action Acquire -Bucket $TerraformStateBucket -Key $OperationLockKey -Token $token -Operation $Operation -Origin 'powershell' -RunId $PID 2>&1
     if ($LASTEXITCODE -ne 0) { throw 'QA operation lock is held or unavailable; no AWS mutation was started.' }
-    $raw | ConvertFrom-Json
+    $lock = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
+    if ([string]::IsNullOrWhiteSpace([string]$lock.token) -or
+        [string]::IsNullOrWhiteSpace([string]$lock.version_id) -or
+        [string]::IsNullOrWhiteSpace([string]$lock.etag)) {
+        throw 'QA operation lock acquisition returned incomplete metadata; no AWS mutation was started.'
+    }
+    $lock
 }
 
 function Release-QaOperationLock {

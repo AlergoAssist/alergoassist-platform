@@ -464,7 +464,12 @@ jobs:
           QA_OPERATION_LOCK_KEY: alergoassist/qa-v2/operations.lock
           QA_RUN_ID: ${{ github.run_id }}
         run: |
-          $lock = & pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket $env:QA_TF_STATE_BUCKET -Key $env:QA_OPERATION_LOCK_KEY -Token ([guid]::NewGuid().ToString()) -Operation 'CD' -Origin 'github-actions' -RunId $env:QA_RUN_ID | ConvertFrom-Json
+          $raw = & pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket $env:QA_TF_STATE_BUCKET -Key $env:QA_OPERATION_LOCK_KEY -Token ([guid]::NewGuid().ToString()) -Operation 'CD' -Origin 'github-actions' -RunId $env:QA_RUN_ID 2>&1
+          if ($LASTEXITCODE -ne 0) { throw 'QA operation lock acquisition failed.' }
+          $lock = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
+          if ([string]::IsNullOrWhiteSpace([string]$lock.token) -or [string]::IsNullOrWhiteSpace([string]$lock.version_id) -or [string]::IsNullOrWhiteSpace([string]$lock.etag)) {
+            throw 'QA operation lock acquisition returned incomplete metadata.'
+          }
           "token=$($lock.token)" >> $env:GITHUB_OUTPUT
           "version_id=$($lock.version_id)" >> $env:GITHUB_OUTPUT
           "etag=$($lock.etag)" >> $env:GITHUB_OUTPUT
