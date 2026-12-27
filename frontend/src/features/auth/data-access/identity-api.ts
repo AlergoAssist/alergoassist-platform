@@ -54,6 +54,7 @@ export type Access = {
   expiresAt: number
   sessionExpiresAt: number
   claims: z.infer<typeof claimsSchema>
+  refreshToken?: string
 }
 
 export function identityTransport(request: ApiTransport) {
@@ -149,5 +150,36 @@ export const identityApi = {
 
   async logout(accessToken: string, csrfToken: string) {
     requireStatus(await send(paths.logout, { method: 'POST', accessToken, csrfToken }), 204)
+  },
+}
+
+const webBearerHeaders = { 'X-Alergoassist-Web-Bearer': '1' }
+
+export const webBearerIdentityApi = {
+  async login(credentials: Credentials) {
+    return readNativeTokens(
+      await send(paths.login, { method: 'POST', json: credentials, headers: webBearerHeaders }),
+    )
+  },
+
+  async refresh(refreshToken: string) {
+    return readNativeTokens(
+      await send(paths.refresh, {
+        method: 'POST',
+        json: { refreshToken },
+        headers: webBearerHeaders,
+      }),
+    )
+  },
+
+  async profile(accessToken: string) {
+    return readProfile(await send(paths.me, { accessToken, headers: webBearerHeaders }))
+  },
+
+  async logout(accessToken: string) {
+    requireStatus(
+      await send(paths.logout, { method: 'POST', accessToken, headers: webBearerHeaders }),
+      204,
+    )
   },
 }

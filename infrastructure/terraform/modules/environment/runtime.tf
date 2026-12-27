@@ -40,7 +40,7 @@ locals {
                 name    = "consultation"
                 domains = ["*"]
                 cors = {
-                  allow_origin_string_match = [for origin in local.settings.cors_allowed_origins : { exact = origin }]
+                  allow_origin_string_match = [for origin in local.cors_origins : { exact = origin }]
                   allow_methods             = "POST,OPTIONS"
                   allow_headers             = "authorization,content-type,x-grpc-web,x-correlation-id,grpc-timeout"
                   expose_headers            = "grpc-status,grpc-message"
@@ -118,8 +118,10 @@ locals {
       CONSULTATION_GRPC_TLS_ENABLED      = "true"
       CONSULTATION_GRPC_REQUIRE_DEADLINE = "true"
       CONSULTATION_KAFKA_ENABLED         = "false"
-      }, length(local.settings.cors_allowed_origins) > 0 ? {
-      "${upper(service)}_ALLOWED_ORIGINS" = join(",", local.settings.cors_allowed_origins)
+      }, length(local.cors_origins) > 0 ? {
+      "${upper(service)}_ALLOWED_ORIGINS" = join(",", local.cors_origins)
+      } : {}, service == "identity" && local.academic_http_api ? {
+      IDENTITY_ALLOW_ACADEMIC_HTTP_ORIGIN = "true"
       } : {}, contains(keys(local.gateway_tls_server_names), service) ? {
       GATEWAY_TLS_SERVER_NAME = local.gateway_tls_server_names[service]
       } : {}, service == "identity" && local.settings.ad != null ? {

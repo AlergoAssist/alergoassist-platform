@@ -495,6 +495,26 @@ class IdentityApiTests {
     }
 
     @Test
+    void supportsTheDirectAcademicWebBearerFlowWithoutCookies() throws Exception {
+        MvcResult logged = mvc.perform(post(AUTH + "/login").secure(true).with(remote())
+                .header(HttpHeaders.ORIGIN, ORIGIN).header("X-Alergoassist-Web-Bearer", "1")
+                .contentType(MediaType.APPLICATION_JSON).content(loginBody(ADMIN, PASSWORD)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").isString()).andReturn();
+        JsonNode tokens = read(logged);
+        String access = tokens.get("accessToken").asText();
+        String refresh = tokens.get("refreshToken").asText();
+
+        mvc.perform(post(AUTH + "/refresh").secure(true).with(remote())
+                .header(HttpHeaders.ORIGIN, ORIGIN).header("X-Alergoassist-Web-Bearer", "1")
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("refreshToken", refresh))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.refreshToken").isString());
+        mvc.perform(post(AUTH + "/logout").secure(true).with(remote())
+                .header(HttpHeaders.ORIGIN, ORIGIN).header("X-Alergoassist-Web-Bearer", "1")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + access))
+                .andExpect(status().isNoContent()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
     void rejectsRequestsAboveTheConfiguredRateLimit() throws Exception {
         for (int i = 0; i < settings.rateLimitRequests(); i++) {
             mvc.perform(nativeRequest(post(AUTH + "/login"), loginBody("missing-user", "invalid")))

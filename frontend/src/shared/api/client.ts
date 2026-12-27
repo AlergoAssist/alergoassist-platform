@@ -51,7 +51,7 @@ export async function requestApi(path: string, options: ApiRequest = {}): Promis
     headers,
     body: body ?? (json === undefined ? undefined : JSON.stringify(json)),
     cache: 'no-store',
-    credentials: route.cookies ? (crossOrigin ? 'include' : 'same-origin') : 'omit',
+    credentials: route.cookies && !crossOrigin ? 'same-origin' : 'omit',
     mode: crossOrigin ? 'cors' : 'same-origin',
     redirect: 'error',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,

@@ -17,6 +17,10 @@ variable "app_security_group_ids" { type = map(string) }
 variable "ingress_ports" { type = map(number) }
 variable "enabled" { type = bool }
 variable "qa_pages" { type = bool }
+variable "academic_http_api" {
+  type    = bool
+  default = false
+}
 variable "internal_alb_discovery" { type = bool }
 variable "internal_discovery_certificate_arns" { type = map(string) }
 variable "internal_discovery_services" { type = set(string) }
@@ -72,7 +76,7 @@ resource "aws_lb" "app" {
   subnets                    = var.subnet_ids
   security_groups            = [aws_security_group.alb[0].id]
   drop_invalid_header_fields = true
-  desync_mitigation_mode     = var.qa_pages ? "defensive" : "strictest"
+  desync_mitigation_mode     = var.qa_pages || var.academic_http_api ? "defensive" : "strictest"
 }
 
 resource "aws_lb_target_group" "app" {
@@ -99,7 +103,7 @@ variable "health_check_paths" { type = map(string) }
 variable "health_check_matchers" { type = map(string) }
 
 resource "aws_lb_listener" "https" {
-  count             = var.enabled && !var.qa_pages && !var.internal_alb_discovery ? 1 : 0
+  count             = var.enabled && !var.qa_pages && !var.academic_http_api && !var.internal_alb_discovery ? 1 : 0
   load_balancer_arn = aws_lb.app[0].arn
   port              = 443
   protocol          = "HTTPS"
@@ -116,7 +120,7 @@ resource "aws_lb_listener" "https" {
 }
 
 resource "aws_lb_listener" "qa_pages" {
-  count             = var.enabled && var.qa_pages ? 1 : 0
+  count             = var.enabled && (var.qa_pages || var.academic_http_api) ? 1 : 0
   load_balancer_arn = aws_lb.app[0].arn
   port              = 80
   protocol          = "HTTP"
@@ -132,7 +136,7 @@ resource "aws_lb_listener" "qa_pages" {
 }
 
 resource "aws_lb_listener" "qa_discovery" {
-  for_each          = var.enabled && var.qa_pages ? var.ingress_ports : {}
+  for_each          = var.enabled && var.qa_pages && !var.academic_http_api ? var.ingress_ports : {}
   load_balancer_arn = aws_lb.app[0].arn
   port              = each.value
   protocol          = "HTTPS"
@@ -160,8 +164,8 @@ resource "aws_lb_listener" "internal_discovery" {
 }
 
 resource "aws_lb_listener_rule" "api" {
-  for_each     = var.enabled && !var.internal_alb_discovery && (!var.qa_pages || nonsensitive(var.qa_pages_origin_secret != null)) ? var.api_paths : {}
-  listener_arn = var.qa_pages ? aws_lb_listener.qa_pages[0].arn : aws_lb_listener.https[0].arn
+  for_each     = var.enabled && (!var.internal_alb_discovery || var.academic_http_api) && (!var.qa_pages || var.academic_http_api || nonsensitive(var.qa_pages_origin_secret != null)) ? var.api_paths : {}
+  listener_arn = var.qa_pages || var.academic_http_api ? aws_lb_listener.qa_pages[0].arn : aws_lb_listener.https[0].arn
 
   action {
     type             = "forward"
@@ -177,7 +181,7 @@ resource "aws_lb_listener_rule" "api" {
   }
 
   dynamic "condition" {
-    for_each = var.qa_pages ? [1] : []
+    for_each = var.qa_pages && !var.academic_http_api ? [1] : []
     content {
       http_header {
         http_header_name = "X-Alergoassist-Origin"

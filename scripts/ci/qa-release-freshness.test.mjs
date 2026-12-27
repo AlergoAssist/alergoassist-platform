@@ -10,7 +10,7 @@ async function exerciseStages(staleBefore, { buildBeforeEcr = false } = {}) {
   let branchSha = validatedSha
   const invoked = []
   if (buildBeforeEcr) invoked.push('local-image-build')
-  const operations = ['ecr-publish', 'terraform-apply', 'pages-publish', 'marker-create', 'marker-success']
+  const operations = ['ecr-publish', 'terraform-apply', 'web-publish', 'marker-create', 'marker-success']
 
   for (const operation of operations) {
     if (operation === staleBefore) branchSha = newerSha
@@ -37,16 +37,16 @@ test('a commit arriving before Terraform apply stops apply and all later operati
 })
 
 test('a commit arriving before Pages publication stops Pages and the release marker', async () => {
-  assert.deepEqual(await exerciseStages('pages-publish'), ['ecr-publish', 'terraform-apply'])
+  assert.deepEqual(await exerciseStages('web-publish'), ['ecr-publish', 'terraform-apply'])
 })
 
 test('a commit arriving before the release marker is created prevents baseline advancement', async () => {
-  assert.deepEqual(await exerciseStages('marker-create'), ['ecr-publish', 'terraform-apply', 'pages-publish'])
+  assert.deepEqual(await exerciseStages('marker-create'), ['ecr-publish', 'terraform-apply', 'web-publish'])
 })
 
 test('a commit arriving after marker creation prevents a successful release status', async () => {
   assert.deepEqual(await exerciseStages('marker-success'), [
-    'ecr-publish', 'terraform-apply', 'pages-publish', 'marker-create',
+    'ecr-publish', 'terraform-apply', 'web-publish', 'marker-create',
   ])
 })
 
@@ -62,7 +62,7 @@ test('every external QA publication or mutation is executed through the freshnes
 
   assert.match(cd, /qa-release-freshness\.mjs -- docker push/)
   assert.equal([...terraform.matchAll(/qa-release-freshness\.mjs -- terraform .* apply/g)].length, 2)
-  assert.match(cd, /qa-release-freshness\.mjs --\s+npx --yes wrangler@4\.171\.1 pages deploy/)
+  assert.match(cd, /qa-release-freshness\.mjs --\s+aws s3 sync dist "s3:\/\/\$WEB_BUCKET" --delete/)
   assert.match(cd, /qa-release-freshness\.mjs --capture -- gh api --method POST .*\/deployments/)
   assert.match(cd, /qa-release-freshness\.mjs -- gh api --method POST .*\/statuses/)
 })

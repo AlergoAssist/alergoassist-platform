@@ -59,6 +59,7 @@ identity:
     public-key-path: "${IDENTITY_JWT_PUBLIC_KEY_PATH:}"
     allowed-origins: "${IDENTITY_ALLOWED_ORIGINS:}"
     allow-insecure-local-http: false
+    allow-academic-http-origin: "${IDENTITY_ALLOW_ACADEMIC_HTTP_ORIGIN:false}"
     rate-limit-requests: "${IDENTITY_RATE_LIMIT_REQUESTS:30}"
     rate-limit-clients: "${IDENTITY_RATE_LIMIT_CLIENTS:2048}"
     rate-limit-window: "${IDENTITY_RATE_LIMIT_WINDOW:1m}"

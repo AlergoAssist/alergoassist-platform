@@ -217,7 +217,7 @@ test('record-release requires every selected deployment path and preserves pendi
   assert.match(markerJob, /needs\.compose-images\.result == 'skipped'/)
   assert.match(markerJob, /needs\.terraform-preflight-and-deploy\.result == 'success'/)
   assert.match(markerJob, /needs\.terraform-preflight-and-deploy\.result == 'skipped'/)
-  assert.match(markerJob, /needs\.publish-pages\.result == 'success'/)
+  assert.match(markerJob, /needs\.publish-web\.result == 'success'/)
   assert.match(markerJob, /needs\.prepare\.outputs\.baseline_recordable == 'true'/)
   assert.match(workflow, /baseline_sha="\$PUSH_BEFORE"/)
 
@@ -474,7 +474,7 @@ test('all mutable QA paths use the shared conditional operation lock', () => {
   assert.match(workflow, /qa-operation-lock\.ps1 -Action Acquire/)
   assert.match(workflow, /release-qa-operation-lock:/)
   assert.match(workflow, /qa-operation-lock\.ps1 -Action Release/)
-  assert.match(workflow, /needs: \[qa-operation-lock, terraform-preflight-and-deploy, deploy-qa-ecs, publish-pages, record-release\]/)
+  assert.match(workflow, /needs: \[qa-operation-lock, terraform-preflight-and-deploy, deploy-qa-ecs, publish-web, record-release\]/)
   assert.match(terraformWorkflow, /qa-operation-lock\.ps1 -Action Acquire/)
   assert.match(terraformWorkflow, /qa-operation-lock\.ps1 -Action Release/)
   assert.match(workflow, /alergoassist\/qa-v2\/operations\.lock/)
