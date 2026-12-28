@@ -115,6 +115,8 @@ class AppointmentOperationsTests {
         assertThat(allowed.statusCode()).isEqualTo(200);
         assertThat(allowed.headers().firstValue("Access-Control-Allow-Origin"))
                 .contains("https://clinic.example.test");
+        assertThat(allowed.headers().firstValue("Access-Control-Allow-Headers").orElseThrow().toLowerCase())
+                .contains("authorization", "content-type", "idempotency-key");
         assertThat(allowed.headers().firstValue("Access-Control-Allow-Credentials")).isEmpty();
 
         var rejected = cors("https://elsewhere.example.test");
@@ -377,7 +379,7 @@ class AppointmentOperationsTests {
         var preflight = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + PATH))
                 .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).header("Origin", origin)
                 .header("Access-Control-Request-Method", "POST")
-                .header("Access-Control-Request-Headers", "authorization,x-correlation-id")
+                .header("Access-Control-Request-Headers", "authorization,content-type,idempotency-key")
                 .build();
         return CLIENT.send(preflight, HttpResponse.BodyHandlers.ofString());
     }

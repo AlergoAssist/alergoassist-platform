@@ -88,7 +88,8 @@ class AppointmentSecurity {
         var cors = new CorsConfiguration();
         cors.setAllowedOrigins(origins);
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "OPTIONS"));
-        cors.setAllowedHeaders(List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE, "X-Correlation-ID"));
+        cors.setAllowedHeaders(List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE,
+                "Idempotency-Key", "X-Correlation-ID"));
         cors.setExposedHeaders(List.of("X-Correlation-ID"));
         cors.setAllowCredentials(false);
         cors.setMaxAge(600L);
