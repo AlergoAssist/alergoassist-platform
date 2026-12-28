@@ -20,6 +20,7 @@ run "public_s3_website_contract" {
     condition = (
       output.web_bucket == "alergoassist-qa-web-533267218013" &&
       output.website_url == "http://alergoassist-qa-web-533267218013.s3-website.us-east-1.amazonaws.com" &&
+      terraform_data.bucket.input.name == "alergoassist-qa-web-533267218013" &&
       aws_s3_bucket_ownership_controls.web.rule[0].object_ownership == "BucketOwnerEnforced" &&
       aws_s3_bucket_public_access_block.web.block_public_acls &&
       !aws_s3_bucket_public_access_block.web.block_public_policy &&
@@ -62,7 +63,8 @@ run "production_uses_separate_bucket" {
   assert {
     condition = (
       output.web_bucket == "alergoassist-prod-web-767398101419" &&
-      output.website_url == "http://alergoassist-prod-web-767398101419.s3-website.us-east-1.amazonaws.com"
+      output.website_url == "http://alergoassist-prod-web-767398101419.s3-website.us-east-1.amazonaws.com" &&
+      terraform_data.bucket.input.name == "alergoassist-prod-web-767398101419"
     )
     error_message = "Production must have a separate bucket and must not inherit QA naming."
   }
