@@ -51,6 +51,7 @@ variable "deployment" {
         use_alb_discovery          = optional(bool, false)
         enable_execute_api         = optional(bool, false)
       }))
+      academic_http_api = optional(bool, false)
     }))
     http_api = optional(object({
       throttling_rate_limit  = optional(number, 25)
