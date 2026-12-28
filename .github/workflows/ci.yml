@@ -14,7 +14,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect backend and frontend changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      base: ${{ steps.detect.outputs.base }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: detect
+        name: Detect affected scopes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base="$EVENT_BASE_SHA"
+          else
+            base="$EVENT_BEFORE"
+          fi
+          if [[ ! "$base" =~ ^[a-f0-9]{40}$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base="$(git rev-list --max-parents=0 "$HEAD_SHA" | tail -n 1)"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+          changed="$(git diff --name-only "$base" "$HEAD_SHA")"
+          if grep -Eq '^(backend/pom.xml|backend/services/|tests/functional/identity/|scripts/testing/run-identity)' <<< "$changed"; then
+            echo 'backend=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'backend=false' >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq '^frontend/' <<< "$changed"; then
+            echo 'frontend=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'frontend=false' >> "$GITHUB_OUTPUT"
+          fi
+
   secrets:
+    name: Secret validation
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -22,9 +68,150 @@ jobs:
         with:
           persist-credentials: false
       - name: Scan the checked out source for secrets
+        shell: bash
         run: |
+          set -euo pipefail
           scan_root="$(mktemp -d)"
           trap 'rm -rf "$scan_root"' EXIT
           git archive HEAD | tar -x -C "$scan_root"
           docker run --rm --network none -v "$scan_root:/scan:ro" -w /scan ghcr.io/gitleaks/gitleaks:v8.30.1 \
             dir . --config .gitleaks.toml --redact=100 --no-banner
+
+  backend_run:
+    name: Selective backend validation
+    if: needs.changes.outputs.backend == 'true'
+    needs: [changes, secrets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/**/pom.xml
+      - name: Select changed backend modules
+        id: modules
+        shell: bash
+        env:
+          BASE_SHA: ${{ needs.changes.outputs.base }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mapfile -t services < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- backend/services tests/functional/identity scripts/testing/run-identity | \
+            awk -F/ 'NF >= 3 && $1 == "backend" && $2 == "services" { print $3 }' | sort -u)
+          modules=()
+          for service in "${services[@]}"; do
+            if [[ -f "backend/services/$service/pom.xml" ]]; then
+              modules+=("services/$service")
+            fi
+          done
+          if [[ ${#modules[@]} -eq 0 ]]; then
+            while IFS= read -r pom; do
+              service="${pom#backend/services/}"
+              service="${service%/pom.xml}"
+              modules+=("services/$service")
+            done < <(find backend/services -mindepth 2 -maxdepth 2 -name pom.xml -print | sort)
+          fi
+          if [[ ${#modules[@]} -eq 0 ]]; then
+            echo 'No available backend module matched the affected paths.' >&2
+            exit 1
+          fi
+          module_list="$(IFS=,; echo "${modules[*]}")"
+          echo "module_list=$module_list" >> "$GITHUB_OUTPUT"
+          echo "Validating modules: $module_list"
+      - name: Run JUnit, integration tests and package affected services
+        run: mvn -B -ntp -f backend/pom.xml -pl "${{ steps.modules.outputs.module_list }}" -am verify
+
+  backend_validation:
+    name: Backend Build and Validation
+    if: ${{ always() }}
+    needs: [changes, secrets, backend_run]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the selective backend result
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          SECRETS_RESULT: ${{ needs.secrets.result }}
+          BACKEND_RESULT: ${{ needs.backend_run.result }}
+          BACKEND_REQUIRED: ${{ needs.changes.outputs.backend }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" || "$SECRETS_RESULT" != "success" ]]; then
+            echo "Backend prerequisites failed: changes=$CHANGES_RESULT secrets=$SECRETS_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$BACKEND_REQUIRED" == "false" ]]; then
+            [[ "$BACKEND_RESULT" == "skipped" ]] || {
+              echo "Backend was expected to be skipped, but result was $BACKEND_RESULT." >&2
+              exit 1
+            }
+            echo "No backend changes were detected; selective backend validation is not required."
+            exit 0
+          fi
+          [[ "$BACKEND_REQUIRED" == "true" && "$BACKEND_RESULT" == "success" ]] || {
+            echo "Selective backend validation did not succeed: required=$BACKEND_REQUIRED result=$BACKEND_RESULT" >&2
+            exit 1
+          }
+          echo "Affected backend services passed selective validation."
+
+  frontend_run:
+    name: Selective frontend validation
+    if: needs.changes.outputs.frontend == 'true'
+    needs: [changes, secrets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Validate frontend build
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+  frontend:
+    name: Frontend Build and Validation
+    if: ${{ always() }}
+    needs: [changes, secrets, frontend_run]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the selective frontend result
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          SECRETS_RESULT: ${{ needs.secrets.result }}
+          FRONTEND_RESULT: ${{ needs.frontend_run.result }}
+          FRONTEND_REQUIRED: ${{ needs.changes.outputs.frontend }}
+        run: |
+          set -euo pipefail
+          if [[ "$CHANGES_RESULT" != "success" || "$SECRETS_RESULT" != "success" ]]; then
+            echo "Frontend prerequisites failed: changes=$CHANGES_RESULT secrets=$SECRETS_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$FRONTEND_REQUIRED" == "false" ]]; then
+            [[ "$FRONTEND_RESULT" == "skipped" ]] || {
+              echo "Frontend was expected to be skipped, but result was $FRONTEND_RESULT." >&2
+              exit 1
+            }
+            echo "No frontend files were affected; frontend validation is not applicable to this PR."
+            exit 0
+          fi
+          [[ "$FRONTEND_REQUIRED" == "true" && "$FRONTEND_RESULT" == "success" ]] || {
+            echo "Frontend validation did not succeed: required=$FRONTEND_REQUIRED result=$FRONTEND_RESULT" >&2
+            exit 1
+          }
+          echo "Frontend build and validation passed."
