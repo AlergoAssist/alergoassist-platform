@@ -64,7 +64,7 @@ locals {
   }
   valid_domain        = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
   public_dns_name     = "([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}"
-  academic_web_origin = "http://alergoassist-${var.name}-web-${var.account_id}.s3-website.us-east-1.amazonaws.com"
+  academic_web_origin = "http://alergoassist-${var.name}-web-${var.account_id}.s3-website-us-east-1.amazonaws.com"
   cors_origins = distinct(concat(
     local.settings.cors_allowed_origins,
     local.academic_http_api ? [local.academic_web_origin] : [],
