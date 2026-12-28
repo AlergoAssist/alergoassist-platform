@@ -812,11 +812,13 @@ jobs:
           BASELINE_IMAGES: ${{ needs.prepare.outputs.baseline_images }}
           PUBLISHED_IMAGES: ${{ needs.publish-ecr.result == 'success' && needs.publish-ecr.outputs.images || '{}' }}
           BACKEND_SERVICES: ${{ needs.prepare.outputs.backend_services }}
+          BUILD_SERVICES: ${{ needs.prepare.outputs.build_services }}
         run: |
           set -euo pipefail
           images="$(jq -cen --argjson baseline "$BASELINE_IMAGES" --argjson published "$PUBLISHED_IMAGES" \
-            --argjson services "$BACKEND_SERVICES" '
-            select(all(($published | keys)[]; . as $key | ($services | index($key)) != null))
+            --argjson services "$BACKEND_SERVICES" --argjson build "$BUILD_SERVICES" '
+            select(all($build[]; . as $key | ($published | has($key))))
+            | select(all(($published | keys)[]; . as $key | ($services | index($key)) != null))
             | ($baseline * $published)
             | select((keys == ["identity", "patient"] or keys == ["appointment", "identity", "patient"] or keys == ["appointment", "consultation", "identity", "patient"]) and all(.[];
                 (.repository | test("^[a-z0-9]+([._/-][a-z0-9]+)*$")) and

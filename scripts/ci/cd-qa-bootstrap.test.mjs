@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -192,7 +192,7 @@ test('Shared ECR provenance executes the workflow jq expression against represen
     t.skip('jq is required locally; GitHub Actions Ubuntu runners provide it')
     return
   }
-  const jqExpression = workflow.match(/jq -e --arg digest "\$digest" '([\s\S]*?)'\s+<<< "\$image_json"/)?.[1]
+  const jqExpression = workflow.match(/jq -e --arg digest "\$digest" '([\s\S]*?)'\s+<<< "\$image_json"/)?.[1]?.replace(/\r/g, '')
   assert.ok(jqExpression, 'the real Shared ECR jq expression must be present')
 
   const digest = `sha256:${'a'.repeat(64)}`
@@ -286,12 +286,15 @@ case "$*" in
 esac
 `)
   chmodSync(fakeTerraform, 0o755)
-  const run = (site) => spawnSync('C:\\Program Files\\Git\\bin\\bash.exe', ['-c', managedOutputsBlock()], {
+  const windowsBash = 'C:\\Program Files\\Git\\bin\\bash.exe'
+  const bash = process.env.QA_TEST_BASH ?? (process.platform === 'win32' && existsSync(windowsBash) ? windowsBash : 'bash')
+  const pathSeparator = process.platform === 'win32' ? ';' : ':'
+  const run = (site) => spawnSync(bash, ['-c', managedOutputsBlock()], {
     cwd: process.cwd(),
     encoding: 'utf8',
     env: {
       ...process.env,
-      PATH: `${directory};${process.env.PATH}`,
+      PATH: `${directory}${pathSeparator}${process.env.PATH}`,
       QA_TF_STATE_BUCKET: 'alergoassist-tfstate-072800617177',
       QA_TF_STATE_KEY: 'alergoassist/qa-v2/terraform.tfstate',
       QA_WEB_TF_STATE_KEY: 'alergoassist/qa-v2/web.tfstate',
@@ -661,9 +664,9 @@ test('the real compose jq expression accepts only complete immutable image maps'
     t.skip('jq is required locally; GitHub Actions Ubuntu runners provide it')
     return
   }
-  const expressionStart = workflow.indexOf('            select(($published | keys)')
+  const expressionStart = workflow.indexOf('select(all($build[];')
   const expressionEnd = workflow.indexOf("          ')", expressionStart)
-  const composeExpression = workflow.slice(expressionStart, expressionEnd).trim()
+  const composeExpression = workflow.slice(expressionStart, expressionEnd).replace(/\r/g, '').trim()
   assert.ok(composeExpression, 'the real compose jq expression must be present')
   const digest = (letter) => `sha256:${letter.repeat(64)}`
   const baseline = {
@@ -671,13 +674,13 @@ test('the real compose jq expression accepts only complete immutable image maps'
     patient: { repository: 'alergoassist/patient-service', digest: digest('b') },
     appointment: { repository: 'alergoassist/appointment-service', digest: digest('c') },
   }
-  const runJq = (published, services, initial = baseline) => spawnSync(
+  const runJq = (published, services, initial = baseline, build = services) => spawnSync(
     'jq',
-    ['-e', '--argjson', 'baseline', JSON.stringify(initial), '--argjson', 'published', JSON.stringify(published), '--argjson', 'services', JSON.stringify(services), composeExpression],
+    ['-e', '--argjson', 'baseline', JSON.stringify(initial), '--argjson', 'published', JSON.stringify(published), '--argjson', 'services', JSON.stringify(services), '--argjson', 'build', JSON.stringify(build), composeExpression],
     { input: '{}\n', encoding: 'utf8' },
   )
   assert.equal(runJq({ identity: { repository: baseline.identity.repository, digest: digest('d') } }, ['identity']).status, 0)
-  assert.notEqual(runJq({}, ['identity']).status, 0)
+  assert.notEqual(runJq({}, ['identity'], baseline, ['identity']).status, 0)
   assert.notEqual(runJq({ identity: { repository: baseline.identity.repository, digest: digest('d') } }, ['identity', 'consultation']).status, 0)
   assert.equal(runJq({}, []).status, 0)
 })
