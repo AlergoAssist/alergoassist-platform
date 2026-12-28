@@ -427,6 +427,145 @@ run "qa_api_endpoint_only" {
   }
 }
 
+run "qa_academic_http_api" {
+  command   = plan
+  providers = { aws = aws.plan }
+
+  override_resource {
+    target          = module.api_gateway.aws_apigatewayv2_api.app[0]
+    override_during = plan
+    values          = { api_endpoint = "https://qa.execute-api.us-east-1.amazonaws.com" }
+  }
+
+  override_resource {
+    target          = module.load_balancer.aws_lb_listener.qa_pages[0]
+    override_during = plan
+    values = {
+      arn = "arn:aws:elasticloadbalancing:us-east-1:533267218013:listener/app/mock-academic/0000000000000001/0000000000000002"
+    }
+  }
+
+  variables {
+    name       = "qa"
+    account_id = "533267218013"
+    cidr       = "10.10.0.0/16"
+    deployment = {
+      databases            = true
+      runtime              = "ec2"
+      qa_mode              = "active"
+      start_ec2            = false
+      private_endpoints    = false
+      dns_suffix           = "alergoassist.internal"
+      cors_allowed_origins = []
+      appointment_enabled  = true
+      ec2 = {
+        ami_id       = "ami-0123456789abcdef0"
+        min_size     = 0
+        desired_size = 0
+        max_size     = 0
+      }
+      load_balancer = {
+        academic_http_api = true
+        internal_alb_discovery = {
+          certificate_arns = {
+            identity    = "arn:aws:acm:us-east-1:533267218013:certificate/00000000-0000-0000-0000-000000000001"
+            patient     = "arn:aws:acm:us-east-1:533267218013:certificate/00000000-0000-0000-0000-000000000001"
+            appointment = "arn:aws:acm:us-east-1:533267218013:certificate/00000000-0000-0000-0000-000000000001"
+          }
+        }
+      }
+      http_api = {}
+      execution_role_arns = {
+        identity    = "arn:aws:iam::533267218013:role/MockIdentityExecutionRole"
+        patient     = "arn:aws:iam::533267218013:role/MockPatientExecutionRole"
+        appointment = "arn:aws:iam::533267218013:role/MockAppointmentExecutionRole"
+      }
+      images = {
+        identity = {
+          repository = "alergoassist/identity-service"
+          digest     = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        }
+        patient = {
+          repository = "alergoassist/patient-service"
+          digest     = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        }
+        appointment = {
+          repository = "alergoassist/appointment-service"
+          digest     = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      local.academic_http_api,
+      !local.qa_pages,
+      !module.api_gateway.resources.api[0].disable_execute_api_endpoint,
+      output.api_gateway_endpoint == "https://qa.execute-api.us-east-1.amazonaws.com",
+      length(module.api_gateway.resources.vpc_link) == 1,
+      length(module.api_gateway.resources.alb_integrations) == 1,
+      module.api_gateway.resources.alb_integrations[0].connection_type == "VPC_LINK",
+      module.api_gateway.resources.alb_integrations[0].connection_id == module.api_gateway.resources.vpc_link[0].id,
+      module.api_gateway.resources.alb_integrations[0].integration_uri == module.load_balancer.resources.qa_pages_listener[0].arn,
+      length(module.load_balancer.resources.listener_rules) == length(local.api_paths),
+      alltrue([for rule in module.load_balancer.resources.listener_rules : rule.listener_arn == module.load_balancer.resources.qa_pages_listener[0].arn])
+    ])
+    error_message = "The academic API must expose the generated HTTPS endpoint through a VPC Link to the QA ALB listener."
+  }
+
+  assert {
+    condition = alltrue([
+      module.api_gateway.resources.alb_ingress_rules[0].from_port == 80,
+      module.api_gateway.resources.alb_ingress_rules[0].to_port == 80,
+      module.api_gateway.resources.alb_ingress_rules[0].referenced_security_group_id == module.api_gateway.resources.security_group[0].id,
+      length(module.load_balancer.resources.qa_pages_listener) == 1,
+      module.load_balancer.resources.qa_pages_listener[0].port == 80,
+      module.load_balancer.resources.qa_pages_listener[0].protocol == "HTTP",
+      length(module.load_balancer.resources.https_listener) == 0,
+      toset(keys(module.load_balancer.resources.internal_discovery_listeners)) == toset(["identity", "patient", "appointment"]),
+      alltrue([for listener in values(module.load_balancer.resources.internal_discovery_listeners) : listener.protocol == "HTTPS"])
+    ])
+    error_message = "The academic profile must restrict the HTTP listener to the VPC Link and must not replace the internal HTTPS service contract with an ALB HTTPS listener."
+  }
+
+  assert {
+    condition     = alltrue([for group in module.load_balancer.resources.target_groups : group.protocol == "HTTPS"])
+    error_message = "The academic profile must retain HTTPS target groups."
+  }
+
+  assert {
+    condition     = local.cors_origins == tolist([local.academic_web_origin])
+    error_message = "The academic profile must use only the S3 Website origin for CORS."
+  }
+
+  assert {
+    condition = alltrue([
+      local.workloads["identity"].env.IDENTITY_ALLOWED_ORIGINS == local.academic_web_origin,
+      local.workloads["patient"].env.PATIENT_ALLOWED_ORIGINS == local.academic_web_origin
+    ])
+    error_message = "The academic S3 Website origin must reach the identity and patient services."
+  }
+
+  assert {
+    condition     = contains(keys(module.api_gateway.resources.routes), "OPTIONS /api/v1/auth/refresh")
+    error_message = "The academic API must expose the refresh CORS preflight route."
+  }
+}
+
+run "prod_rejects_academic_http_api" {
+  command = plan
+
+  variables {
+    deployment = merge(var.deployment, {
+      load_balancer = { academic_http_api = true }
+      http_api      = {}
+    })
+  }
+
+  expect_failures = [terraform_data.guardrails]
+}
+
 run "qa_operational" {
   command   = plan
   providers = { aws = aws.plan }

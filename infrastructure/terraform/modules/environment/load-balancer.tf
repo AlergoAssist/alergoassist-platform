@@ -3,6 +3,8 @@ locals {
   api_id_pattern                  = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
   qa_pages_settings               = try(local.settings.load_balancer.qa_pages, null)
   qa_pages                        = local.qa_pages_settings != null
+  academic_http_api               = var.name == "qa" && try(local.settings.load_balancer.academic_http_api, false)
+  http_ingress                    = local.qa_pages || local.academic_http_api
   qa_alb_discovery                = try(local.qa_pages_settings.use_alb_discovery, false)
   internal_alb_discovery_settings = try(local.settings.load_balancer.internal_alb_discovery, null)
   internal_alb_discovery          = var.name == "qa" && local.internal_alb_discovery_settings != null
@@ -96,7 +98,8 @@ module "load_balancer" {
     for service, port in local.ingress_ports : service => port if contains(local.runtime_services, service)
   } : local.ingress_ports
   enabled                             = local.load_balancer
-  qa_pages                            = local.qa_pages
+  qa_pages                            = local.http_ingress
+  academic_http_api                   = local.academic_http_api
   internal_alb_discovery              = local.internal_alb_discovery
   internal_discovery_services         = local.runtime_services
   internal_discovery_certificate_arns = try(local.internal_alb_discovery_settings.certificate_arns, {})

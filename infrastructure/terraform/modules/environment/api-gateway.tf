@@ -1,6 +1,6 @@
 locals {
   gateway                  = local.gateway_alb || local.gateway_nlb
-  gateway_nlb              = var.name == "qa" && !local.qa_pages && local.private_nlb_attached && local.settings.http_api != null
+  gateway_nlb              = var.name == "qa" && !local.http_ingress && local.private_nlb_attached && local.settings.http_api != null
   gateway_alb              = local.load_balancer && local.settings.http_api != null
   gateway_endpoint         = local.gateway || local.settings.prepare_http_api_endpoint
   gateway_supported_az_ids = toset(["use1-az1", "use1-az2", "use1-az4", "use1-az5", "use1-az6"])
@@ -25,8 +25,8 @@ module "api_gateway" {
   gateway_endpoint          = local.gateway_endpoint
   gateway_alb               = local.gateway_alb
   gateway_nlb               = local.gateway_nlb
-  qa_pages                  = local.qa_pages
-  qa_pages_execute_api      = try(local.qa_pages_settings.enable_execute_api, false)
+  qa_pages                  = local.http_ingress
+  qa_pages_execute_api      = local.academic_http_api || try(local.qa_pages_settings.enable_execute_api, false)
   subnet_ids                = local.gateway_subnets
   alb_security_group_id     = module.load_balancer.security_group_id
   alb_https_listener_arn    = module.load_balancer.https_listener_arn

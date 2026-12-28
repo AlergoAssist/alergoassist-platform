@@ -62,8 +62,13 @@ locals {
       data = cidrsubnet(var.cidr, 8, index + 20)
     }
   }
-  valid_domain    = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
-  public_dns_name = "([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}"
+  valid_domain        = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"
+  public_dns_name     = "([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}"
+  academic_web_origin = "http://alergoassist-${var.name}-web-${var.account_id}.s3-website.us-east-1.amazonaws.com"
+  cors_origins = distinct(concat(
+    local.settings.cors_allowed_origins,
+    local.academic_http_api ? [local.academic_web_origin] : [],
+  ))
   published_images = {
     identity = {
       repository = "alergoassist/identity-service"
@@ -164,11 +169,11 @@ resource "terraform_data" "guardrails" {
       error_message = "Use whole task limits at or above the environment baseline, with maximum at least minimum and utilization targets in (0, 100]."
     }
     precondition {
-      condition = (local.settings.http_api == null || local.gateway) && !(local.gateway_alb && local.gateway_nlb) && (!local.load_balancer || local.qa_pages || local.internal_alb_discovery || (
-        local.fargate && can(regex(local.valid_domain, local.settings.load_balancer.tls_server_name)) &&
+      condition = (local.settings.http_api == null || local.gateway) && !(local.gateway_alb && local.gateway_nlb) && (!local.load_balancer || local.http_ingress || local.internal_alb_discovery || (
+        (local.fargate || local.ec2) && can(regex(local.valid_domain, local.settings.load_balancer.tls_server_name)) &&
         can(regex("^arn:aws:acm:${local.region}:${var.account_id}:certificate/[a-f0-9-]{36}$", local.settings.load_balancer.certificate_arn))
       ))
-      error_message = "The HTTP API requires one ingress: the attached QA NLB or an ALB with Fargate and a same-account ACM certificate in us-east-1."
+      error_message = "The HTTP API requires one ingress: the attached QA NLB, an approved academic QA HTTP ALB listener, or an ALB with a same-account ACM certificate in us-east-1."
     }
     precondition {
       condition = !local.internal_alb_discovery || !local.runtime_active || (
@@ -181,8 +186,12 @@ resource "terraform_data" "guardrails" {
       error_message = "Internal ALB discovery requires active QA ECS EC2, no QA Pages, and one same-account ACM certificate ARN per runtime service."
     }
     precondition {
-      condition     = !local.internal_alb_discovery || local.settings.http_api == null
-      error_message = "Internal ALB discovery remains independent from API Gateway; configure HTTP API only after its backend TLS trust is approved."
+      condition     = !local.internal_alb_discovery || local.settings.http_api == null || local.academic_http_api
+      error_message = "Internal ALB discovery remains independent from API Gateway unless the QA academic HTTP API profile is explicitly enabled."
+    }
+    precondition {
+      condition     = !local.academic_http_api || (var.name == "qa" && local.load_balancer && local.settings.http_api != null)
+      error_message = "The academic HTTP API profile is limited to QA and requires the existing ALB and HTTP API configuration."
     }
     precondition {
       condition = !local.qa_pages || try(
@@ -221,9 +230,10 @@ resource "terraform_data" "guardrails" {
       error_message = "Consultation gRPC-Web routing requires the ALB ingress; the existing private NLB gateway exposes native service ports only."
     }
     precondition {
-      condition = (var.name == "qa" || length(local.settings.cors_allowed_origins) == 0) && alltrue([
-        for origin in local.settings.cors_allowed_origins :
-        can(regex("^https://${local.public_dns_name}$", origin))
+      condition = (var.name == "qa" || length(local.cors_origins) == 0) && alltrue([
+        for origin in local.cors_origins :
+        can(regex("^https://${local.public_dns_name}$", origin)) ||
+        (local.academic_http_api && origin == local.academic_web_origin)
       ])
       error_message = "QA CORS requires explicit HTTPS browser origins on the default port, without paths or wildcards."
     }

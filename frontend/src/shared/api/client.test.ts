@@ -78,7 +78,7 @@ describe('API client transport', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('uses CORS and sends cookies only to session routes on the configured HTTPS origin', async () => {
+  it('uses CORS without third-party cookies on the configured HTTPS origin', async () => {
     vi.stubEnv('VITE_WEB_API_ORIGIN', 'https://api.example.test')
     send.mockResolvedValue(new Response(null, { status: 200 }))
 
@@ -88,7 +88,7 @@ describe('API client transport', () => {
     expect(send).toHaveBeenNthCalledWith(
       1,
       'https://api.example.test/api/v1/auth/refresh',
-      expect.objectContaining({ mode: 'cors', credentials: 'include', redirect: 'error' }),
+      expect.objectContaining({ mode: 'cors', credentials: 'omit', redirect: 'error' }),
     )
     expect(send).toHaveBeenNthCalledWith(
       2,
