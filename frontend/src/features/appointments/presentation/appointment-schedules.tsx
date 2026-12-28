@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { createUuid } from '@/shared/ids/uuid'
 import { Button } from '@/shared/ui/button'
 import {
   clinicToday,
@@ -166,7 +167,7 @@ function DoctorSchedule({ doctor }: { doctor: string }) {
 function WeeklyWindows({ doctor, initial }: { doctor: string; initial: WindowInput[] }) {
   const { api, refresh } = useAppointmentWorkspace()
   const [windows, setWindows] = useState(() =>
-    initial.map((value) => ({ ...value, key: crypto.randomUUID() })),
+    initial.map((value) => ({ ...value, key: createUuid() })),
   )
   const [invalid, setInvalid] = useState(false)
   const save = useMutation({
@@ -201,7 +202,7 @@ function WeeklyWindows({ doctor, initial }: { doctor: string; initial: WindowInp
             setWindows([
               ...windows,
               {
-                key: crypto.randomUUID(),
+                key: createUuid(),
                 day: 'MONDAY',
                 startAt: '08:00',
                 endAt: '12:00',
