@@ -45,6 +45,7 @@ jobs:
             qa_sha="$(jq -r '.sha' <<< "$deployment")"
             [[ "$qa_sha" =~ ^[a-f0-9]{40}$ ]] || continue
             git merge-base --is-ancestor "$qa_sha" "$RELEASE_SHA" || continue
+            git diff --unified=0 "$qa_sha" "$RELEASE_SHA" | node scripts/ci/release-tree-compatibility.mjs || continue
             jq -e '.payload.images | type == "object" and length > 0 and all(.[]; (.repository | test("^alergoassist/[a-z0-9-]+-service$")) and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$deployment" >/dev/null || continue
             matched="$deployment"
             break
