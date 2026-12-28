@@ -7,7 +7,7 @@ COPY services/patient-service/pom.xml services/patient-service/
 COPY services/appointment-service/pom.xml services/appointment-service/
 COPY services/appointment-service/src/main/ services/appointment-service/src/main/
 RUN --mount=type=cache,target=/root/.m2/repository,sharing=locked \
-    mvn -B -ntp -pl services/appointment-service -am -Dmaven.test.skip=true \
+    mvn -B -ntp -f services/appointment-service/pom.xml -Dmaven.test.skip=true \
       -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z package
 
 FROM eclipse-temurin:21-jre-jammy@sha256:48841ca9a17ccf207f8dcdb68fb35032e1994620c3a2458868ffbcd5afe9c3ba AS runtime
