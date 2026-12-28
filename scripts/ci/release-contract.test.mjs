@@ -4,18 +4,33 @@ import { readFileSync } from 'node:fs'
 
 const releaseWorkflow = readFileSync('.github/workflows/release-please.yml', 'utf8')
 const provenanceWorkflow = readFileSync('.github/workflows/release-provenance.yml', 'utf8')
+const artifactWorkflow = readFileSync('.github/workflows/release-artifacts.yml', 'utf8')
 const qaWorkflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
 const terraformWorkflow = readFileSync('.github/workflows/terraform-qa.yml', 'utf8')
 const ciWorkflow = readFileSync('.github/workflows/ci.yml', 'utf8')
 const config = JSON.parse(readFileSync('release-please-config.json', 'utf8'))
 const manifest = JSON.parse(readFileSync('.release-please-manifest.json', 'utf8'))
 
-test('official SemVer preparation runs only from main on a biweekly schedule', () => {
+test('official SemVer preparation runs only from main on an explicit biweekly cadence', () => {
   assert.match(releaseWorkflow, /schedule:/)
-  assert.match(releaseWorkflow, /cron: '0 14 1,15 \* \*'/)
+  assert.match(releaseWorkflow, /cron: '0 14 \* \* 1'/)
+  assert.match(releaseWorkflow, /10#\$week % 2 == 0/)
   assert.match(releaseWorkflow, /if: github\.ref == 'refs\/heads\/main'/)
   assert.match(releaseWorkflow, /googleapis\/release-please-action@v4/)
+  assert.match(releaseWorkflow, /secrets\.RELEASE_PLEASE_TOKEN/)
   assert.doesNotMatch(releaseWorkflow, /semantic-release/)
+})
+
+test('published releases package versioned, traceable application artifacts', () => {
+  assert.match(artifactWorkflow, /types: \[published\]/)
+  assert.match(artifactWorkflow, /assembleDebug/)
+  assert.match(artifactWorkflow, /checksums\.sha256/)
+  assert.match(artifactWorkflow, /releases\/\$RELEASE_TAG\//)
+  assert.match(artifactWorkflow, /android:\{variant:"debug", signed:true, signing:"debug"\}/)
+  assert.match(artifactWorkflow, /VITE_WEB_API_ORIGIN="\$PROD_WEB_API_ORIGIN" npm run build/)
+  assert.match(artifactWorkflow, /npx cap sync android/)
+  assert.match(artifactWorkflow, /desktop:\{published:false\}/)
+  assert.doesNotMatch(artifactWorkflow, /terraform (init|plan|apply)|aws s3 sync/)
 })
 
 test('release configuration uses the root package and Conventional Commit-compatible release PRs', () => {
@@ -28,6 +43,7 @@ test('release configuration uses the root package and Conventional Commit-compat
 test('release provenance requires an approved main tag and successful QA digests', () => {
   assert.match(provenanceWorkflow, /types: \[published\]/)
   assert.match(provenanceWorkflow, /git merge-base --is-ancestor/)
+  assert.match(provenanceWorkflow, /release-tree-compatibility\.mjs/)
   assert.match(provenanceWorkflow, /qa-application-release/)
   assert.match(provenanceWorkflow, /\.payload\.images/)
   assert.match(provenanceWorkflow, /sha256:\[a-f0-9\]\{64\}/)

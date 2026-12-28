@@ -1,0 +1,100 @@
+name: Publish versioned application artifacts
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to package (manual validation only)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  deployments: read
+
+env:
+  AWS_REGION: us-east-1
+  RELEASE_BUCKET: ${{ vars.RELEASE_BUCKET }}
+
+jobs:
+  package-and-publish:
+    if: github.event_name == 'release' || (github.ref == 'refs/heads/main' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: prod-release-artifacts
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve release identity
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit="$(git rev-list -n 1 "$RELEASE_TAG")"
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Build the debug-signed academic Android artifact
+        working-directory: frontend
+        env:
+          PROD_WEB_API_ORIGIN: ${{ vars.PROD_WEB_API_ORIGIN }}
+        run: |
+          set -euo pipefail
+          [[ "$PROD_WEB_API_ORIGIN" =~ ^https://[^/]+$ ]]
+          VITE_WEB_API_ORIGIN="$PROD_WEB_API_ORIGIN" npm run build
+          npx cap sync android
+          if [[ -x android/gradlew ]]; then
+            ./android/gradlew -p android assembleDebug --no-daemon
+          else
+            echo 'Android Gradle project is not available in this checkout.' >&2
+            exit 1
+          fi
+          apk="$(find android -type f -path '*/build/outputs/apk/*/*.apk' | head -n 1)"
+          test -n "$apk"
+          mkdir -p "$RUNNER_TEMP/release-artifacts"
+          cp "$apk" "$RUNNER_TEMP/release-artifacts/alergoassist-${{ steps.release.outputs.tag }}-debug.apk"
+      - name: Create checksums and metadata
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-artifacts"
+          sha256sum ./* > checksums.sha256
+          jq -n --arg tag "$RELEASE_TAG" --arg commit "$RELEASE_COMMIT" \
+            '{tag:$tag, commit:$commit, android:{variant:"debug", signed:true, signing:"debug"}, desktop:{published:false}}' > metadata.json
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Publish immutable versioned artifacts to the release bucket
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_BUCKET"
+          [[ "$RELEASE_BUCKET" != *SECRET* && "$RELEASE_BUCKET" != *PASSWORD* ]]
+          aws s3 cp "$RUNNER_TEMP/release-artifacts/" "s3://$RELEASE_BUCKET/releases/$RELEASE_TAG/" \
+            --recursive --only-show-errors
+      - name: Attach the publication manifest to the GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/release-artifacts/metadata.json" "$RUNNER_TEMP/release-artifacts/checksums.sha256" --clobber

@@ -8,6 +8,21 @@ variable "authorized_account_id" {
   }
 }
 
+variable "bastion" {
+  description = "Optional PROD-only administrative Bastion settings. Disabled by default."
+  type = object({
+    enabled               = optional(bool, false)
+    az_id                 = optional(string, "use1-az2")
+    subnet_cidr           = optional(string, "10.20.2.0/24")
+    ami_id                = optional(string)
+    instance_type         = optional(string, "t3.micro")
+    key_name              = optional(string)
+    admin_cidrs           = optional(list(string), [])
+    instance_profile_name = optional(string)
+  })
+  default = {}
+}
+
 variable "deployment" {
   description = "Optional database, peering, workload, scaling and ingress settings."
   type = object({
@@ -50,6 +65,7 @@ variable "deployment" {
       throttling_burst_limit = optional(number, 50)
     }))
     prepare_http_api_endpoint = optional(bool, false)
+    cors_allowed_origins      = optional(list(string), [])
     private_endpoints         = optional(bool, false)
     nat_gateway               = optional(bool, false)
     flow_log_role_arn         = optional(string)

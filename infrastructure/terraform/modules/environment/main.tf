@@ -10,15 +10,14 @@ terraform {
 }
 
 locals {
-  settings       = var.deployment
-  region         = "us-east-1"
-  name           = "alergoassist-${var.name}"
-  shared_account = "763348635102"
-  shared_vpc     = "vpc-08123a133190500c0"
-  shared_cidr    = "172.31.0.0/16"
-  appointment_enabled = var.name == "qa" && (
-    local.settings.appointment_enabled || contains(keys(local.settings.images), "appointment")
-  )
+  settings             = var.deployment
+  region               = "us-east-1"
+  name                 = "alergoassist-${var.name}"
+  shared_account       = "763348635102"
+  runtime_account      = coalesce(var.runtime_account_id, var.name == "prod" ? var.account_id : local.shared_account)
+  shared_vpc           = "vpc-08123a133190500c0"
+  shared_cidr          = "172.31.0.0/16"
+  appointment_enabled  = local.settings.appointment_enabled || contains(keys(local.settings.images), "appointment")
   consultation_enabled = var.name == "qa" && local.settings.consultation_enabled
   services = toset(concat(
     ["identity", "patient"],
@@ -268,7 +267,7 @@ resource "terraform_data" "guardrails" {
           can(regex("^[a-z0-9]+([._/-][a-z0-9]+)*$", image.repository)) && can(regex("^sha256:[a-f0-9]{64}$", image.digest))
         ]) && length(distinct([for image in values(local.images) : image.repository])) == length(local.runtime_services)
       )
-      error_message = "A runtime requires databases, a valid DNS suffix and one distinct Shared ECR repository with a pinned SHA-256 digest per enabled service."
+      error_message = "A runtime requires databases, a valid DNS suffix and one distinct runtime ECR repository with a pinned SHA-256 digest per enabled service."
     }
     precondition {
       condition     = !local.settings.patient_identity_private_ca || (var.name == "qa" && (local.fargate || local.ec2))
@@ -366,6 +365,26 @@ module "security" {
   depends_on = [terraform_data.guardrails, module.network]
 }
 
+module "bastion" {
+  count  = var.name == "prod" && var.bastion.enabled ? 1 : 0
+  source = "../bastion"
+
+  name                  = local.name
+  enabled               = true
+  vpc_id                = local.vpc_id
+  vpc_cidr              = var.cidr
+  az_id                 = var.bastion.az_id
+  subnet_cidr           = var.bastion.subnet_cidr
+  ami_id                = var.bastion.ami_id
+  instance_type         = var.bastion.instance_type
+  key_name              = var.bastion.key_name
+  admin_cidrs           = var.bastion.admin_cidrs
+  instance_profile_name = var.bastion.instance_profile_name
+  internet_gateway_id   = module.network.internet_gateway_id
+
+  depends_on = [module.network, module.security]
+}
+
 module "app_cluster" {
   source = "../app-cluster"
 
@@ -393,7 +412,7 @@ module "app_cluster" {
   task_count               = local.scaling_min
   log_group_arns           = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
   secret_arns              = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
-  ecr_repository_arns      = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.shared_account}:repository/${image.repository}"]
+  ecr_repository_arns      = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.runtime_account}:repository/${image.repository}"]
 
   depends_on = [terraform_data.guardrails, module.network, module.security]
 }

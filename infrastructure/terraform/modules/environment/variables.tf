@@ -6,6 +6,32 @@ variable "account_id" {
   type = string
 }
 
+variable "runtime_account_id" {
+  description = "AWS account hosting the runtime ECR repositories. Defaults to Shared for QA and the environment account for PROD."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.runtime_account_id == null || can(regex("^[0-9]{12}$", var.runtime_account_id))
+    error_message = "runtime_account_id must be a twelve-digit AWS account ID when provided."
+  }
+}
+
+variable "bastion" {
+  description = "Optional environment-local administrative Bastion. Disabled by default."
+  type = object({
+    enabled               = optional(bool, false)
+    az_id                 = optional(string, "use1-az2")
+    subnet_cidr           = optional(string, "10.20.2.0/24")
+    ami_id                = optional(string)
+    instance_type         = optional(string, "t3.micro")
+    key_name              = optional(string)
+    admin_cidrs           = optional(list(string), [])
+    instance_profile_name = optional(string)
+  })
+  default = {}
+}
+
 variable "cidr" {
   type = string
 }
