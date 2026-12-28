@@ -6,6 +6,7 @@ import {
 } from '../data-access/identity-api'
 import { ownPasswordPath } from '../data-access/routes'
 import type { ApiTransport } from '../../../shared/api/client'
+import { createUuid } from '../../../shared/ids/uuid'
 import { workspaceAccess } from './permissions'
 import type { AuthenticatedRequest, AuthenticatedGrpcRequest, OwnProfile, Session, SessionSnapshot } from './session'
 
@@ -184,7 +185,7 @@ export class SessionController implements Session {
       body: body as unknown as BodyInit,
       accept: 'application/grpc-web+proto',
       contentType: 'application/grpc-web+proto',
-      headers: { 'x-grpc-web': '1', 'grpc-timeout': '10S', 'x-correlation-id': crypto.randomUUID() },
+      headers: { 'x-grpc-web': '1', 'grpc-timeout': '10S', 'x-correlation-id': createUuid() },
       signal: options?.signal,
     })
 

@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { createUuid } from '@/shared/ids/uuid'
 import { paths } from '@/shared/navigation/paths'
 import { Button } from '@/shared/ui/button'
 import { clinicToday, rootKey, useAppointmentWorkspace } from '../application/appointment-workspace'
@@ -37,7 +38,7 @@ export function AppointmentBookingPage() {
     mutationFn: ({ patientId, startAt }: { patientId: string; startAt: string }) => {
       const fingerprint = patientId + '|' + startAt
       if (key.current?.fingerprint !== fingerprint)
-        key.current = { fingerprint, value: crypto.randomUUID() }
+        key.current = { fingerprint, value: createUuid() }
       return api.book(patientId, startAt, key.current.value)
     },
     onSuccess: async (result) => {
