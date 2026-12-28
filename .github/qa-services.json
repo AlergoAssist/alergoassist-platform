@@ -5,6 +5,12 @@
   "sharedWorkspacePaths": ["package.json", "package-lock.json", "turbo.json"],
   "frontendPaths": ["frontend"],
   "infrastructurePaths": ["infrastructure/terraform"],
+  "runtimeConfigurationPaths": [
+    "infrastructure/terraform/modules/environment/main.tf",
+    "infrastructure/terraform/modules/environment/runtime.tf",
+    "infrastructure/terraform/environments/qa/main.tf",
+    "infrastructure/terraform/environments/qa/variables.tf"
+  ],
   "validationServices": [],
   "services": [
     {

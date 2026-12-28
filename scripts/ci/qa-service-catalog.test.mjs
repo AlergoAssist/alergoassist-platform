@@ -13,7 +13,7 @@ const detectorPath = fileURLToPath(new URL('./qa-service-catalog.mjs', import.me
 
 test('service source changes deploy only the affected backend service', () => {
   assert.deepEqual(detectComponents(['backend/services/identity-service/src/main/App.java'], catalog), {
-    services: ['identity'], frontend: false, infrastructure: false,
+    services: ['identity'], runtimeServices: [], frontend: false, infrastructure: false,
   })
 })
 
@@ -23,7 +23,7 @@ test('shared Maven configuration rebuilds every backend service', () => {
 
 test('shared workspace configuration rebuilds every service and frontend', () => {
   assert.deepEqual(detectComponents(['package-lock.json'], catalog), {
-    services: ['appointment', 'consultation', 'identity', 'patient'], frontend: true, infrastructure: false,
+    services: ['appointment', 'consultation', 'identity', 'patient'], runtimeServices: [], frontend: true, infrastructure: false,
   })
 })
 
@@ -75,13 +75,27 @@ test('catalog rejects an unknown functional prerequisite', () => {
 
 test('frontend and Terraform changes are detected independently', () => {
   assert.deepEqual(detectComponents(['frontend/src/main.tsx', 'infrastructure/terraform/environments/qa/main.tf'], catalog), {
-    services: [], frontend: true, infrastructure: true,
+    services: [], runtimeServices: ['appointment', 'identity', 'patient'], frontend: true, infrastructure: true,
   })
+})
+
+test('runtime Terraform changes deploy every active service while preserving the smaller image build set', () => {
+  const detected = detectComponents([
+    'infrastructure/terraform/modules/environment/main.tf',
+    'backend/services/appointment-service/src/main/App.java',
+    'backend/services/identity-service/src/main/App.java',
+  ], catalog)
+  const deployServices = [...new Set([...detected.services, ...detected.runtimeServices])].sort()
+  const buildServices = detected.services.filter((service) =>
+    catalog.services.some((entry) => entry.key === service && entry.deployable !== false))
+  assert.deepEqual(buildServices, ['appointment', 'identity'])
+  assert.deepEqual(deployServices, ['appointment', 'identity', 'patient'])
+  assert.equal(deployServices.includes('consultation'), false)
 })
 
 test('documentation changes do not select an application', () => {
   assert.deepEqual(detectComponents(['README.md', 'docs/design.md'], catalog), {
-    services: [], frontend: false, infrastructure: false,
+    services: [], runtimeServices: [], frontend: false, infrastructure: false,
   })
 })
 
@@ -112,7 +126,7 @@ test('git range detection includes consecutive and squash-merge changes since th
       encoding: 'utf8',
     })
     assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(JSON.parse(result.stdout), { services: ['identity'], frontend: true, infrastructure: false })
+    assert.deepEqual(JSON.parse(result.stdout), { services: ['identity'], runtimeServices: [], frontend: true, infrastructure: false })
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -142,7 +156,7 @@ test('git tree comparison detects all components in a squash-style integration c
       encoding: 'utf8',
     })
     assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(JSON.parse(result.stdout), { services: ['patient'], frontend: true, infrastructure: false })
+    assert.deepEqual(JSON.parse(result.stdout), { services: ['patient'], runtimeServices: [], frontend: true, infrastructure: false })
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

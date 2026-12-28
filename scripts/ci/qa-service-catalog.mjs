@@ -20,7 +20,9 @@ export function validateCatalog(catalog) {
     || !Array.isArray(catalog.sharedBackendPaths)
     || !Array.isArray(catalog.sharedWorkspacePaths)
     || !Array.isArray(catalog.frontendPaths)
-    || !Array.isArray(catalog.infrastructurePaths)) {
+    || !Array.isArray(catalog.infrastructurePaths)
+    || !Array.isArray(catalog.runtimeConfigurationPaths)
+    || !catalog.runtimeConfigurationPaths.every(isSafeRepositoryPath)) {
     throw new Error('QA service catalog contains invalid path metadata.')
   }
 
@@ -97,6 +99,7 @@ export function validationMatrix(catalog) {
 export function detectComponents(changedPaths, catalog) {
   validateCatalog(catalog)
   const services = new Set()
+  const runtimeServices = new Set()
   const matches = (path, root) => path === root || path.startsWith(`${root.replace(/\/$/, '')}/`)
 
   for (const path of changedPaths) {
@@ -112,10 +115,16 @@ export function detectComponents(changedPaths, catalog) {
     for (const service of catalog.services) {
       if (service.sourcePaths.some((root) => matches(path, root))) services.add(service.key)
     }
+    if (catalog.runtimeConfigurationPaths.some((root) => matches(path, root))) {
+      for (const service of catalog.services) {
+        if (service.deployable !== false) runtimeServices.add(service.key)
+      }
+    }
   }
 
   return {
     services: [...services].sort(),
+    runtimeServices: [...runtimeServices].sort(),
     frontend: changedPaths.some((path) => catalog.frontendPaths.some((root) => matches(path, root))
       || catalog.sharedWorkspacePaths.some((root) => matches(path, root))),
     infrastructure: changedPaths.some((path) => catalog.infrastructurePaths.some((root) => matches(path, root))),

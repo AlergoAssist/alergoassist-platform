@@ -55,6 +55,7 @@ jobs:
       baseline_recordable: ${{ steps.prepare.outputs.baseline_recordable }}
       publish_eligible: ${{ steps.prepare.outputs.publish_eligible }}
       deploy_eligible: ${{ steps.prepare.outputs.deploy_eligible }}
+      build_services: ${{ steps.prepare.outputs.build_services }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -78,6 +79,7 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           services='[]'
+          build_services='[]'
           terraform_services='[]'
           frontend=false
           infrastructure=false
@@ -153,6 +155,7 @@ jobs:
               consultation) services='["consultation"]' ;;
               *) exit 1 ;;
             esac
+            build_services="$services"
             frontend="$REQUESTED_PAGES"
             deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
             for deployment_id in $deployment_ids; do
@@ -207,6 +210,7 @@ jobs:
               if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]]; then
                 if [[ "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" != true ]]; then
                   services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                  build_services="$services"
                   terraform_services='[]'
                   frontend=false
                   infrastructure=false
@@ -241,8 +245,14 @@ jobs:
             if [[ "$initial_publication" != true ]]; then
               detected="$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --detect "$baseline_sha" "$GITHUB_SHA")"
               services="$(jq -c '.services' <<< "$detected")"
+              build_services="$services"
+              runtime_services="$(jq -c '.runtimeServices // []' <<< "$detected")"
               frontend="$(jq -r '.frontend' <<< "$detected")"
               infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
+              if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$runtime_services")" != 0 ]]; then
+                services="$(jq -cn --argjson selected "$services" --argjson runtime "$runtime_services" '$selected + $runtime | unique | sort')"
+                echo "Runtime configuration changed; ECS revisions selected for: $(jq -r 'join(",")' <<< "$runtime_services")." >> "$GITHUB_STEP_SUMMARY"
+              fi
               terraform_services="$services"
               if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$terraform_services")" == 0 ]]; then
                 terraform_services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
@@ -254,6 +264,7 @@ jobs:
               if [[ "$baseline_valid" == false ]]; then
                 if [[ "$(jq -r 'length' <<< "$services")" == 0 && "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" != true ]]; then
                   services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                  build_services="$services"
                   terraform_services='[]'
                   baseline_sha=''
                   baseline_recordable=false
@@ -385,6 +396,7 @@ jobs:
             echo "QA deployment will skip CI-only service(s): $blocked_services. Complete the infrastructure block before enabling deployment." >> "$GITHUB_STEP_SUMMARY"
             services="$(jq -c --argjson selected "$services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
           fi
+          build_services="$(jq -c --argjson selected "$build_services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
           terraform_services="$(jq -c --argjson selected "$terraform_services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
           if [[ "$(jq -r 'length' <<< "$services")" != 0 && "$QA_PUBLISH_ENABLED" == true ]]; then
             publish_eligible=true
@@ -403,6 +415,7 @@ jobs:
           emit baseline_recordable "$baseline_valid"
           emit publish_eligible "$publish_eligible"
           emit deploy_eligible "$deploy_eligible"
+          emit build_services "$build_services"
 
   qa-mode-gate:
     needs: [prepare, qa-operation-lock]
@@ -476,7 +489,7 @@ jobs:
 
   publish-ecr:
     needs: prepare
-    if: needs.prepare.outputs.publish_eligible == 'true' && needs.prepare.outputs.backend_services != '[]'
+    if: needs.prepare.outputs.publish_eligible == 'true' && needs.prepare.outputs.build_services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: qa-shared
@@ -514,7 +527,7 @@ jobs:
         id: publish
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
-          SERVICES: ${{ needs.prepare.outputs.backend_services }}
+          SERVICES: ${{ needs.prepare.outputs.build_services }}
           GITHUB_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           RUNNER_TEMP: ${{ runner.temp }}
@@ -788,7 +801,8 @@ jobs:
       needs.prepare.outputs.skip != 'true' &&
       needs.prepare.outputs.backend_services != '[]' &&
       needs.prepare.outputs.publish_eligible == 'true' &&
-      needs.publish-ecr.result == 'success'
+      ((needs.publish-ecr.result == 'success') ||
+       (needs.prepare.outputs.build_services == '[]' && needs.publish-ecr.result == 'skipped'))
     runs-on: ubuntu-latest
     outputs:
       images: ${{ steps.compose.outputs.images }}
@@ -796,13 +810,13 @@ jobs:
       - id: compose
         env:
           BASELINE_IMAGES: ${{ needs.prepare.outputs.baseline_images }}
-          PUBLISHED_IMAGES: ${{ needs.publish-ecr.outputs.images }}
+          PUBLISHED_IMAGES: ${{ needs.publish-ecr.result == 'success' && needs.publish-ecr.outputs.images || '{}' }}
           BACKEND_SERVICES: ${{ needs.prepare.outputs.backend_services }}
         run: |
           set -euo pipefail
           images="$(jq -cen --argjson baseline "$BASELINE_IMAGES" --argjson published "$PUBLISHED_IMAGES" \
             --argjson services "$BACKEND_SERVICES" '
-            select(($published | keys) == ($services | sort))
+            select(all(($published | keys)[]; . as $key | ($services | index($key)) != null))
             | ($baseline * $published)
             | select((keys == ["identity", "patient"] or keys == ["appointment", "identity", "patient"] or keys == ["appointment", "consultation", "identity", "patient"]) and all(.[];
                 (.repository | test("^[a-z0-9]+([._/-][a-z0-9]+)*$")) and
@@ -1025,9 +1039,18 @@ jobs:
           api_origin="$(terraform -chdir=infrastructure/terraform/environments/qa output -raw api_gateway_endpoint)"
           web_bucket="$(terraform -chdir=infrastructure/terraform/environments/qa-web output -raw web_bucket)"
           site_url="$(terraform -chdir=infrastructure/terraform/environments/qa-web output -raw website_url)"
-          [[ "$api_origin" =~ ^https://[^/]+$ ]]
-          [[ "$web_bucket" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
-          [[ "$site_url" =~ ^http://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.s3-website\.us-east-1\.amazonaws\.com$ ]]
+          [[ "$QA_AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || { echo 'Invalid QA AWS account identifier.' >&2; exit 1; }
+          [[ "$api_origin" =~ ^https://[^/]+$ ]] || { echo "Invalid API Gateway endpoint: $api_origin" >&2; exit 1; }
+          expected_bucket="alergoassist-qa-web-${QA_AWS_ACCOUNT_ID}"
+          [[ "$web_bucket" == "$expected_bucket" ]] || {
+            echo "Unexpected QA web bucket: expected $expected_bucket, received $web_bucket." >&2
+            exit 1
+          }
+          expected_site_url="http://${web_bucket}.s3-website-us-east-1.amazonaws.com"
+          [[ "$site_url" == "$expected_site_url" ]] || {
+            echo "Unexpected QA Website URL: expected $expected_site_url, received $site_url." >&2
+            exit 1
+          }
           echo "api_origin=$api_origin" >> "$GITHUB_OUTPUT"
           echo "web_bucket=$web_bucket" >> "$GITHUB_OUTPUT"
           echo "site_url=$site_url" >> "$GITHUB_OUTPUT"
@@ -1081,7 +1104,9 @@ jobs:
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
       needs.prepare.outputs.skip != 'true' &&
       ((needs.prepare.outputs.backend_services == '[]' && needs.publish-ecr.result == 'skipped') ||
-       (needs.prepare.outputs.backend_services != '[]' && needs.publish-ecr.result == 'success')) &&
+       (needs.prepare.outputs.backend_services != '[]' &&
+        ((needs.prepare.outputs.build_services != '[]' && needs.publish-ecr.result == 'success') ||
+         (needs.prepare.outputs.build_services == '[]' && needs.publish-ecr.result == 'skipped')))) &&
       ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
        (needs.prepare.outputs.backend_services == '[]' && needs.compose-images.result == 'skipped')) &&
       ((needs.prepare.outputs.backend_services != '[]' &&
