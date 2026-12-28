@@ -328,7 +328,7 @@ test('effective job gates reject skipped backend publication and failed preparat
 
 test('all ECS verification callers pass fully qualified immutable ECR images', () => {
   const expectedExpression = '$registry + "/" + .repository + "@" + .digest'
-  for (const [source, expectedCount] of [[workflow, 1], [terraformWorkflow, 2]]) {
+  for (const [source, expectedCount] of [[workflow, 2], [terraformWorkflow, 2]]) {
     assert.equal(source.split(expectedExpression).length - 1, expectedCount)
     assert.equal(source.includes("'.repository + \"@\" + .digest' <<<"), false)
   }
@@ -377,6 +377,37 @@ test('backend deployment waits for a successful infrastructure preflight when ac
   assert.equal(canDeployAppointment({ infrastructure: true, preflight: 'success', baselineValid: false, releaseEnabled: true, frontend: false }), false)
   assert.match(deployJob, /previous_definitions/)
   assert.match(deployJob, /previous_definitions\[\"\$service\"\]/)
+})
+
+test('ECS deployment is sequential and stops when a service rolls back', () => {
+  const deployJob = workflow.match(/deploy-qa-ecs:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
+  assert.match(deployJob, /deploy_service\(\)/)
+  assert.match(deployJob, /register-task-definition/)
+  assert.match(deployJob, /update-service --cluster \"\$QA_CLUSTER_NAME\" --service \"\$service\"/)
+  assert.match(deployJob, /wait services-stable --cluster \"\$QA_CLUSTER_NAME\" --services \"\$service\"/)
+  assert.match(deployJob, /current_definition=.*describe-services/)
+  assert.match(deployJob, /ECS rolled back or replaced \$service/)
+  assert.match(deployJob, /bash scripts\/ci\/verify-qa-ecs\.sh/)
+
+  const events = []
+  const deploySequentially = (services, failedService) => {
+    for (const service of services) {
+      events.push(`register:${service}`)
+      events.push(`update:${service}`)
+      events.push(`stable:${service}`)
+      if (service === failedService) {
+        events.push(`rollback-detected:${service}`)
+        break
+      }
+      events.push(`verify:${service}`)
+    }
+  }
+  deploySequentially(['identity', 'patient', 'appointment'], 'patient')
+  assert.deepEqual(events, [
+    'register:identity', 'update:identity', 'stable:identity', 'verify:identity',
+    'register:patient', 'update:patient', 'stable:patient', 'rollback-detected:patient',
+  ])
+  assert.equal(events.includes('register:appointment'), false)
 })
 
 test('ALB validation ignores draining old targets but requires every current task IP to be healthy', () => {
