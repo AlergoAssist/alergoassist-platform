@@ -223,19 +223,33 @@ test('an administrator edits weekly windows and manages dated exceptions', async
     },
   )
   const origin = process.env.FRONTEND_TEST_ORIGIN ?? 'http://127.0.0.1:4173'
+  const saveWeeklyWindows = async () => {
+    const requestPromise = page.waitForRequest(
+      (request) => request.url().endsWith(schedulePath) && request.method() === 'PUT',
+    )
+    const responsePromise = page.waitForResponse(
+      (response) => response.url().endsWith(schedulePath) && response.request().method() === 'PUT',
+    )
+    await page.getByRole('button', { name: 'Guardar horario' }).click()
+    const [request, response] = await Promise.all([requestPromise, responsePromise])
+    expect(response.ok()).toBe(true)
+    return request.postDataJSON().windows as { startAt: string }[]
+  }
   await page.goto(origin + '/citas/agendas')
   await page.getByRole('combobox', { name: 'Médico', exact: true }).selectOption(doctorId)
   await page.getByRole('button', { name: 'Añadir intervalo' }).click()
   await page.getByLabel('Inicio', { exact: true }).last().fill('14:00')
   await page.getByLabel('Fin', { exact: true }).last().fill('17:00')
-  await page.getByRole('button', { name: 'Guardar horario' }).click()
+  await page.getByLabel('Fin', { exact: true }).last().press('Tab')
+  expect((await saveWeeklyWindows()).at(-1)?.startAt).toBe('14:00')
   await expect(page.getByLabel('Inicio', { exact: true }).last()).toHaveValue('14:00')
   await page.getByLabel('Inicio', { exact: true }).last().fill('15:00')
   await page.getByLabel('Fin', { exact: true }).last().fill('18:00')
-  await page.getByRole('button', { name: 'Guardar horario' }).click()
+  await page.getByLabel('Fin', { exact: true }).last().press('Tab')
+  expect((await saveWeeklyWindows()).at(-1)?.startAt).toBe('15:00')
   await expect(page.getByLabel('Inicio', { exact: true }).last()).toHaveValue('15:00')
   await page.getByRole('button', { name: 'Quitar' }).last().click()
-  await page.getByRole('button', { name: 'Guardar horario' }).click()
+  expect((await saveWeeklyWindows()).at(-1)?.startAt).toBe('08:00')
   await expect(page.getByLabel('Inicio', { exact: true })).toHaveCount(1)
   await page.getByLabel('Fecha de excepción').fill(futureDate)
   await page.getByRole('combobox', { name: 'Tipo', exact: true }).selectOption('VACATION')
