@@ -862,7 +862,7 @@ jobs:
        (needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success')) &&
       needs.qa-operation-lock.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: qa-aws
     permissions:
       actions: read
@@ -953,7 +953,8 @@ jobs:
             exit "$status"
           }
           trap rollback EXIT
-          while IFS= read -r service; do
+          deploy_service() {
+            local service="$1"
             repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$IMAGES")"
             digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$IMAGES")"
             [[ "$repository" =~ ^alergoassist/[a-z0-9-]+-service$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -971,7 +972,21 @@ jobs:
             [[ "$new_task_definition" =~ ^arn:aws:ecs:.*:task-definition/[^:]+:[0-9]+$ ]]
             updated_services+=("$service")
             node scripts/ci/qa-release-freshness.mjs -- aws ecs update-service --cluster "$QA_CLUSTER_NAME" --service "$service" --task-definition "$new_task_definition" --force-new-deployment >/dev/null
+            node scripts/ci/qa-release-freshness.mjs -- aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "$service"
+            current_definition="$(aws ecs describe-services --cluster "$QA_CLUSTER_NAME" --services "$service" \
+              --query 'services[0].taskDefinition' --output text)"
+            if [[ "$current_definition" != "$new_task_definition" ]]; then
+              echo "ECS rolled back or replaced $service: expected $new_task_definition, current $current_definition." >&2
+              return 1
+            fi
+            registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+            bash scripts/ci/verify-qa-ecs.sh \
+              "$service=$(jq -r --arg service "$service" --arg registry "$registry" '.[$service] | $registry + "/" + .repository + "@" + .digest' <<< "$IMAGES")" \
+              >> "$GITHUB_STEP_SUMMARY"
             printf '%s: %s@%s\n' "$service" "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          }
+          while IFS= read -r service; do
+            deploy_service "$service"
           done < <(jq -r '.[]' <<< "$SERVICES")
           mapfile -t active_services < <(jq -r '.[]' <<< "$SERVICES")
           node scripts/ci/qa-release-freshness.mjs -- aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
