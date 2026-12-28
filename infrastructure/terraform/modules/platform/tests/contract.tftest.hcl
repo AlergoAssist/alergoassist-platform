@@ -30,6 +30,26 @@ run "qa_inactive_contract" {
   }
 }
 
+run "qa_academic_http_api_contract" {
+  command = plan
+
+  variables {
+    environment           = "qa"
+    authorized_account_id = "111111111111"
+    deployment = {
+      qa_mode = "active"
+      load_balancer = {
+        academic_http_api = true
+      }
+    }
+  }
+
+  assert {
+    condition     = output.deployment.load_balancer.academic_http_api
+    error_message = "The platform contract must preserve the QA academic HTTP API flag for the environment module."
+  }
+}
+
 run "reject_invalid_account_id" {
   command = plan
 
