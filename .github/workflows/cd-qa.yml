@@ -1074,11 +1074,11 @@ jobs:
       - name: Test and build the QA frontend
         working-directory: frontend
         env:
-          VITE_WEB_API_ORIGIN: ${{ steps.outputs.outputs.api_origin }}
+          QA_WEB_API_ORIGIN: ${{ steps.outputs.outputs.api_origin }}
         run: |
           npm run lint
           npm test -- --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-results.xml
-          npm run build
+          VITE_WEB_API_ORIGIN="$QA_WEB_API_ORIGIN" npm run build
           test -f dist/index.html
           if find dist -type f | grep -E '\.(env|map|tsx|jsx)$|(^|/)(\.env[^/]*|package(-lock)?\.json)$'; then
             echo 'The frontend bundle contains source, environment or package files.' >&2
