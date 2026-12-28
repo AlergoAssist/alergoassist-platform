@@ -625,6 +625,9 @@ run "qa_operational" {
       length(module.load_balancer.resources.alb[0].subnets) == 2,
       length(module.api_gateway.resources.vpc_link) == 0,
       length(module.api_gateway.resources.alb_ingress_rules) == 0,
+      alltrue([for workload in values(local.workloads) : startswith(workload.image, "763348635102.dkr.ecr.us-east-1.amazonaws.com/")]),
+      alltrue([for name in ["ecr.api", "ecr.dkr"] : alltrue([for resource in jsondecode(aws_vpc_endpoint.interface[name].policy).Statement[1].Resource : startswith(resource, "arn:aws:ecr:us-east-1:763348635102:repository/")])]),
+      length(module.bastion) == 0,
     ])
     error_message = "QA Identity must retain one task, TLS and scoped ALB access while allowing Spring startup; Patient capacity and health checks remain unchanged."
   }
@@ -647,6 +650,10 @@ run "prod_ha" {
       alltrue([for target in aws_appautoscaling_target.app : target.min_capacity == 2 && target.max_capacity == 3 &&
       !target.suspended_state[0].dynamic_scaling_out_suspended && target.suspended_state[0].scheduled_scaling_suspended]),
       length(aws_appautoscaling_policy.app) == 4,
+      alltrue([for workload in values(local.workloads) : startswith(workload.image, "767398101419.dkr.ecr.us-east-1.amazonaws.com/")]),
+      alltrue([for name in ["ecr.api", "ecr.dkr"] : alltrue([for resource in jsondecode(aws_vpc_endpoint.interface[name].policy).Statement[1].Resource : startswith(resource, "arn:aws:ecr:us-east-1:767398101419:repository/")])]),
+      local.runtime_account == "767398101419",
+      length(module.bastion) == 0,
     ])
     error_message = "PROD must plan two private replicas per service over two AZs with scaling and rolling rollback."
   }

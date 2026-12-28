@@ -36,11 +36,13 @@ module "platform" {
 }
 
 module "environment" {
-  source     = "../../modules/environment"
-  name       = "prod"
-  account_id = module.platform.authorized_account_id
-  cidr       = "10.20.0.0/16"
-  deployment = module.platform.deployment
+  source             = "../../modules/environment"
+  name               = "prod"
+  account_id         = module.platform.authorized_account_id
+  cidr               = "10.20.0.0/16"
+  deployment         = module.platform.deployment
+  runtime_account_id = module.platform.authorized_account_id
+  bastion            = var.bastion
 }
 
 output "platform_contract" {
@@ -65,4 +67,9 @@ output "api_gateway_endpoint" {
 output "parameter_names" {
   description = "Non-sensitive SSM parameter names for PROD deployment tooling."
   value       = module.environment.parameter_names
+}
+
+output "bastion" {
+  description = "Non-sensitive PROD Bastion handoff. Null while Bastion is disabled."
+  value       = module.environment.handoff.bastion
 }

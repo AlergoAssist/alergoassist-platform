@@ -16,7 +16,7 @@ locals {
       Effect    = "Allow"
       Principal = "*"
       Action    = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-      Resource  = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.shared_account}:repository/${image.repository}"]
+      Resource  = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.runtime_account}:repository/${image.repository}"]
       Condition = local.endpoint_account
     }
   ]

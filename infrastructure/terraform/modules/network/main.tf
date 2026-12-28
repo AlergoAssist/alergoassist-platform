@@ -253,3 +253,7 @@ output "nat_gateway_id" {
 output "nat_enabled" {
   value = var.nat_enabled
 }
+
+output "internet_gateway_id" {
+  value = try(aws_internet_gateway.nat[0].id, null)
+}
