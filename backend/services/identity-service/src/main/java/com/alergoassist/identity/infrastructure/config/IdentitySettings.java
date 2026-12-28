@@ -14,6 +14,7 @@ import org.springframework.validation.annotation.Validated;
 public record IdentitySettings(@NotBlank String issuer, @NotBlank String audience,
                                String privateKeyPath, String publicKeyPath,
                                List<String> allowedOrigins, boolean allowInsecureLocalHttp,
+                               boolean allowAcademicHttpOrigin,
                                @Min(1) @Max(10000) int rateLimitRequests,
                                @Min(1) @Max(100000) int rateLimitClients,
                                Duration rateLimitWindow, boolean swaggerEnabled) {

@@ -58,8 +58,9 @@ public class IdentitySecurity {
     @Bean
     SecurityFilterChain identityFilterChain(HttpSecurity http, IdentitySettings settings, Environment environment,
                                             RefreshTransport transport, ApiProblems problems, Clock clock) throws Exception {
-        if (!localOnly(environment) && settings.allowedOrigins().stream().anyMatch(origin -> origin.startsWith("http:"))) {
-            throw new IllegalArgumentException("CORS origins must use HTTPS outside the local profile.");
+        if (!localOnly(environment) && settings.allowedOrigins().stream().anyMatch(origin -> origin.startsWith("http:"))
+                && !settings.allowAcademicHttpOrigin()) {
+            throw new IllegalArgumentException("CORS origins must use HTTPS outside the local profile unless the academic HTTP origin is explicitly enabled.");
         }
         var cookieCsrf = new CookieCsrfTokenRepository();
         cookieCsrf.setCookieName(transport.secure() ? "__Host-identity-csrf" : "identity-csrf");
@@ -161,6 +162,8 @@ public class IdentitySecurity {
                             .requestMatchers(HttpMethod.POST, AUTH + "/login", AUTH + "/refresh").permitAll()
                             .requestMatchers(HttpMethod.POST, AUTH + "/logout", AUTH + "/logout-all").authenticated()
                             .requestMatchers(HttpMethod.GET, AUTH + "/me").authenticated()
+                            .requestMatchers(HttpMethod.GET, "/internal/v1/appointments/doctors/{id}/verification")
+                                .hasAuthority("APPOINTMENT_DOCTOR_VERIFY")
                             .requestMatchers(HttpMethod.GET, "/internal/v1/users/{id}/verification")
                                 .access((authentication, context) -> {
                                     var granted = authentication.get().getAuthorities();
@@ -196,7 +199,8 @@ public class IdentitySecurity {
         cors.setAllowedOrigins(settings.allowedOrigins());
         cors.setAllowCredentials(true);
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "OPTIONS"));
-        cors.setAllowedHeaders(List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE, CSRF_HEADER, RequestContext.HEADER));
+        cors.setAllowedHeaders(List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE, CSRF_HEADER,
+                RefreshTransport.WEB_BEARER_HEADER, RequestContext.HEADER));
         cors.setExposedHeaders(List.of(CSRF_HEADER, RequestContext.HEADER, HttpHeaders.LOCATION, HttpHeaders.RETRY_AFTER));
         cors.setMaxAge(600L);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

@@ -15,6 +15,8 @@ import org.springframework.http.ResponseCookie;
 
 public class RefreshTransport {
     public static final String CLIENT_HEADER = "X-Identity-Client";
+    public static final String WEB_BEARER_HEADER = "X-Alergoassist-Web-Bearer";
+    public static final String WEB_BEARER_CLIENT = "1";
     private final boolean secure;
     private final Clock clock;
 
@@ -37,6 +39,14 @@ public class RefreshTransport {
 
     public Transport transport(HttpServletRequest request) {
         String client = request.getHeader(CLIENT_HEADER);
+        String webBearer = request.getHeader(WEB_BEARER_HEADER);
+        if (WEB_BEARER_CLIENT.equals(webBearer)) {
+            if (request.getHeader("Origin") == null || request.getHeader("Cookie") != null
+                    || request.getCookies() != null) {
+                throw IdentityException.forbidden();
+            }
+            return Transport.NATIVE;
+        }
         if (client == null) {
             return Transport.WEB;
         }

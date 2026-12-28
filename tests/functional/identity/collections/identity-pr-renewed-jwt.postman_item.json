@@ -14,15 +14,8 @@
     ],
     "url": {
       "raw": "{{baseUrl}}/api/v1/auth/me",
-      "host": [
-        "{{baseUrl}}"
-      ],
-      "path": [
-        "api",
-        "v1",
-        "auth",
-        "me"
-      ]
+      "host": ["{{baseUrl}}"],
+      "path": ["api", "v1", "auth", "me"]
     }
   },
   "event": [

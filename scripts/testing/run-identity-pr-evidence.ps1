@@ -183,7 +183,7 @@ writeFileSync(join(process.argv[2], 'jwt-public.pem'), publicKey, { mode: 0o600 
         $null = New-Item -ItemType Directory -Path $reportDirectory
         $summary = Join-Path $reportDirectory 'k6-summary.json'
         Set-FixtureEnvironment @{
-            IDENTITY_LOAD_ORIGIN = $origin
+            BASE_URL = $origin
             IDENTITY_LOAD_PASSWORD = $adminPassword
         }
         & $k6 run --summary-export $summary (Join-Path $repository '.github/performance/identity-pr-evidence.js')
