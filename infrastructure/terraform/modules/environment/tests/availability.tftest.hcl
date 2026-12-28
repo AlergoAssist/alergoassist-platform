@@ -542,7 +542,9 @@ run "qa_academic_http_api" {
   assert {
     condition = alltrue([
       local.workloads["identity"].env.IDENTITY_ALLOWED_ORIGINS == local.academic_web_origin,
-      local.workloads["patient"].env.PATIENT_ALLOWED_ORIGINS == local.academic_web_origin
+      local.workloads["identity"].env.IDENTITY_ALLOW_ACADEMIC_HTTP_ORIGIN == "true",
+      local.workloads["patient"].env.PATIENT_ALLOWED_ORIGINS == local.academic_web_origin,
+      local.workloads["appointment"].env.APPOINTMENT_ALLOWED_ORIGINS == local.academic_web_origin
     ])
     error_message = "The academic S3 Website origin must reach the identity and patient services."
   }

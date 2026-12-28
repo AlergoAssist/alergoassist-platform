@@ -8,13 +8,17 @@ import { fileURLToPath } from 'node:url'
 
 const script = fileURLToPath(new URL('./ecs-task-definition-input.mjs', import.meta.url))
 
-function run(source, service = 'identity', repository = `alergoassist/${service}-service`, digest = `sha256:${'a'.repeat(64)}`) {
+function run(source, service = 'identity', repository = `alergoassist/${service}-service`, digest = `sha256:${'a'.repeat(64)}`, workloadEnv = undefined) {
   const directory = mkdtempSync(join(tmpdir(), 'ecs-task-definition-test-'))
   const input = join(directory, 'source.json')
   const output = join(directory, 'output.json')
+  const workloadEnvPath = workloadEnv === undefined ? undefined : join(directory, 'workload-env.json')
   try {
     writeFileSync(input, JSON.stringify(source))
-    const result = spawnSync(process.execPath, [script, input, output, service, repository, digest, '763348635102'], { encoding: 'utf8' })
+    if (workloadEnvPath) writeFileSync(workloadEnvPath, JSON.stringify(workloadEnv))
+    const args = [script, input, output, service, repository, digest, '763348635102']
+    if (workloadEnvPath) args.push(workloadEnvPath)
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8' })
     return { result, output: result.status === 0 ? JSON.parse(readFileSync(output, 'utf8')) : null }
   } finally {
     rmSync(directory, { recursive: true, force: true })
@@ -46,4 +50,21 @@ test('rejects malformed digests and missing application containers', () => {
   assert.notEqual(malformed.result.status, 0)
   const missing = run({ containerDefinitions: [{ name: 'sidecar', image: 'old' }] })
   assert.notEqual(missing.result.status, 0)
+})
+
+test('applies the non-sensitive Terraform workload environment only to the application container', () => {
+  const { result, output } = run({ containerDefinitions: [
+    { name: 'identity', image: 'old', environment: [{ name: 'STALE', value: 'yes' }], secrets: [{ name: 'JWT_PRIVATE_PEM', valueFrom: 'arn:secret:jwt' }] },
+    { name: 'envoy', image: 'envoyproxy/envoy:v1.31.0', environment: [{ name: 'SIDECAR', value: 'keep' }] },
+  ] }, 'identity', undefined, undefined, {
+    IDENTITY_ALLOWED_ORIGINS: 'http://academic.example.test',
+    IDENTITY_ALLOW_ACADEMIC_HTTP_ORIGIN: 'true',
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(output.containerDefinitions[0].environment, [
+    { name: 'IDENTITY_ALLOWED_ORIGINS', value: 'http://academic.example.test' },
+    { name: 'IDENTITY_ALLOW_ACADEMIC_HTTP_ORIGIN', value: 'true' },
+  ])
+  assert.deepEqual(output.containerDefinitions[0].secrets, [{ name: 'JWT_PRIVATE_PEM', valueFrom: 'arn:secret:jwt' }])
+  assert.deepEqual(output.containerDefinitions[1].environment, [{ name: 'SIDECAR', value: 'keep' }])
 })

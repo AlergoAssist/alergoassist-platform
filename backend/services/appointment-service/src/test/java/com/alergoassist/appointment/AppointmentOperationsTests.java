@@ -50,7 +50,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "appointment.security.allowed-origins=https://clinic.example.test")
 class AppointmentOperationsTests {
 
     private static final String PATH = "/api/v1/appointments";
@@ -106,6 +107,18 @@ class AppointmentOperationsTests {
         if (publicKey != null) {
             Files.deleteIfExists(publicKey);
         }
+    }
+
+    @Test
+    void enforcesExplicitCorsForAppointmentPreflight() throws Exception {
+        var allowed = cors("https://clinic.example.test");
+        assertThat(allowed.statusCode()).isEqualTo(200);
+        assertThat(allowed.headers().firstValue("Access-Control-Allow-Origin"))
+                .contains("https://clinic.example.test");
+        assertThat(allowed.headers().firstValue("Access-Control-Allow-Credentials")).isEmpty();
+
+        var rejected = cors("https://elsewhere.example.test");
+        assertThat(rejected.statusCode()).isEqualTo(403);
     }
 
     @Test
@@ -358,6 +371,15 @@ class AppointmentOperationsTests {
 
     private Map<String, Object> reservation(UUID patient, String start) {
         return Map.of("patientId", patient, "startAt", start);
+    }
+
+    private HttpResponse<String> cors(String origin) throws Exception {
+        var preflight = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + PATH))
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).header("Origin", origin)
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,x-correlation-id")
+                .build();
+        return CLIENT.send(preflight, HttpResponse.BodyHandlers.ofString());
     }
 
     private Response request(String method, String path, UUID actor, String role, Object data, String key) throws Exception {

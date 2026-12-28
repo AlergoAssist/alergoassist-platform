@@ -482,11 +482,16 @@ test('all mutable QA paths use the shared conditional operation lock', () => {
 })
 
 test('application deployment is owned by CD and is blocked while QA is inactive', () => {
+  const deployJob = workflow.match(/deploy-qa-ecs:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:\r?\n|$)/i)?.[1] ?? ''
   assert.match(workflow, /qa-mode-gate:/)
   assert.match(workflow, /qa-operation-lock:/)
   assert.match(workflow, /\/alergoassist\/qa\/runtime\/qa_mode/)
   assert.match(workflow, /deploy-qa-ecs:/)
   assert.match(workflow, /ecs-task-definition-input\.mjs/)
+  assert.match(deployJob, /terraform -chdir=infrastructure\/terraform\/environments\/qa output -json handoff/)
+  assert.match(deployJob, /\.ec2_workloads\[\$service\]\.env/)
+  assert.match(deployJob, /workload_env/)
+  assert.match(deployJob, /QA_TF_STATE_BUCKET/)
   assert.match(workflow, /aws ecs register-task-definition/)
   assert.match(workflow, /aws ecs update-service/)
   assert.match(workflow, /qa-release-freshness\.mjs -- aws ecs update-service/)

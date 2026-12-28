@@ -84,3 +84,4 @@ appointment:
     public-key-path: "${APPOINTMENT_JWT_PUBLIC_KEY_PATH:}"
     issuer: "${APPOINTMENT_JWT_ISSUER:urn:alergoassist:identity}"
     audience: "${APPOINTMENT_JWT_AUDIENCE:alergoassist-api}"
+    allowed-origins: "${APPOINTMENT_ALLOWED_ORIGINS:}"
