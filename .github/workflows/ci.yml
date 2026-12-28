@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [qa, main]
+    branches: [release/identity, qa, main]
   push:
-    branches: [qa, main]
+    branches: [release/identity, qa, main]
 
 permissions:
   contents: read
@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       backend: ${{ steps.detect.outputs.backend }}
+      patient: ${{ steps.detect.outputs.patient }}
+      appointment: ${{ steps.detect.outputs.appointment }}
       frontend: ${{ steps.detect.outputs.frontend }}
       base: ${{ steps.detect.outputs.base }}
     steps:
@@ -48,10 +50,20 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
 
           changed="$(git diff --name-only "$base" "$HEAD_SHA")"
-          if grep -Eq '^(backend/pom.xml|backend/services/|tests/functional/identity/|scripts/testing/run-identity)' <<< "$changed"; then
+          if grep -Eq '^(backend/pom.xml|backend/services/|tests/functional/identity/|tests/functional/patient/|scripts/testing/run-identity-functional)' <<< "$changed"; then
             echo 'backend=true' >> "$GITHUB_OUTPUT"
           else
             echo 'backend=false' >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq '^(backend/services/patient-service/|tests/functional/patient/|scripts/testing/run-identity-functional)' <<< "$changed"; then
+            echo 'patient=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'patient=false' >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq '^backend/services/appointment-service/' <<< "$changed"; then
+            echo 'appointment=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'appointment=false' >> "$GITHUB_OUTPUT"
           fi
           if grep -Eq '^frontend/' <<< "$changed"; then
             echo 'frontend=true' >> "$GITHUB_OUTPUT"
@@ -100,10 +112,18 @@ jobs:
         env:
           BASE_SHA: ${{ needs.changes.outputs.base }}
           HEAD_SHA: ${{ github.sha }}
+          PATIENT_CHANGED: ${{ needs.changes.outputs.patient }}
         run: |
           set -euo pipefail
-          mapfile -t services < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- backend/services tests/functional/identity scripts/testing/run-identity | \
-            awk -F/ 'NF >= 3 && $1 == "backend" && $2 == "services" { print $3 }' | sort -u)
+          changed="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          if grep -Eq '^backend/pom.xml$' <<< "$changed"; then
+            mapfile -t services < <(find backend/services -mindepth 2 -maxdepth 2 -name pom.xml -print | \
+              sed -E 's#^backend/services/##; s#/pom.xml$##' | sort -u)
+            echo 'backend/pom.xml changed; validating every available backend module.'
+          else
+            mapfile -t services < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- backend/services tests/functional/identity tests/functional/patient scripts/testing/run-identity-functional | \
+              awk -F/ 'NF >= 3 && $1 == "backend" && $2 == "services" { print $3 }' | sort -u)
+          fi
           modules=()
           for service in "${services[@]}"; do
             if [[ -f "backend/services/$service/pom.xml" ]]; then
@@ -121,11 +141,45 @@ jobs:
             echo 'No available backend module matched the affected paths.' >&2
             exit 1
           fi
+          if [[ "$PATIENT_CHANGED" == "true" ]] && [[ ! " ${modules[*]} " =~ " services/identity-service " ]]; then
+            modules+=("services/identity-service")
+            echo 'Patient functional validation requires an explicitly packaged Identity Service JAR.'
+          fi
           module_list="$(IFS=,; echo "${modules[*]}")"
           echo "module_list=$module_list" >> "$GITHUB_OUTPUT"
           echo "Validating modules: $module_list"
       - name: Run JUnit, integration tests and package affected services
         run: mvn -B -ntp -f backend/pom.xml -pl "${{ steps.modules.outputs.module_list }}" -am verify
+      - name: Install Newman dependencies for Patient functional validation
+        if: needs.changes.outputs.patient == 'true'
+        working-directory: tests/functional/identity
+        run: npm ci --ignore-scripts
+      - name: Run Patient functional validation
+        if: needs.changes.outputs.patient == 'true'
+        shell: pwsh
+        run: |
+          $identityJars = @(Get-ChildItem backend/services/identity-service/target -Filter 'identity-service-*.jar' -File)
+          $patientJars = @(Get-ChildItem backend/services/patient-service/target -Filter 'patient-service-*.jar' -File)
+          if ($identityJars.Count -ne 1) { throw 'Expected one packaged Identity Service JAR.' }
+          if ($patientJars.Count -ne 1) { throw 'Expected one packaged Patient Service JAR.' }
+          & ./scripts/testing/run-identity-functional-ci.ps1 `
+            -JarPath $identityJars[0].FullName `
+            -PatientJarPath $patientJars[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build affected Patient and Appointment images
+        if: needs.changes.outputs.patient == 'true' || needs.changes.outputs.appointment == 'true'
+        shell: bash
+        env:
+          PATIENT_CHANGED: ${{ needs.changes.outputs.patient }}
+          APPOINTMENT_CHANGED: ${{ needs.changes.outputs.appointment }}
+        run: |
+          set -euo pipefail
+          if [[ "$PATIENT_CHANGED" == "true" ]]; then
+            docker build --pull=false --file backend/services/patient-service/Dockerfile --tag alergoassist-patient:ci backend
+          fi
+          if [[ "$APPOINTMENT_CHANGED" == "true" ]]; then
+            docker build --pull=false --file backend/services/appointment-service/Dockerfile --tag alergoassist-appointment:ci backend
+          fi
 
   backend_validation:
     name: Backend Build and Validation

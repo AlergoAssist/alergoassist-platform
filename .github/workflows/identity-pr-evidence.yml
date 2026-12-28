@@ -2,7 +2,7 @@ name: Identity PR Evidence
 
 on:
   pull_request:
-    branches: [main]
+    branches: [release/identity, main]
 
 permissions:
   contents: read
