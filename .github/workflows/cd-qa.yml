@@ -1088,6 +1088,7 @@ jobs:
         working-directory: frontend
         env:
           GITHUB_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
           WEB_BUCKET: ${{ steps.outputs.outputs.web_bucket }}
         run: >-
           node ../scripts/ci/qa-release-freshness.mjs --
