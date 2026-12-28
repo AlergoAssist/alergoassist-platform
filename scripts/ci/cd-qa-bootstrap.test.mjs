@@ -1,15 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import './verify-qa-alb-targets.test.mjs'
+import { detectComponents, validateCatalog } from './qa-service-catalog.mjs'
 
 const workflow = readFileSync('.github/workflows/cd-qa.yml', 'utf8')
 const terraformWorkflow = readFileSync('.github/workflows/terraform-qa.yml', 'utf8')
 const albValidationScript = readFileSync('scripts/ci/verify-qa-alb-targets.sh', 'utf8')
+const catalog = validateCatalog(JSON.parse(readFileSync('.github/qa-services.json', 'utf8')))
+
+function managedOutputsBlock() {
+  const step = workflow.match(/- name: Read the managed QA web and API outputs\r?\n[\s\S]*?\r?\n      - name:/)?.[0] ?? ''
+  const body = step.match(/\r?\n        run: \|\r?\n([\s\S]*?)(?=\r?\n      - name:)/)?.[1] ?? ''
+  return body.split(/\r?\n/).map((line) => line.startsWith('          ') ? line.slice(10) : line).join('\n')
+}
 
 test('an invalid automatic baseline fails closed without expanding to the service catalog', () => {
   assert.match(workflow, /No valid QA release baseline exists; publication requires QA_PUBLISH_ENABLED=true/)
@@ -184,7 +192,7 @@ test('Shared ECR provenance executes the workflow jq expression against represen
     t.skip('jq is required locally; GitHub Actions Ubuntu runners provide it')
     return
   }
-  const jqExpression = workflow.match(/jq -e --arg digest "\$digest" '([\s\S]*?)'\s+<<< "\$image_json"/)?.[1]
+  const jqExpression = workflow.match(/jq -e --arg digest "\$digest" '([\s\S]*?)'\s+<<< "\$image_json"/)?.[1]?.replace(/\r/g, '')
   assert.ok(jqExpression, 'the real Shared ECR jq expression must be present')
 
   const digest = `sha256:${'a'.repeat(64)}`
@@ -237,7 +245,8 @@ test('record-release requires every selected deployment path and preserves pendi
 })
 
 test('infrastructure-only changes run Terraform without publishing ECR or Pages', () => {
-  assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' &&\s+needs\.publish-ecr\.result == 'success'/)
+  assert.match(workflow, /needs\.prepare\.outputs\.backend_services != '\[\]' &&\s+needs\.prepare\.outputs\.publish_eligible == 'true'/)
+  assert.match(workflow, /needs\.prepare\.outputs\.build_services == '\[\]' && needs\.publish-ecr\.result == 'skipped'/)
   assert.match(workflow, /needs\.prepare\.outputs\.backend_services == '\[\]' &&\s+needs\.prepare\.outputs\.terraform_services != '\[\]' &&/)
   assert.match(workflow, /needs\.prepare\.outputs\.infrastructure == 'true'/)
   const canRunTerraform = ({ backend, infrastructure, compose, terraform }) =>
@@ -247,6 +256,65 @@ test('infrastructure-only changes run Terraform without publishing ECR or Pages'
   assert.equal(canRunTerraform({ backend: false, infrastructure: true, compose: 'skipped', terraform: 'success' }), true)
   assert.equal(canRunTerraform({ backend: false, infrastructure: true, compose: 'skipped', terraform: 'skipped' }), false)
   assert.doesNotMatch(workflow, /needs\.prepare\.outputs\.infrastructure == 'true' && needs\.publish-ecr\.result/)
+})
+
+test('runtime configuration changes select Patient for ECS without rebuilding its baseline image', () => {
+  const detected = detectComponents([
+    'infrastructure/terraform/modules/environment/main.tf',
+    'backend/services/appointment-service/src/main/App.java',
+    'backend/services/identity-service/src/main/App.java',
+  ], catalog)
+  const backendServices = [...new Set([...detected.services, ...detected.runtimeServices])].sort()
+  const buildServices = detected.services.filter((service) =>
+    catalog.services.some((entry) => entry.key === service && entry.deployable !== false))
+  assert.deepEqual(backendServices, ['appointment', 'identity', 'patient'])
+  assert.deepEqual(buildServices, ['appointment', 'identity'])
+  assert.match(workflow, /SERVICES: \$\{\{ needs\.prepare\.outputs\.build_services \}\}/)
+  assert.match(workflow, /PUBLISHED_IMAGES: \$\{\{ needs\.publish-ecr\.result == 'success'/)
+})
+
+test('the real managed-output Bash block accepts the deployed QA values and rejects an incorrect Website URL', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'qa-web-output-contract-'))
+  const fakeTerraform = join(directory, 'terraform')
+  const outputPath = join(directory, 'github-output')
+  writeFileSync(fakeTerraform, `#!/usr/bin/env bash
+case "$*" in
+  *api_gateway_endpoint*) printf '%s\\n' "$FAKE_API" ;;
+  *web_bucket*) printf '%s\\n' "$FAKE_BUCKET" ;;
+  *website_url*) printf '%s\\n' "$FAKE_SITE" ;;
+  *) exit 0 ;;
+esac
+`)
+  chmodSync(fakeTerraform, 0o755)
+  const windowsBash = 'C:\\Program Files\\Git\\bin\\bash.exe'
+  const bash = process.env.QA_TEST_BASH ?? (process.platform === 'win32' && existsSync(windowsBash) ? windowsBash : 'bash')
+  const pathSeparator = process.platform === 'win32' ? ';' : ':'
+  const run = (site) => spawnSync(bash, ['-c', managedOutputsBlock()], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${directory}${pathSeparator}${process.env.PATH}`,
+      QA_TF_STATE_BUCKET: 'alergoassist-tfstate-072800617177',
+      QA_TF_STATE_KEY: 'alergoassist/qa-v2/terraform.tfstate',
+      QA_WEB_TF_STATE_KEY: 'alergoassist/qa-v2/web.tfstate',
+      QA_AWS_ACCOUNT_ID: '072800617177',
+      FAKE_API: 'https://wn6xxr12n5.execute-api.us-east-1.amazonaws.com',
+      FAKE_BUCKET: 'alergoassist-qa-web-072800617177',
+      FAKE_SITE: site,
+      GITHUB_OUTPUT: outputPath,
+    },
+  })
+  try {
+    const valid = run('http://alergoassist-qa-web-072800617177.s3-website-us-east-1.amazonaws.com')
+    assert.equal(valid.status, 0, valid.stderr)
+    assert.match(readFileSync(outputPath, 'utf8'), /api_origin=https:\/\/wn6xxr12n5\.execute-api\.us-east-1\.amazonaws\.com/)
+    const invalid = run('http://alergoassist-qa-web-072800617177.s3-website.us-east-1.amazonaws.com')
+    assert.notEqual(invalid.status, 0)
+    assert.match(invalid.stderr, /Unexpected QA Website URL/)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })
 
 test('effective job gates reject skipped backend publication and failed preparation', () => {
@@ -596,9 +664,9 @@ test('the real compose jq expression accepts only complete immutable image maps'
     t.skip('jq is required locally; GitHub Actions Ubuntu runners provide it')
     return
   }
-  const expressionStart = workflow.indexOf('            select(($published | keys)')
+  const expressionStart = workflow.indexOf('select(all($build[];')
   const expressionEnd = workflow.indexOf("          ')", expressionStart)
-  const composeExpression = workflow.slice(expressionStart, expressionEnd).trim()
+  const composeExpression = workflow.slice(expressionStart, expressionEnd).replace(/\r/g, '').trim()
   assert.ok(composeExpression, 'the real compose jq expression must be present')
   const digest = (letter) => `sha256:${letter.repeat(64)}`
   const baseline = {
@@ -606,13 +674,13 @@ test('the real compose jq expression accepts only complete immutable image maps'
     patient: { repository: 'alergoassist/patient-service', digest: digest('b') },
     appointment: { repository: 'alergoassist/appointment-service', digest: digest('c') },
   }
-  const runJq = (published, services, initial = baseline) => spawnSync(
+  const runJq = (published, services, initial = baseline, build = services) => spawnSync(
     'jq',
-    ['-e', '--argjson', 'baseline', JSON.stringify(initial), '--argjson', 'published', JSON.stringify(published), '--argjson', 'services', JSON.stringify(services), composeExpression],
+    ['-e', '--argjson', 'baseline', JSON.stringify(initial), '--argjson', 'published', JSON.stringify(published), '--argjson', 'services', JSON.stringify(services), '--argjson', 'build', JSON.stringify(build), composeExpression],
     { input: '{}\n', encoding: 'utf8' },
   )
   assert.equal(runJq({ identity: { repository: baseline.identity.repository, digest: digest('d') } }, ['identity']).status, 0)
-  assert.notEqual(runJq({}, ['identity']).status, 0)
+  assert.notEqual(runJq({}, ['identity'], baseline, ['identity']).status, 0)
   assert.notEqual(runJq({ identity: { repository: baseline.identity.repository, digest: digest('d') } }, ['identity', 'consultation']).status, 0)
   assert.equal(runJq({}, []).status, 0)
 })
