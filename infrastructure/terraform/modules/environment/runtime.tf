@@ -315,6 +315,7 @@ resource "aws_ecs_task_definition" "app" {
       {
         name                   = "envoy"
         image                  = each.value.envoy_image
+        user                   = "101:101"
         essential              = true
         readonlyRootFilesystem = true
         command                = ["envoy", "-c", "/etc/envoy/envoy.yaml", "--service-node", "consultation-envoy"]
