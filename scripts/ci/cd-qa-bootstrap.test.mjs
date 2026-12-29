@@ -267,7 +267,7 @@ test('runtime configuration changes select Patient for ECS without rebuilding it
   const backendServices = [...new Set([...detected.services, ...detected.runtimeServices])].sort()
   const buildServices = detected.services.filter((service) =>
     catalog.services.some((entry) => entry.key === service && entry.deployable !== false))
-  assert.deepEqual(backendServices, ['appointment', 'identity', 'patient'])
+  assert.deepEqual(backendServices, ['appointment', 'consultation', 'identity', 'patient'])
   assert.deepEqual(buildServices, ['appointment', 'identity'])
   assert.match(workflow, /SERVICES: \$\{\{ needs\.prepare\.outputs\.build_services \}\}/)
   assert.match(workflow, /PUBLISHED_IMAGES: \$\{\{ needs\.publish-ecr\.result == 'success'/)
