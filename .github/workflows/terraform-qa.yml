@@ -1,0 +1,552 @@
+name: Terraform QA
+
+on:
+  pull_request:
+    branches: [release/infrastructure, release/frontend, qa, main]
+    paths:
+      - 'infrastructure/terraform/**'
+      - 'scripts/infrastructure/**'
+      - '.github/qa-services.json'
+      - 'scripts/ci/validate-qa-ecs-plan.mjs'
+      - 'scripts/ci/terraform-qa-workflow.test.mjs'
+      - 'scripts/ci/summarize-qa-plan.mjs'
+      - '.github/workflows/terraform-qa.yml'
+  push:
+    branches: [release/infrastructure, release/frontend, qa, main]
+    paths:
+      - 'infrastructure/terraform/**'
+      - 'scripts/infrastructure/**'
+      - '.github/qa-services.json'
+      - 'scripts/ci/validate-qa-ecs-plan.mjs'
+      - 'scripts/ci/terraform-qa-workflow.test.mjs'
+      - 'scripts/ci/summarize-qa-plan.mjs'
+      - '.github/workflows/terraform-qa.yml'
+  workflow_call:
+    inputs:
+      operation:
+        type: string
+        required: true
+      delegated:
+        type: boolean
+        required: false
+        default: false
+      images:
+        type: string
+        required: false
+      services:
+        type: string
+        required: false
+      operation_lock_token:
+        type: string
+        required: false
+      operation_lock_version_id:
+        type: string
+        required: false
+      operation_lock_etag:
+        type: string
+        required: false
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [plan, apply]
+        required: true
+      identity_digest:
+        description: ECR manifest digest for Identity
+        type: string
+        required: true
+      patient_digest:
+        description: ECR manifest digest for Patient
+        type: string
+        required: true
+      appointment_digest:
+        description: ECR manifest digest for Appointment
+        type: string
+        required: true
+      consultation_digest:
+        description: ECR manifest digest for Consultation
+        type: string
+        required: false
+      plan_run_id:
+        description: Successful plan run ID (apply only)
+        type: string
+        required: false
+      plan_summary_sha256:
+        description: SHA-256 of the sanitized plan summary (apply only)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ inputs.delegated && format('qa-terraform-delegated-{0}', github.run_id) || 'alergoassist-qa-operations' }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  QA_AWS_ACCOUNT_ID: ${{ vars.QA_AWS_ACCOUNT_ID }}
+  SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+  AWS_RETRY_MODE: standard
+  AWS_MAX_ATTEMPTS: '3'
+  AWS_PAGER: ''
+  TF_IN_AUTOMATION: 'true'
+  CHECKPOINT_DISABLE: '1'
+
+jobs:
+  validate:
+    if: github.event_name != 'workflow_dispatch' && inputs.operation != 'automatic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - name: Validate Terraform roots and mocked tests without AWS
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/terraform-reports"
+          terraform fmt -check -recursive infrastructure/terraform | tee "$RUNNER_TEMP/terraform-reports/fmt.txt"
+          for root in shared qa qa-releases qa-web prod; do
+            terraform -chdir="infrastructure/terraform/environments/$root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="infrastructure/terraform/environments/$root" validate -no-color \
+              | tee "$RUNNER_TEMP/terraform-reports/$root-validate.txt"
+          done
+          module_test_root="$RUNNER_TEMP/terraform-tests/infrastructure/terraform/modules"
+          mkdir -p "$(dirname "$module_test_root")"
+          cp -R infrastructure/terraform/modules "$module_test_root"
+          for root in infrastructure/terraform/environments/qa-releases infrastructure/terraform/modules/environment infrastructure/terraform/modules/web-hosting; do
+            module="$(basename "$root")"
+            if [[ "$root" == infrastructure/terraform/modules/* ]]; then
+              test_root="$module_test_root/$module"
+              cp infrastructure/terraform/environments/qa/.terraform.lock.hcl "$test_root/.terraform.lock.hcl"
+            else
+              test_root="$root"
+            fi
+            terraform -chdir="$test_root" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$test_root" test -no-color | tee "$RUNNER_TEMP/terraform-reports/$module-test.txt"
+          done
+          node --test scripts/ci/qa-service-catalog.test.mjs scripts/ci/validate-qa-ecs-plan.test.mjs scripts/ci/summarize-qa-plan.test.mjs scripts/ci/terraform-qa-workflow.test.mjs
+          node --test infrastructure/terraform/modules/web-hosting/tests/viewer-request.test.mjs
+      - name: Save validation reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: terraform-validation-reports-${{ github.run_id }}
+          path: ${{ runner.temp }}/terraform-reports/
+          if-no-files-found: warn
+          retention-days: 7
+
+  rollout-automatic:
+    if: inputs.operation == 'automatic' && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: qa-aws
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Verify delegated QA operation lock
+        if: inputs.delegated == true
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_OPERATION_LOCK_KEY: alergoassist/qa-v2/operations.lock
+          QA_LOCK_TOKEN: ${{ inputs.operation_lock_token }}
+          QA_LOCK_VERSION_ID: ${{ inputs.operation_lock_version_id }}
+          QA_LOCK_ETAG: ${{ inputs.operation_lock_etag }}
+        run: |
+          pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Verify -Bucket "$QA_TF_STATE_BUCKET" -Key "$QA_OPERATION_LOCK_KEY" -Token "$QA_LOCK_TOKEN" -VersionId "$QA_LOCK_VERSION_ID" -ETag "$QA_LOCK_ETAG"
+      - name: Plan, constrain and apply only changed ECS images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
+          QA_PAGES_ORIGIN_SECRET: ${{ secrets.TF_VAR_qa_pages_origin_secret }}
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+          TF_VAR_authorized_account_id: ${{ vars.QA_AWS_ACCOUNT_ID }}
+          IMAGE_MAP: ${{ inputs.images }}
+          CHANGED_SERVICES: ${{ inputs.services }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/qa-application-rollout"
+          mkdir -m 700 -p "$work"
+          trap 'rm -rf "$work"' EXIT
+          account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || {
+            echo 'AWS Academy QA credentials are expired or invalid; renew the temporary credential trio in qa-aws.' >&2
+            exit 1
+          }
+          test -n "$QA_AWS_ACCOUNT_ID" && test "$account" = "$QA_AWS_ACCOUNT_ID"
+          QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$QA_CLUSTER_NAME" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          jq -e 'type == "array" and all(.[]; . == "identity" or . == "patient" or . == "appointment" or . == "consultation") and (length == (unique | length))' <<< "$CHANGED_SERVICES" >/dev/null
+          jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
+            mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
+          ((${#active_services[@]} > 0))
+          active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          jq -e --argjson active "$active_keys" --argjson selected "$CHANGED_SERVICES" '($selected | sort) as $actual | ($active | map(select(. as $key | ($selected | index($key)) != null)) | sort) as $expected | $actual == $expected' <<< '{}' >/dev/null || {
+            echo 'Terraform preflight services must be a unique subset of active catalog services.' >&2
+            exit 1
+          }
+          if [[ "$(jq -r 'length' <<< "$CHANGED_SERVICES")" == 0 ]]; then
+            jq -e --argjson active "$active_keys" 'type == "object" and (keys | sort) == $active and all(.[]; (.repository | type == "string" and length > 0) and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$IMAGE_MAP" >/dev/null || {
+              echo 'Infrastructure-only preflight requires the complete immutable baseline image map.' >&2
+              exit 1
+            }
+          else
+            jq -e --argjson active "$active_keys" 'type == "object" and (keys | sort) == $active and all(.[]; (.repository | type == "string" and length > 0) and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$IMAGE_MAP" >/dev/null || {
+              echo 'Backend preflight requires immutable images for every active service.' >&2
+              exit 1
+            }
+          fi
+          if [[ "$(jq -r '(.load_balancer.qa_pages? // null) != null' <<< "$QA_DEPLOYMENT_JSON")" == true ]]; then
+            jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
+              echo 'Configured QA Pages requires the QA API Gateway execute endpoint to remain enabled.' >&2
+              exit 1
+            }
+          fi
+          if jq -e 'index("consultation") != null' <<< "$CHANGED_SERVICES" >/dev/null; then
+            jq -e '.services[] | select(.key == "consultation") | .deployable == true' .github/qa-services.json >/dev/null || {
+              echo 'Consultation is not deployable from the QA catalog.' >&2
+              exit 1
+            }
+            jq -e '.consultation_enabled == true and (.images | has("identity") and has("patient") and has("appointment") and has("consultation"))' \
+              <(jq --argjson images "$IMAGE_MAP" '.images = $images' <<< "$QA_DEPLOYMENT_JSON") >/dev/null || {
+              echo 'Consultation requires consultation_enabled=true and all service image dependencies.' >&2
+              exit 1
+            }
+          fi
+          test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
+          if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            test "${#QA_PAGES_ORIGIN_SECRET}" -eq 64 || { echo 'The protected origin secret is missing or invalid in qa-aws.' >&2; exit 1; }
+            [[ "$QA_PAGES_ORIGIN_SECRET" =~ ^[0-9a-f]{64}$ ]]
+            jq -n --arg secret "$QA_PAGES_ORIGIN_SECRET" '{qa_pages_origin_secret:$secret}' > "$work/origin-secret.tfvars.json"
+            chmod 600 "$work/origin-secret.tfvars.json"
+            secret_var_file=( -var-file="$work/origin-secret.tfvars.json" )
+          else
+            secret_var_file=()
+          fi
+          jq --argjson images "$IMAGE_MAP" '.images = $images' <<< "$QA_DEPLOYMENT_JSON" | jq '{deployment:.}' > "$work/qa.tfvars.json"
+          terraform -chdir=infrastructure/terraform/environments/qa init -input=false -lockfile=readonly \
+            -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
+          state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
+          terraform -chdir=infrastructure/terraform/environments/qa plan -input=false -no-color \
+            -var-file="$work/qa.tfvars.json" "${secret_var_file[@]}" -out="$work/qa.tfplan"
+          planned_state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
+          test "$planned_state_meta" = "$state_meta" || { echo 'Remote Terraform state changed while creating the reviewed plan; generate a fresh plan.' >&2; exit 1; }
+          terraform -chdir=infrastructure/terraform/environments/qa show -json "$work/qa.tfplan" > "$work/plan.json"
+          node scripts/ci/validate-qa-ecs-plan.mjs "$work/plan.json" <(printf '%s' "$IMAGE_MAP") <(printf '%s' "$CHANGED_SERVICES") > "$work/summary.json"
+          cat "$work/summary.json" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$(jq -r 'length' <<< "$CHANGED_SERVICES")" == 0 ]]; then
+            echo 'Terraform preflight was a no-op; no apply was run.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          node scripts/ci/qa-release-freshness.mjs -- terraform -chdir=infrastructure/terraform/environments/qa apply -input=false -no-color -auto-approve "$work/qa.tfplan"
+          mapfile -t services < <(jq -r '.[]' <<< "$CHANGED_SERVICES")
+          aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${services[@]}"
+          image_args=()
+          registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          while IFS= read -r service; do
+            image_args+=("$service=$(jq -r --arg service "$service" --arg registry "$registry" '.[$service] | $registry + "/" + .repository + "@" + .digest' <<< "$IMAGE_MAP")")
+          done < <(jq -r '.[]' <<< "$CHANGED_SERVICES")
+          QA_CLUSTER_NAME="$QA_CLUSTER_NAME" bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
+
+  plan:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'plan' && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: qa-aws
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Generate a sanitized, guarded Terraform summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
+          QA_PAGES_ORIGIN_SECRET: ${{ secrets.TF_VAR_qa_pages_origin_secret }}
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+          TF_VAR_authorized_account_id: ${{ vars.QA_AWS_ACCOUNT_ID }}
+          IDENTITY_DIGEST: ${{ inputs.identity_digest }}
+          PATIENT_DIGEST: ${{ inputs.patient_digest }}
+          APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
+          CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/qa-plan"
+          mkdir -m 700 -p "$work"
+          trap 'rm -rf "$work"' EXIT
+          account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || { echo 'AWS Academy QA credentials are expired or invalid.' >&2; exit 1; }
+          test -n "$QA_AWS_ACCOUNT_ID" && test "$account" = "$QA_AWS_ACCOUNT_ID"
+          QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$QA_CLUSTER_NAME" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$IDENTITY_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$PATIENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$APPOINTMENT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
+          [[ "$ci_success" == true ]] || { echo 'The exact QA commit has no successful CI run.' >&2; exit 1; }
+          test -n "$QA_DEPLOYMENT_JSON" && test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
+          if [[ "$(jq -r '(.load_balancer.qa_pages? // null) != null' <<< "$QA_DEPLOYMENT_JSON")" == true ]]; then
+            jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
+              echo 'Configured QA Pages requires the QA API Gateway execute endpoint to remain enabled.' >&2
+              exit 1
+            }
+          fi
+          if jq -e '.consultation_deployable == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
+              echo 'Consultation deployment requires deployable=true in the QA catalog.' >&2
+              exit 1
+            }
+          fi
+          if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            test "${#QA_PAGES_ORIGIN_SECRET}" -eq 64 && [[ "$QA_PAGES_ORIGIN_SECRET" =~ ^[0-9a-f]{64}$ ]]
+            jq -n --arg secret "$QA_PAGES_ORIGIN_SECRET" '{qa_pages_origin_secret:$secret}' > "$work/origin-secret.tfvars.json"
+            chmod 600 "$work/origin-secret.tfvars.json"
+            secret_var_file=( -var-file="$work/origin-secret.tfvars.json" )
+          else
+            secret_var_file=()
+          fi
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
+          ((${#active_services[@]} > 0))
+          active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
+            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
+            | with_entries(select(.key as $key | ($active | index($key)) != null))
+          ')"
+          jq -e --argjson active "$active_keys" '(. | keys | sort) == $active and all(.[]; (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images_json" >/dev/null
+          jq --argjson images "$images_json" \
+            '.images = $images' \
+            <<< "$QA_DEPLOYMENT_JSON" | jq '{deployment:.}' > "$work/qa.tfvars.json"
+          terraform -chdir=infrastructure/terraform/environments/qa init -input=false -lockfile=readonly \
+            -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
+          state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
+          terraform -chdir=infrastructure/terraform/environments/qa plan -input=false -no-color \
+            -var-file="$work/qa.tfvars.json" "${secret_var_file[@]}" -out="$work/qa.tfplan"
+          planned_state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
+          test "$planned_state_meta" = "$state_meta" || { echo 'Remote Terraform state changed while creating the reviewed plan; generate a fresh plan.' >&2; exit 1; }
+          terraform -chdir=infrastructure/terraform/environments/qa show -json "$work/qa.tfplan" > "$work/plan.json"
+          validator_mode=manual
+          if jq -e '.qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then validator_mode=manual-inactive; fi
+          node scripts/ci/validate-qa-ecs-plan.mjs "$work/plan.json" \
+            <(printf '%s' "$images_json") <(printf '%s' "$active_keys") "$validator_mode" > "$work/validated-ecs.json"
+          node scripts/ci/summarize-qa-plan.mjs "$work/plan.json" "$work/validated-ecs.json" > "$work/summary.json"
+          cp "$work/summary.json" "$RUNNER_TEMP/qa-plan-summary.json"
+          summary_hash="$(sha256sum "$work/summary.json" | cut -d ' ' -f 1)"
+          jq -n --arg summary_sha256 "$summary_hash" --arg source_sha "$GITHUB_SHA" \
+            --arg actor "$GITHUB_ACTOR" --argjson images "$images_json" \
+            --argjson state "$state_meta" --argjson safe "$(jq -r '.safe' "$work/summary.json")" \
+            '{summary_sha256:$summary_sha256,source_sha:$source_sha,plan_actor:$actor,state:$state,images:$images,safe:$safe}' \
+            > "$RUNNER_TEMP/qa-plan-manifest.json"
+          cat "$RUNNER_TEMP/qa-plan-summary.json" >> "$GITHUB_STEP_SUMMARY"
+          echo "Sanitized summary SHA-256: $summary_hash" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qa-plan-review-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/qa-plan-summary.json
+            ${{ runner.temp }}/qa-plan-manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
+  apply:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'apply' && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment: qa-aws
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - name: Validate the reviewed sanitized plan summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          PLAN_SUMMARY_SHA256: ${{ inputs.plan_summary_sha256 }}
+          IDENTITY_DIGEST: ${{ inputs.identity_digest }}
+          PATIENT_DIGEST: ${{ inputs.patient_digest }}
+          APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
+          CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]*$ && "$PLAN_SUMMARY_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PLAN_RUN_ID")"
+          jq -e --arg sha "$GITHUB_SHA" \
+            '.event == "workflow_dispatch" and .head_branch == "qa" and .head_sha == $sha and .conclusion == "success" and (.path | startswith(".github/workflows/terraform-qa.yml@"))' \
+            <<< "$run" >/dev/null
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.plan_run_id }}
+          name: qa-plan-review-${{ inputs.plan_run_id }}
+          path: ${{ runner.temp }}/qa-plan-review
+      - name: Verify summary receipt and immutability
+        env:
+          PLAN_SUMMARY_SHA256: ${{ inputs.plan_summary_sha256 }}
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
+          IDENTITY_DIGEST: ${{ inputs.identity_digest }}
+          PATIENT_DIGEST: ${{ inputs.patient_digest }}
+          APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
+          CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
+        run: |
+          set -euo pipefail
+          test "$(sha256sum "$RUNNER_TEMP/qa-plan-review/qa-plan-summary.json" | cut -d ' ' -f 1)" = "$PLAN_SUMMARY_SHA256"
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
+          ((${#active_services[@]} > 0))
+          active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          expected_images="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
+            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
+            | with_entries(select(.key as $key | ($active | index($key)) != null))
+          ')"
+          jq -e --arg summary "$PLAN_SUMMARY_SHA256" --arg sha "$GITHUB_SHA" --argjson expected "$expected_images" \
+            '.summary_sha256 == $summary and .source_sha == $sha and .images == $expected and .safe == true' \
+            "$RUNNER_TEMP/qa-plan-review/qa-plan-manifest.json" >/dev/null
+          jq -e '.safe == true and .sensitive_changes == false' "$RUNNER_TEMP/qa-plan-review/qa-plan-summary.json" >/dev/null
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Re-plan against the same state and apply only the matching safe summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
+          QA_PAGES_ORIGIN_SECRET: ${{ secrets.TF_VAR_qa_pages_origin_secret }}
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+          TF_VAR_authorized_account_id: ${{ vars.QA_AWS_ACCOUNT_ID }}
+          IDENTITY_DIGEST: ${{ inputs.identity_digest }}
+          PATIENT_DIGEST: ${{ inputs.patient_digest }}
+          APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
+          CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
+          PLAN_SUMMARY_SHA256: ${{ inputs.plan_summary_sha256 }}
+          DELEGATED: ${{ inputs.delegated }}
+          OPERATION_LOCK_TOKEN: ${{ inputs.operation_lock_token }}
+          OPERATION_LOCK_VERSION_ID: ${{ inputs.operation_lock_version_id }}
+          OPERATION_LOCK_ETAG: ${{ inputs.operation_lock_etag }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/qa-apply"
+          mkdir -m 700 -p "$work"
+          release_lock=false
+          if [[ "$DELEGATED" == true ]]; then
+            lock_token="$OPERATION_LOCK_TOKEN"
+            lock_version_id="$OPERATION_LOCK_VERSION_ID"
+            lock_etag="$OPERATION_LOCK_ETAG"
+            [[ "$lock_token" =~ ^[a-f0-9-]{36}$ && -n "$lock_version_id" && -n "$lock_etag" ]]
+          else
+            lock_token="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+            lock_json="$(pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket "$QA_TF_STATE_BUCKET" -Key alergoassist/qa-v2/operations.lock -Token "$lock_token" -Operation 'TerraformApply' -Origin 'github-actions' -RunId "$GITHUB_RUN_ID")"
+            lock_version_id="$(jq -er '.version_id // empty' <<< "$lock_json")"
+            lock_etag="$(jq -er '.etag // empty' <<< "$lock_json")"
+            release_lock=true
+          fi
+          cleanup() {
+            if [[ "$release_lock" == true ]]; then
+              pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release -Bucket "$QA_TF_STATE_BUCKET" -Key alergoassist/qa-v2/operations.lock -Token "$lock_token" -VersionId "$lock_version_id" -ETag "$lock_etag" || echo 'QA operation lock was retained; recover it explicitly with Inspect and Recover.' >&2
+            fi
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+          account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" || { echo 'AWS Academy QA credentials are expired or invalid.' >&2; exit 1; }
+          test -n "$QA_AWS_ACCOUNT_ID" && test "$account" = "$QA_AWS_ACCOUNT_ID"
+          QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$QA_CLUSTER_NAME" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
+          jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
+          if [[ "$(jq -r '(.load_balancer.qa_pages? // null) != null' <<< "$QA_DEPLOYMENT_JSON")" == true ]]; then
+            jq -e '.load_balancer.qa_pages.enable_execute_api == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null || {
+              echo 'Configured QA Pages requires the QA API Gateway execute endpoint to remain enabled.' >&2
+              exit 1
+            }
+          fi
+          if jq -e '.consultation_deployable == true' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            jq -e '.services[] | select(.key == "consultation" and .deployable == true)' .github/qa-services.json >/dev/null || {
+              echo 'Consultation deployment requires deployable=true in the QA catalog.' >&2
+              exit 1
+            }
+          fi
+          test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
+          if jq -e '.load_balancer.qa_pages != null' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then
+            test "${#QA_PAGES_ORIGIN_SECRET}" -eq 64 && [[ "$QA_PAGES_ORIGIN_SECRET" =~ ^[0-9a-f]{64}$ ]]
+            jq -n --arg secret "$QA_PAGES_ORIGIN_SECRET" '{qa_pages_origin_secret:$secret}' > "$work/origin-secret.tfvars.json"
+            chmod 600 "$work/origin-secret.tfvars.json"
+            secret_var_file=( -var-file="$work/origin-secret.tfvars.json" )
+          else
+            secret_var_file=()
+          fi
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
+          ((${#active_services[@]} > 0))
+          active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
+            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
+            | with_entries(select(.key as $key | ($active | index($key)) != null))
+          ')"
+          jq -e --argjson active "$active_keys" '(. | keys | sort) == $active and all(.[]; (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images_json" >/dev/null
+          jq --argjson images "$images_json" \
+            '.images = $images' \
+            <<< "$QA_DEPLOYMENT_JSON" | jq '{deployment:.}' > "$work/qa.tfvars.json"
+          terraform -chdir=infrastructure/terraform/environments/qa init -input=false -lockfile=readonly \
+            -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
+          state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
+          expected_state="$(jq -c '.state' "$RUNNER_TEMP/qa-plan-review/qa-plan-manifest.json")"
+          test "$state_meta" = "$expected_state" || { echo 'Remote Terraform state changed after the reviewed summary; generate a fresh plan.' >&2; exit 1; }
+          terraform -chdir=infrastructure/terraform/environments/qa plan -input=false -no-color \
+            -var-file="$work/qa.tfvars.json" "${secret_var_file[@]}" -out="$work/qa.tfplan"
+          planned_state_meta="$(terraform -chdir=infrastructure/terraform/environments/qa state pull | jq -c '{lineage,serial}')"
+          test "$planned_state_meta" = "$expected_state" || { echo 'Remote Terraform state changed while recreating the reviewed plan; stop and generate a fresh plan.' >&2; exit 1; }
+          terraform -chdir=infrastructure/terraform/environments/qa show -json "$work/qa.tfplan" > "$work/plan.json"
+          validator_mode=manual
+          if jq -e '.qa_mode == "inactive"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null; then validator_mode=manual-inactive; fi
+          node scripts/ci/validate-qa-ecs-plan.mjs "$work/plan.json" \
+            <(printf '%s' "$images_json") <(printf '%s' "$active_keys") "$validator_mode" > "$work/validated-ecs.json"
+          node scripts/ci/summarize-qa-plan.mjs "$work/plan.json" "$work/validated-ecs.json" > "$work/summary.json"
+          test "$(sha256sum "$work/summary.json" | cut -d ' ' -f 1)" = "$PLAN_SUMMARY_SHA256"
+          jq -e '.safe == true and .sensitive_changes == false' "$work/summary.json" >/dev/null
+          node scripts/ci/qa-release-freshness.mjs -- terraform -chdir=infrastructure/terraform/environments/qa apply -input=false -no-color -auto-approve "$work/qa.tfplan"
+          aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
+          registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          image_args=()
+          while IFS= read -r service; do
+            image_args+=("$service=$(jq -r --arg service "$service" --arg registry "$registry" '.[$service] | $registry + "/" + .repository + "@" + .digest' <<< "$images_json")")
+          done < <(jq -r '.[]' <<< "$active_keys")
+          QA_CLUSTER_NAME="$QA_CLUSTER_NAME" bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"

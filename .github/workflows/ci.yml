@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [release/patient-appointment, release/identity, qa, main]
+    branches: ['release/**', qa, main]
   push:
     branches: [release/patient-appointment, release/identity, qa, main]
 
