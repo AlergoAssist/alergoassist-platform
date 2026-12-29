@@ -67,6 +67,16 @@ function Wait-Healthy {
     throw 'The isolated E2E stack did not become healthy.'
 }
 
+function Wait-RabbitHealthy {
+    for ($i = 0; $i -lt 36; $i++) {
+        $rows = @(docker compose @composeArgs ps appointment-rabbitmq --format json | ConvertFrom-Json)
+        if ($rows.Count -eq 1 -and $rows[0].Health -eq 'healthy') { return }
+        Start-Sleep -Seconds 5
+    }
+    docker compose @composeArgs ps appointment-rabbitmq
+    throw 'RabbitMQ did not become healthy before the remaining E2E services started.'
+}
+
 function New-E2eKeys {
     $source = Join-Path $clientDirectory 'E2eKeyGenerator.java'
     $javaSource = @'
@@ -183,7 +193,8 @@ function Invoke-FrontendBrowser {
     param([string]$AppointmentId, [string]$DoctorPassword, [string]$AssistantPassword)
     $source = Join-Path $clientDirectory 'ms04-frontend-e2e.cjs'
     $code = @'
-const { chromium } = require('@playwright/test');
+const path = require('path');
+const { chromium } = require(require.resolve('@playwright/test', { paths: [path.join(process.cwd(), 'frontend')] }));
 const appointmentId = process.env.MS04_E2E_APPOINTMENT_ID;
 const doctorPassword = process.env.MS04_E2E_DOCTOR_PASSWORD;
 const assistantPassword = process.env.MS04_E2E_ASSISTANT_PASSWORD;
@@ -193,7 +204,7 @@ const assistantPassword = process.env.MS04_E2E_ASSISTANT_PASSWORD;
   const signIn = async (username, password) => {
     await page.goto('http://127.0.0.1:5173/iniciar-sesion');
     await page.getByLabel('Nombre de usuario').fill(username);
-    await page.getByLabel('Contraseña').fill(password);
+    await page.getByRole('textbox', { name: 'Contraseña' }).fill(password);
     await page.getByRole('button', { name: 'Iniciar sesión' }).click();
     await page.waitForURL('http://127.0.0.1:5173/');
   };
@@ -210,8 +221,9 @@ const assistantPassword = process.env.MS04_E2E_ASSISTANT_PASSWORD;
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Finalizar consulta' }).click();
   await page.getByText('Consulta finalizada. Solo lectura.').waitFor();
-  if (await page.locator('textarea:disabled').count() !== 6) throw new Error('Completed consultation is not read-only');
+  if (await page.locator('textarea').count() !== 0 || (await page.getByText('Consulta finalizada. Solo lectura.').count()) !== 1) throw new Error('Completed consultation is not read-only');
   await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+  await page.waitForURL('http://127.0.0.1:5173/iniciar-sesion');
   await signIn('e2e-assistant', assistantPassword);
   await page.goto(`http://127.0.0.1:5173/citas/${appointmentId}/consulta`);
   if ((await page.locator('textarea').count()) !== 0 || (await page.getByRole('alert').count()) === 0) throw new Error('Assistant was not denied clinical access');
@@ -277,9 +289,12 @@ try {
         [Text.UTF8Encoding]::new($false))
     & docker compose @composeArgs config --quiet
     if ($LASTEXITCODE -ne 0) { throw 'The isolated Compose configuration is invalid.' }
+    Invoke-Compose @('up', '-d', '--wait', 'appointment-rabbitmq')
+    Wait-RabbitHealthy
     Invoke-Compose @('up', '-d', '--wait')
     $composeStarted = $true
     Wait-Healthy
+    Invoke-Compose @('exec', '-T', 'appointment-kafka', '/opt/kafka/bin/kafka-topics.sh', '--bootstrap-server', 'localhost:9092', '--create', '--if-not-exists', '--topic', 'consultation.events.v1', '--partitions', '1', '--replication-factor', '1')
     Write-Output 'STACK healthy'
 
     $identity = 'http://127.0.0.1:18081'
@@ -329,14 +344,16 @@ try {
     $outbox | ForEach-Object { Write-Output "OUTBOX $_" }
     $eventFound = $false
     for ($i = 0; $i -lt 12 -and -not $eventFound; $i++) {
-        $events = @(docker compose @composeArgs exec -T appointment-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic consultation.events.v1 --from-beginning --timeout-ms 2000 2>$null)
+        $events = @(docker compose @composeArgs exec -T appointment-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic consultation.events.v1 --from-beginning --timeout-ms 5000 --max-messages 1 2>$null)
         if (($events -join "`n") -match 'ConsultationCompleted') { $eventFound = $true; Write-Output 'KAFKA ConsultationCompleted received' }
         if (-not $eventFound) { Start-Sleep -Seconds 1 }
     }
     if (-not $eventFound) { throw 'Kafka consumer did not receive ConsultationCompleted.' }
     Write-Output 'E2E PASS'
 } finally {
-    if ($composeStarted -and -not $KeepContainers) { docker compose @composeArgs stop --timeout 30 | Out-Null }
+    if ($composeStarted -and -not $KeepContainers) {
+        try { docker compose @composeArgs down --volumes --remove-orphans --timeout 30 | Out-Null } catch { Write-Warning "Could not fully remove the temporary Compose resources: $($_.Exception.Message)" }
+    }
     $adminPassword = $null
     $dbPasswords = $null
     Remove-Item Env:MS04_E2E_SECRET_DIR, Env:MS04_E2E_VOLUME_PREFIX, Env:MS04_E2E_IDENTITY_DB_PASSWORD, Env:MS04_E2E_PATIENT_DB_PASSWORD, Env:MS04_E2E_APPOINTMENT_DB_PASSWORD, Env:MS04_E2E_CONSULTATION_DB_PASSWORD, Env:MS04_E2E_RABBIT_PASSWORD -ErrorAction SilentlyContinue

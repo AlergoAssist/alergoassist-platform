@@ -23,6 +23,9 @@ param(
     [ValidatePattern('^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$')]
     [string]$DnsSuffix = 'alergoassist.internal',
 
+    [ValidateSet('identity', 'patient', 'appointment', 'consultation')]
+    [string[]]$Services = @('identity', 'patient', 'appointment'),
+
     [switch]$PromptForActiveDirectory
 )
 
@@ -422,7 +425,7 @@ $certificates = Join-Path $resolvedOutput 'certificates'
 $private = Join-Path $resolvedOutput 'private'
 $material = Join-Path $resolvedOutput 'material'
 $sharedMaterial = Join-Path $material 'shared'
-foreach ($directory in @($certificates, $private, $sharedMaterial, (Join-Path $material 'identity'), (Join-Path $material 'patient'), (Join-Path $material 'appointment'))) {
+foreach ($directory in @($certificates, $private, $sharedMaterial) + @($Services | ForEach-Object { Join-Path $material $_ })) {
     [IO.Directory]::CreateDirectory($directory) | Out-Null
 }
 
@@ -442,41 +445,59 @@ if ($null -eq $caCertificate -and $null -eq $caKey) {
 }
 Assert-CaCertificate -Path $caCertificate
 
-$jwtPrivate = Copy-IfMissing -Target (Join-Path $private 'jwt-private.pem') -Candidates @((Join-Path $SourceDirectory 'qa-jwt-private.pem')) -Protect
 $jwtPublic = Copy-IfMissing -Target (Join-Path $sharedMaterial 'jwt_public_pem') -Candidates @((Join-Path $SourceDirectory 'qa-jwt-public.pem')) -Protect
-if ($null -eq $jwtPrivate -and $null -eq $jwtPublic) {
-    $jwtPrivate = Join-Path $private 'jwt-private.pem'
-    $jwtPublic = Join-Path $sharedMaterial 'jwt_public_pem'
-    Invoke-Native -Command (Get-OpenSslCommand) -Arguments @('genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:3072', '-out', $jwtPrivate) -FailureMessage 'Unable to generate the Identity JWT private key.'
-    Protect-File -Path $jwtPrivate
-    Invoke-Native -Command (Get-OpenSslCommand) -Arguments @('pkey', '-in', $jwtPrivate, '-pubout', '-out', $jwtPublic) -FailureMessage 'Unable to derive the Identity JWT public key.'
-    Protect-File -Path $jwtPublic
-} elseif ($null -eq $jwtPrivate -or $null -eq $jwtPublic) {
-    throw 'The QA JWT key pair is incomplete. Stop instead of rotating either key.'
+if ($Services -contains 'identity') {
+    $jwtPrivate = Copy-IfMissing -Target (Join-Path $private 'jwt-private.pem') -Candidates @((Join-Path $SourceDirectory 'qa-jwt-private.pem')) -Protect
+    if ($null -eq $jwtPrivate -and $null -eq $jwtPublic) {
+        $jwtPrivate = Join-Path $private 'jwt-private.pem'
+        $jwtPublic = Join-Path $sharedMaterial 'jwt_public_pem'
+        Invoke-Native -Command (Get-OpenSslCommand) -Arguments @('genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:3072', '-out', $jwtPrivate) -FailureMessage 'Unable to generate the Identity JWT private key.'
+        Protect-File -Path $jwtPrivate
+        Invoke-Native -Command (Get-OpenSslCommand) -Arguments @('pkey', '-in', $jwtPrivate, '-pubout', '-out', $jwtPublic) -FailureMessage 'Unable to derive the Identity JWT public key.'
+        Protect-File -Path $jwtPublic
+    } elseif ($null -eq $jwtPrivate -or $null -eq $jwtPublic) {
+        throw 'The QA JWT key pair is incomplete. Stop instead of rotating either key.'
+    }
+    Write-ProtectedText -Path (Join-Path (Join-Path $material 'identity') 'jwt_private_pem') -Value ([IO.File]::ReadAllText($jwtPrivate))
+} elseif ($null -eq $jwtPublic) {
+    throw 'The existing QA JWT public key is required for a service-only material preparation.'
 }
-Write-ProtectedText -Path (Join-Path (Join-Path $material 'identity') 'jwt_private_pem') -Value ([IO.File]::ReadAllText($jwtPrivate))
 
 $rdsCa = Join-Path $sharedMaterial 'rds_ca_pem'
 if (-not (Test-Path -LiteralPath $rdsCa -PathType Leaf)) { Copy-Item -LiteralPath $RdsCaPath -Destination $rdsCa }
 Protect-File -Path $rdsCa
 
 $serviceCertificates = @{}
-foreach ($service in @('identity', 'patient', 'appointment')) {
+foreach ($service in $Services) {
     $hostname = "$service.qa.$DnsSuffix"
     $serviceCertificates[$service] = Ensure-ServerCertificate -Service $service -DnsName $hostname -CaCertificate $caCertificate -CaKey $caKey -CaPassword $caPassword -CertificateDirectory $certificates -PrivateDirectory $private
     Export-Pkcs12Material -Service $service -Certificate $serviceCertificates[$service].Certificate -Key $serviceCertificates[$service].Key -CaCertificate $caCertificate -ExistingP12 (Join-Path $SourceDirectory "$service-server.p12") -ExistingPasswordFile (Join-Path $SourceDirectory "$service-keystore-password.dpapi") -PrivateDirectory $private -MaterialDirectory $material
 }
 
-$appointmentTrust = Join-Path (Join-Path $material 'appointment') 'identity_tls_truststore_b64'
-Export-TruststoreMaterial -Name 'appointment-identity' -Certificate $caCertificate -ExistingP12 (Join-Path $SourceDirectory 'patient-identity-trust.p12') -ExistingPasswordFile (Join-Path $SourceDirectory 'patient-keystore-password.dpapi') -PrivateDirectory $private -MaterialPath $appointmentTrust -Alias 'alergoassist-qa-ca'
+foreach ($trustTarget in @(
+    if ($Services -contains 'appointment') { [pscustomobject]@{ Service = 'appointment'; Field = 'identity_tls_truststore_b64'; Name = 'appointment-identity' } }
+    if ($Services -contains 'consultation') { [pscustomobject]@{ Service = 'consultation'; Field = 'appointment_tls_truststore_b64'; Name = 'consultation-appointment' } }
+)) {
+    $trustMaterial = Join-Path (Join-Path $material $trustTarget.Service) $trustTarget.Field
+    Export-TruststoreMaterial -Name $trustTarget.Name -Certificate $caCertificate -ExistingP12 (Join-Path $SourceDirectory 'patient-identity-trust.p12') -ExistingPasswordFile (Join-Path $SourceDirectory 'patient-keystore-password.dpapi') -PrivateDirectory $private -MaterialPath $trustMaterial -Alias 'alergoassist-qa-ca'
+}
+
+if ($Services -contains 'consultation') {
+    $consultationCertificate = $serviceCertificates.consultation
+    Write-ProtectedText -Path (Join-Path (Join-Path $material 'consultation') 'grpc_certificate_pem') -Value ([IO.File]::ReadAllText($consultationCertificate.Certificate))
+    Write-ProtectedText -Path (Join-Path (Join-Path $material 'consultation') 'grpc_private_key_pem') -Value ([IO.File]::ReadAllText($consultationCertificate.Key))
+    Write-ProtectedText -Path (Join-Path (Join-Path $material 'consultation') 'consultation_grpc_ca_pem') -Value ([IO.File]::ReadAllText($caCertificate))
+}
 
 $adP12 = Join-Path $ActiveDirectoryDirectory 'alergoassist-ad-truststore.p12'
 $adPasswordFile = Join-Path $ActiveDirectoryDirectory 'truststore-password.txt'
-if (-not (Test-Path -LiteralPath $adP12 -PathType Leaf)) { throw 'An existing Active Directory truststore is required.' }
-$adTrustMaterial = Join-Path (Join-Path $material 'identity') 'ad_truststore_b64'
-Export-TruststoreMaterial -Name 'active-directory' -Certificate (Join-Path $ActiveDirectoryDirectory 'alergoassist-ldaps.cer') -ExistingP12 $adP12 -ExistingPasswordFile $adPasswordFile -PrivateDirectory $private -MaterialPath $adTrustMaterial -Alias 'alergoassist-ad'
+if ($Services -contains 'identity') {
+    if (-not (Test-Path -LiteralPath $adP12 -PathType Leaf)) { throw 'An existing Active Directory truststore is required.' }
+    $adTrustMaterial = Join-Path (Join-Path $material 'identity') 'ad_truststore_b64'
+    Export-TruststoreMaterial -Name 'active-directory' -Certificate (Join-Path $ActiveDirectoryDirectory 'alergoassist-ldaps.cer') -ExistingP12 $adP12 -ExistingPasswordFile $adPasswordFile -PrivateDirectory $private -MaterialPath $adTrustMaterial -Alias 'alergoassist-ad'
+}
 
-if ($PromptForActiveDirectory) {
+if ($PromptForActiveDirectory -and $Services -contains 'identity') {
     $principal = Read-Host -Prompt 'Active Directory bind principal'
     $password = Read-Password -Prompt 'Active Directory bind password'
     Write-ProtectedText -Path (Join-Path (Join-Path $material 'identity') 'ad_bind_principal') -Value $principal

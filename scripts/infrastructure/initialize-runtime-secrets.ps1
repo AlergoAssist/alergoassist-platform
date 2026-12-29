@@ -24,7 +24,10 @@ param(
     [switch]$RemoveIdentityBootstrapPassword,
 
     [ValidatePattern('^[a-z0-9-]+$')]
-    [string]$AwsRegion = 'us-east-1'
+    [string]$AwsRegion = 'us-east-1',
+
+    [ValidateSet('identity', 'patient', 'appointment', 'consultation')]
+    [string[]]$Services = @('identity', 'patient', 'appointment', 'consultation')
 )
 
 Set-StrictMode -Version Latest
@@ -190,6 +193,7 @@ $requiredFields = [ordered]@{
     identity    = @('db_password', 'jwt_public_pem', 'rds_ca_pem', 'server_keystore_b64', 'server_keystore_password', 'jwt_private_pem', 'ad_truststore_b64', 'ad_truststore_password', 'ad_bind_principal', 'ad_bind_password')
     patient     = @('db_password', 'jwt_public_pem', 'rds_ca_pem', 'server_keystore_b64', 'server_keystore_password')
     appointment = @('db_password', 'jwt_public_pem', 'rds_ca_pem', 'server_keystore_b64', 'server_keystore_password', 'identity_tls_truststore_b64', 'identity_tls_truststore_password')
+    consultation = @('db_password', 'jwt_public_pem', 'rds_ca_pem', 'server_keystore_b64', 'server_keystore_password', 'appointment_tls_truststore_b64', 'grpc_certificate_pem', 'grpc_private_key_pem', 'consultation_grpc_ca_pem')
 }
 if ($PatientIdentityPrivateCa) {
     $requiredFields.patient += @('identity_tls_truststore_b64', 'identity_tls_truststore_password')
@@ -206,7 +210,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Unable to read Terraform handoff. No secret operation was attempted.' }
     $handoff = ($handoffJson -join "`n") | ConvertFrom-Json
 
-    foreach ($service in $requiredFields.Keys) {
+    foreach ($service in $Services) {
         $secretArn = [string]$handoff.runtime_secret_arns.PSObject.Properties[$service].Value
         if ($secretArn -notmatch '^arn:aws:secretsmanager:[^:]+:[0-9]{12}:secret:.+$') {
             throw "Incomplete runtime secret ARN for $service. No secret operation was attempted."
