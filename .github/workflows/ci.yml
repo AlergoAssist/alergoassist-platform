@@ -50,7 +50,7 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
 
           changed="$(git diff --name-only "$base" "$HEAD_SHA")"
-          if grep -Eq '^(backend/pom.xml|backend/services/|tests/functional/identity/|tests/functional/patient/|scripts/testing/run-identity-functional)' <<< "$changed"; then
+          if grep -Eq '^(backend/pom.xml|backend/services/|tests/functional/identity/|tests/functional/patient/|scripts/testing/run-identity-functional|scripts/ci/|\.github/qa-services\.json$|\.github/workflows/)' <<< "$changed"; then
             echo 'backend=true' >> "$GITHUB_OUTPUT"
           else
             echo 'backend=false' >> "$GITHUB_OUTPUT"
@@ -65,7 +65,7 @@ jobs:
           else
             echo 'appointment=false' >> "$GITHUB_OUTPUT"
           fi
-          if grep -Eq '^(frontend/|package\.json$|package-lock\.json$|turbo\.json$)' <<< "$changed"; then
+          if grep -Eq '^(frontend/|package\.json$|package-lock\.json$|turbo\.json$|scripts/ci/|\.github/qa-services\.json$|\.github/workflows/)' <<< "$changed"; then
             echo 'frontend=true' >> "$GITHUB_OUTPUT"
           else
             echo 'frontend=false' >> "$GITHUB_OUTPUT"
@@ -106,6 +106,14 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: backend/**/pom.xml
+      - name: Authenticate Docker Hub for Testcontainers
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$DOCKERHUB_USERNAME" && test -n "$DOCKERHUB_TOKEN"
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
       - name: Select changed backend modules
         id: modules
         shell: bash
@@ -312,3 +320,20 @@ jobs:
             exit 1
           }
           echo "Frontend build and validation passed."
+
+  deploy-qa:
+    if: >-
+      ${{ !cancelled() &&
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/qa' &&
+          needs.backend_validation.result == 'success' &&
+          needs.frontend.result == 'success' }}
+    needs: [backend_validation, frontend]
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+    uses: ./.github/workflows/cd-qa.yml
+    with:
+      baseline_recovery: ${{ contains(github.event.head_commit.message, '[qa-baseline]') }}
+    secrets: inherit

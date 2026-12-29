@@ -1,0 +1,52 @@
+name: Release Please
+
+on:
+  schedule:
+    - cron: '0 14 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: alergoassist-release-preparation
+  cancel-in-progress: false
+
+jobs:
+  cadence:
+    if: github.ref == 'refs/heads/main' && vars.RELEASE_AUTOMATION_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      eligible: ${{ steps.cadence.outputs.eligible }}
+    steps:
+      - name: Check the quincenal cadence
+        id: cadence
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo 'eligible=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          week="$(date -u +%V)"
+          if (( 10#$week % 2 == 0 )); then
+            echo 'eligible=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'eligible=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: cadence
+    if: needs.cadence.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          # A PAT is required so the published release event can start release-artifacts.yml.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          release-type: node
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

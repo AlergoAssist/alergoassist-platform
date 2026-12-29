@@ -1,0 +1,1196 @@
+name: Publish and deploy QA
+
+on:
+  workflow_call:
+    inputs:
+      baseline_recovery:
+        type: boolean
+        required: false
+        default: false
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Application to build and deploy
+        type: choice
+        options: [none, baseline, both, identity, patient, appointment, consultation]
+        default: none
+      publish_web:
+        description: Publish the QA frontend to its S3 Website
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+  deployments: write
+
+env:
+  AWS_REGION: us-east-1
+  QA_AWS_ACCOUNT_ID: ${{ vars.QA_AWS_ACCOUNT_ID }}
+  SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+
+concurrency:
+  group: alergoassist-qa-operations
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/qa' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    outputs:
+      eligible: ${{ steps.prepare.outputs.eligible }}
+      skip: ${{ steps.prepare.outputs.skip }}
+      backend_services: ${{ steps.prepare.outputs.backend_services }}
+      terraform_services: ${{ steps.prepare.outputs.terraform_services }}
+      frontend: ${{ steps.prepare.outputs.frontend }}
+      infrastructure: ${{ steps.prepare.outputs.infrastructure }}
+      baseline_sha: ${{ steps.prepare.outputs.baseline_sha }}
+      baseline_images: ${{ steps.prepare.outputs.baseline_images }}
+      baseline_recordable: ${{ steps.prepare.outputs.baseline_recordable }}
+      publish_eligible: ${{ steps.prepare.outputs.publish_eligible }}
+      deploy_eligible: ${{ steps.prepare.outputs.deploy_eligible }}
+      build_services: ${{ steps.prepare.outputs.build_services }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select affected components and enforce release gates
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          REQUESTED_SERVICE: ${{ inputs.service }}
+          REQUESTED_PAGES: ${{ inputs.publish_web }}
+          QA_PUBLISH_ENABLED: ${{ vars.QA_PUBLISH_ENABLED }}
+          QA_RELEASE_ENABLED: ${{ vars.QA_RELEASE_ENABLED }}
+          QA_PAGES_ENABLED: ${{ vars.QA_PAGES_ENABLED }}
+          QA_DEPLOY_APPROVER: ${{ vars.QA_DEPLOY_APPROVER }}
+          QA_PAGES_APPROVER: ${{ vars.QA_PAGES_APPROVER }}
+          BASELINE_RECOVERY: ${{ inputs.baseline_recovery }}
+        run: |
+          set -euo pipefail
+          emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
+          services='[]'
+          build_services='[]'
+          terraform_services='[]'
+          frontend=false
+          infrastructure=false
+          baseline_sha=''
+          baseline_images='{}'
+          baseline_valid=true
+          baseline_recordable=false
+          publish_eligible=false
+          deploy_eligible=false
+          initial_publication=false
+          required_baseline_keys="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+          baseline_is_valid() {
+            jq -e --argjson required "$required_baseline_keys" '
+              type == "object" and
+              (keys | sort) == $required and
+              all(.[];
+                (.repository | test("^[a-z0-9]+([._/-][a-z0-9]+)*$")) and
+                (.digest | test("^sha256:[a-f0-9]{64}$")))
+            ' <<< "$baseline_images" >/dev/null
+          }
+          if [[ "$BASELINE_RECOVERY" == true ]]; then
+            emit eligible false
+            emit skip true
+            emit backend_services '[]'
+            emit terraform_services '[]'
+            emit frontend false
+            emit infrastructure false
+            emit baseline_sha ''
+            emit baseline_images '{}'
+            emit baseline_recordable false
+            emit publish_eligible false
+            emit deploy_eligible false
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/qa ]]
+            current_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/qa" --jq '.commit.sha')"
+            [[ "$current_sha" == "$GITHUB_SHA" ]] || { echo 'Manual recovery must target the current qa commit.' >&2; exit 1; }
+            [[ "$REQUESTED_SERVICE" != none || "$REQUESTED_PAGES" == true ]] || {
+              echo 'Manual recovery selected no component.' >&2
+              exit 1
+            }
+            [[ "$REQUESTED_SERVICE" == none || ( "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" == true && "$GITHUB_ACTOR" == "$QA_DEPLOY_APPROVER" ) ]] || {
+              echo 'ECR/ECS recovery is blocked by its gate or configured approver.' >&2
+              exit 1
+            }
+            [[ "$REQUESTED_PAGES" != true || ( "$QA_PAGES_ENABLED" == true && "$GITHUB_ACTOR" == "$QA_PAGES_APPROVER" ) ]] || {
+              echo 'Pages recovery is blocked by its gate or configured approver.' >&2
+              exit 1
+            }
+            ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
+            [[ "$ci_success" == true ]] || { echo 'The exact QA commit has no successful CI run.' >&2; exit 1; }
+            if [[ "$REQUESTED_SERVICE" == baseline ]]; then
+              emit eligible false
+              emit skip true
+              emit backend_services '[]'
+              emit terraform_services '[]'
+              emit frontend false
+              emit infrastructure false
+              emit baseline_sha ''
+              emit baseline_images '{}'
+              emit baseline_recordable false
+              emit publish_eligible false
+              emit deploy_eligible false
+              exit 0
+            fi
+            case "$REQUESTED_SERVICE" in
+              none) services='[]' ;;
+              both) services='["identity","patient"]' ;;
+              identity) services='["identity"]' ;;
+              patient) services='["patient"]' ;;
+              appointment) services='["appointment"]' ;;
+              consultation) services='["consultation"]' ;;
+              *) exit 1 ;;
+            esac
+            build_services="$services"
+            frontend="$REQUESTED_PAGES"
+            deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
+            for deployment_id in $deployment_ids; do
+              status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+              if [[ "$status" == success ]]; then
+                deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id")"
+                baseline_sha="$(jq -r '.sha' <<< "$deployment")"
+                baseline_images="$(jq -c '.payload.images // {}' <<< "$deployment")"
+                break
+              fi
+            done
+            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! baseline_is_valid; then
+              if [[ "$REQUESTED_SERVICE" == both && "$REQUESTED_PAGES" == true ]]; then
+                baseline_sha=''
+                baseline_images='{}'
+                baseline_recordable=true
+                echo 'No release baseline exists; this owner-approved bootstrap will publish and deploy both services and Pages.' >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo 'No release baseline exists. Bootstrap recovery must select both services and Pages so no existing digest is guessed.' >&2
+                exit 1
+              fi
+            fi
+          else
+            branch_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/qa" --jq '.commit.sha')"
+            if [[ "$branch_sha" != "$GITHUB_SHA" ]]; then
+              echo 'A newer commit is already on qa; this queued run will not deploy an older revision.' >> "$GITHUB_STEP_SUMMARY"
+              emit eligible false
+              emit skip true
+              emit backend_services '[]'
+              emit terraform_services '[]'
+              emit frontend false
+              emit infrastructure false
+              emit baseline_sha ''
+              emit baseline_images '{}'
+              emit baseline_recordable false
+              emit publish_eligible false
+              emit deploy_eligible false
+              exit 0
+            fi
+            deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
+            for deployment_id in $deployment_ids; do
+              status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+              if [[ "$status" == success ]]; then
+                deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id")"
+                baseline_sha="$(jq -r '.sha' <<< "$deployment")"
+                baseline_images="$(jq -c '.payload.images // {}' <<< "$deployment")"
+                break
+              fi
+            done
+            baseline_valid=true
+            if [[ ! "$baseline_sha" =~ ^[a-f0-9]{40}$ ]] || ! baseline_is_valid; then
+              if [[ ! "$PUSH_BEFORE" =~ ^[a-f0-9]{40}$ ]]; then
+                if [[ "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" != true ]]; then
+                  services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                  build_services="$services"
+                  terraform_services='[]'
+                  frontend=false
+                  infrastructure=false
+                  baseline_sha=''
+                  baseline_images='{}'
+                  baseline_valid=false
+                  baseline_recordable=false
+                  initial_publication=true
+                  echo 'No QA release baseline exists and the push event has no usable previous SHA; publishing the complete deployable catalog without enabling deployment or recording a release.' >> "$GITHUB_STEP_SUMMARY"
+                else
+                  echo 'No QA release baseline exists and the push event has no usable previous SHA; no deployment will be selected.' >> "$GITHUB_STEP_SUMMARY"
+                  emit eligible false
+                  emit skip true
+                  emit backend_services '[]'
+                  emit terraform_services '[]'
+                  emit frontend false
+                  emit infrastructure false
+                  emit baseline_sha ''
+                  emit baseline_images '{}'
+                  emit baseline_recordable false
+                  emit publish_eligible false
+                  emit deploy_eligible false
+                  exit 0
+                fi
+              fi
+              if [[ "$initial_publication" != true ]]; then
+                baseline_sha="$PUSH_BEFORE"
+                baseline_images='{}'
+                baseline_valid=false
+              fi
+            fi
+            if [[ "$initial_publication" != true ]]; then
+              detected="$(node scripts/ci/qa-service-catalog.mjs .github/qa-services.json --detect "$baseline_sha" "$GITHUB_SHA")"
+              services="$(jq -c '.services' <<< "$detected")"
+              build_services="$services"
+              runtime_services="$(jq -c '.runtimeServices // []' <<< "$detected")"
+              frontend="$(jq -r '.frontend' <<< "$detected")"
+              infrastructure="$(jq -r '.infrastructure' <<< "$detected")"
+              if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$runtime_services")" != 0 ]]; then
+                services="$(jq -cn --argjson selected "$services" --argjson runtime "$runtime_services" '$selected + $runtime | unique | sort')"
+                echo "Runtime configuration changed; ECS revisions selected for: $(jq -r 'join(",")' <<< "$runtime_services")." >> "$GITHUB_STEP_SUMMARY"
+              fi
+              terraform_services="$services"
+              if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$terraform_services")" == 0 ]]; then
+                terraform_services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+              fi
+              if [[ "$infrastructure" == true && "$(jq -r 'length' <<< "$services")" != 0 ]]; then
+                terraform_services='[]'
+                echo 'Application changes detected with accumulated infrastructure changes; a no-op Terraform preflight is required before ECS deployment.' >> "$GITHUB_STEP_SUMMARY"
+              fi
+              if [[ "$baseline_valid" == false ]]; then
+                if [[ "$(jq -r 'length' <<< "$services")" == 0 && "$QA_PUBLISH_ENABLED" == true && "$QA_RELEASE_ENABLED" != true ]]; then
+                  services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                  build_services="$services"
+                  terraform_services='[]'
+                  baseline_sha=''
+                  baseline_recordable=false
+                  initial_publication=true
+                  echo 'No valid QA release baseline exists and no service changes were detected; publishing the complete deployable catalog without enabling deployment or recording a release.' >> "$GITHUB_STEP_SUMMARY"
+                fi
+                if [[ "$(jq -r 'length' <<< "$services")" != 0 ]]; then
+                  if [[ "$QA_PUBLISH_ENABLED" != true ]]; then
+                    echo 'No valid QA release baseline exists; publication requires QA_PUBLISH_ENABLED=true.' >> "$GITHUB_STEP_SUMMARY"
+                    emit eligible false
+                    emit skip true
+                    emit backend_services '[]'
+                    emit terraform_services '[]'
+                    emit frontend false
+                    emit infrastructure false
+                    emit baseline_sha ''
+                    emit baseline_images '{}'
+                    emit baseline_recordable false
+                    emit publish_eligible false
+                    emit deploy_eligible false
+                    exit 0
+                  fi
+                  services="$(jq -c '[.services[] | select(.deployable != false) | .key] | sort' .github/qa-services.json)"
+                  terraform_services='[]'
+                  baseline_recordable=false
+                  initial_publication=true
+                  echo 'No valid QA release baseline exists; publishing the complete deployable catalog without enabling deployment or recording a release.' >> "$GITHUB_STEP_SUMMARY"
+                fi
+                if [[ ( "$frontend" != true || "$infrastructure" == true ) && "$initial_publication" != true ]]; then
+                  echo 'No valid QA release baseline exists; backend or infrastructure changes require explicit baseline recovery before deployment.' >> "$GITHUB_STEP_SUMMARY"
+                  emit eligible false
+                  emit skip true
+                  emit backend_services '[]'
+                  emit terraform_services '[]'
+                  emit frontend false
+                  emit infrastructure false
+                  emit baseline_sha ''
+                  emit baseline_images '{}'
+                  emit baseline_recordable false
+                  emit publish_eligible false
+                  emit deploy_eligible false
+                  exit 0
+                fi
+                if [[ "$initial_publication" != true ]]; then
+                  baseline_sha=''
+                  echo 'No valid QA release baseline exists; frontend-only publication is allowed, but no backend baseline will be recorded.' >> "$GITHUB_STEP_SUMMARY"
+                fi
+              elif [[ "$infrastructure" == true && ( "$(jq -r 'length' <<< "$services")" != 0 || "$frontend" == true ) ]]; then
+                echo 'Terraform source changed since the last release; the protected Terraform preflight will validate the plan before any apply or release marker.' >> "$GITHUB_STEP_SUMMARY"
+              fi
+              if [[ "$(jq -r 'length' <<< "$services")" != 0 && "$QA_PUBLISH_ENABLED" != true ]]; then
+                echo 'Automatic ECR delivery is safely skipped: QA_PUBLISH_ENABLED must be true.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services "$services"
+                emit terraform_services "$terraform_services"
+                emit frontend "$frontend"
+                emit infrastructure "$infrastructure"
+                emit baseline_sha "$baseline_sha"
+                emit baseline_images "$baseline_images"
+                emit baseline_recordable "$baseline_valid"
+                emit publish_eligible false
+                emit deploy_eligible false
+                exit 0
+              fi
+              if [[ "$frontend" == true && "$QA_RELEASE_ENABLED" != true ]]; then
+                echo 'Automatic Pages delivery is safely skipped: QA_RELEASE_ENABLED must allow the Terraform no-op preflight.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services "$services"
+                emit terraform_services "$terraform_services"
+                emit frontend "$frontend"
+                emit infrastructure "$infrastructure"
+                emit baseline_sha "$baseline_sha"
+                emit baseline_images "$baseline_images"
+                emit baseline_recordable "$baseline_valid"
+                emit publish_eligible false
+                emit deploy_eligible false
+                exit 0
+              fi
+              if [[ "$frontend" == true && "$QA_PAGES_ENABLED" != true ]]; then
+                echo 'Automatic Pages delivery is safely skipped: QA_PAGES_ENABLED must be true.' >> "$GITHUB_STEP_SUMMARY"
+                emit eligible false
+                emit skip true
+                emit backend_services "$services"
+                emit terraform_services "$terraform_services"
+                emit frontend "$frontend"
+                emit infrastructure "$infrastructure"
+                emit baseline_sha "$baseline_sha"
+                emit baseline_images "$baseline_images"
+                emit baseline_recordable "$baseline_valid"
+                emit publish_eligible false
+                emit deploy_eligible false
+                exit 0
+              fi
+            fi
+          fi
+          jq -e '
+            (.services | type == "array") and
+            (.services | all(.[]; (.functionalPrerequisites | type == "array") and
+              all(.functionalPrerequisites[]; type == "string")))
+          ' .github/qa-services.json >/dev/null || {
+            echo 'QA service catalog has an invalid functionalPrerequisites property; refusing to evaluate release gates.' >&2
+            exit 1
+          }
+          jq -e 'type == "array"' <<< "$services" >/dev/null || {
+            echo 'Detected QA services must be a JSON array.' >&2
+            exit 1
+          }
+          jq -e 'type == "object"' <<< "$baseline_images" >/dev/null || {
+            echo 'QA release baseline images must be a JSON object.' >&2
+            exit 1
+          }
+          missing_dependencies="$(jq -r --argjson selected "$services" --argjson baseline "$baseline_images" '
+            .services as $catalog |
+            [$catalog[] as $service |
+              select(($selected | index($service.key)) != null) |
+              $service.functionalPrerequisites[] as $requiredModule |
+              ($catalog[] | select(.module == $requiredModule) | .key) as $requiredKey |
+              select((($selected + ($baseline | keys)) | index($requiredKey)) == null) |
+              "\($service.key):\($requiredKey)"] | join(",")
+          ' .github/qa-services.json)"
+          if [[ -n "$missing_dependencies" ]]; then
+            echo "QA deployment is missing prerequisites: $missing_dependencies" >&2
+            exit 1
+          fi
+          blocked_services="$(jq -r --argjson selected "$services" '[.services[] | select((.deployable == false) and (.key as $key | ($selected | index($key)) != null)) | .key] | join(",")' .github/qa-services.json)"
+          if [[ -n "$blocked_services" ]]; then
+            echo "QA deployment will skip CI-only service(s): $blocked_services. Complete the infrastructure block before enabling deployment." >> "$GITHUB_STEP_SUMMARY"
+            services="$(jq -c --argjson selected "$services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
+          fi
+          build_services="$(jq -c --argjson selected "$build_services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
+          terraform_services="$(jq -c --argjson selected "$terraform_services" '[.services[] | select((.key as $key | ($selected | index($key)) != null) and (.deployable != false)) | .key]' .github/qa-services.json)"
+          if [[ "$(jq -r 'length' <<< "$services")" != 0 && "$QA_PUBLISH_ENABLED" == true ]]; then
+            publish_eligible=true
+          fi
+          if [[ "$publish_eligible" == true && "$QA_RELEASE_ENABLED" == true && "$baseline_valid" == true ]]; then
+            deploy_eligible=true
+          fi
+          emit eligible true
+          emit skip false
+          emit backend_services "$services"
+          emit terraform_services "$terraform_services"
+          emit frontend "$frontend"
+          emit infrastructure "$infrastructure"
+          emit baseline_sha "$baseline_sha"
+          emit baseline_images "$baseline_images"
+          emit baseline_recordable "$baseline_valid"
+          emit publish_eligible "$publish_eligible"
+          emit deploy_eligible "$deploy_eligible"
+          emit build_services "$build_services"
+
+  qa-mode-gate:
+    needs: [prepare, qa-operation-lock]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.deploy_eligible == 'true' &&
+      needs.prepare.outputs.backend_services != '[]' &&
+      needs.qa-operation-lock.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: qa-aws
+    permissions:
+      contents: read
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Require active QA before publishing or deploying
+        run: |
+          set -euo pipefail
+          mode="$(aws ssm get-parameter --name /alergoassist/qa/runtime/qa_mode --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$mode" == active ]] || { echo 'QA is inactive; ECS deployment is blocked.' >&2; exit 1; }
+
+  qa-operation-lock:
+    needs: prepare
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.outputs.deploy_eligible == 'true' || needs.prepare.outputs.infrastructure == 'true' || needs.prepare.outputs.frontend == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: qa-aws
+    permissions:
+      contents: read
+    outputs:
+      token: ${{ steps.lock.outputs.token }}
+      version_id: ${{ steps.lock.outputs.version_id }}
+      etag: ${{ steps.lock.outputs.etag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Acquire QA operation lock
+        id: lock
+        shell: pwsh
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_OPERATION_LOCK_KEY: alergoassist/qa-v2/operations.lock
+          QA_RUN_ID: ${{ github.run_id }}
+        run: |
+          $raw = & pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket $env:QA_TF_STATE_BUCKET -Key $env:QA_OPERATION_LOCK_KEY -Token ([guid]::NewGuid().ToString()) -Operation 'CD' -Origin 'github-actions' -RunId $env:QA_RUN_ID 2>&1
+          if ($LASTEXITCODE -ne 0) { throw 'QA operation lock acquisition failed.' }
+          $lock = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
+          if ([string]::IsNullOrWhiteSpace([string]$lock.token) -or [string]::IsNullOrWhiteSpace([string]$lock.version_id) -or [string]::IsNullOrWhiteSpace([string]$lock.etag)) {
+            throw 'QA operation lock acquisition returned incomplete metadata.'
+          }
+          "token=$($lock.token)" >> $env:GITHUB_OUTPUT
+          "version_id=$($lock.version_id)" >> $env:GITHUB_OUTPUT
+          "etag=$($lock.etag)" >> $env:GITHUB_OUTPUT
+
+  publish-ecr:
+    needs: prepare
+    if: needs.prepare.outputs.publish_eligible == 'true' && needs.prepare.outputs.build_services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: qa-shared
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.publish.outputs.images }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/**/pom.xml
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+      - name: Verify temporary Shared credentials with STS
+        run: |
+          if ! account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)"; then
+            echo 'AWS Academy Shared credentials are expired or invalid; renew the temporary credential trio in qa-shared.' >&2
+            exit 1
+          fi
+          test "$account" = "$SHARED_AWS_ACCOUNT_ID"
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Build, scan and publish changed services by immutable digest
+        id: publish
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          SERVICES: ${{ needs.prepare.outputs.build_services }}
+          GITHUB_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          published='{}'
+          while IFS= read -r service; do
+            module="$(jq -r --arg service "$service" '.services[] | select(.key == $service) | .module' .github/qa-services.json)"
+            repository="$(jq -r --arg service "$service" '.services[] | select(.key == $service) | .repository' .github/qa-services.json)"
+            dockerfile="$(jq -r --arg service "$service" '.services[] | select(.key == $service) | .dockerfile' .github/qa-services.json)"
+            mutability="$(aws ecr describe-repositories --repository-names "$repository" --query 'repositories[0].imageTagMutability' --output text)"
+            test "$mutability" = IMMUTABLE
+            digest="$(aws ecr list-images --repository-name "$repository" --filter tagStatus=TAGGED --query "imageIds[?imageTag=='$GITHUB_SHA'].imageDigest | [0]" --output text)"
+            image="$REGISTRY/$repository"
+            if [[ "$digest" == None ]]; then
+              mvn -B -ntp -f backend/pom.xml -pl "services/$module" -am -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z -DskipTests package
+              shopt -s nullglob
+              jars=(backend/services/"$module"/target/"$module"-*.jar)
+              [[ ${#jars[@]} == 1 ]]
+              install -D -m 0644 "${jars[0]}" backend/ci-artifact/service.jar
+              docker buildx build --platform linux/amd64 --load --target ci --provenance=false --sbom=false \
+                --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image:$GITHUB_SHA" \
+                --file "$dockerfile" backend
+              docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 image \
+                --image-src docker "$image:$GITHUB_SHA" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 8m
+              node scripts/ci/qa-release-freshness.mjs -- docker push "$image:$GITHUB_SHA"
+              digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+            else
+              [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+              docker pull "$image@$digest"
+              revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image@$digest")"
+              [[ "$revision" == "$GITHUB_SHA" ]] || { echo 'Existing immutable tag has no matching source revision; refusing reuse.' >&2; exit 1; }
+              docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 image \
+                --image-src docker "$image@$digest" --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --timeout 8m
+            fi
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            published="$(jq -c --arg key "$service" --arg repository "$repository" --arg digest "$digest" '. + {($key): {repository: $repository, digest: $digest}}' <<< "$published")"
+            printf '%s: %s@%s\n' "$service" "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.[]' <<< "$SERVICES")
+          echo "images=$published" >> "$GITHUB_OUTPUT"
+
+  seed-baseline-qa:
+    if: ((github.event_name == 'workflow_dispatch' && inputs.service == 'baseline') || (github.event_name == 'push' && inputs.baseline_recovery == true)) && github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: qa-aws
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      images: ${{ steps.qa.outputs.images }}
+      services: ${{ steps.qa.outputs.services }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify QA credentials are configured
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY" && test -n "$AWS_SESSION_TOKEN"
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Read the non-sensitive QA deployment contract
+        id: contract
+        run: |
+          set -euo pipefail
+          qa_mode="$(aws ssm get-parameter --name /alergoassist/qa/runtime/qa_mode --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$qa_mode" == active ]]
+          cluster_name="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$cluster_name" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
+          echo "cluster_name=$cluster_name" >> "$GITHUB_OUTPUT"
+      - name: Verify active QA ECS images
+        id: qa
+        env:
+          BASELINE_RECOVERY: ${{ inputs.baseline_recovery }}
+          GH_TOKEN: ${{ github.token }}
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
+          QA_CLUSTER_NAME: ${{ steps.contract.outputs.cluster_name }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$BASELINE_RECOVERY" != true ]]; then
+            ci_success="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion --jq 'map(select(.conclusion == "success")) | length > 0')"
+            [[ "$ci_success" == true ]]
+          fi
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == "$QA_AWS_ACCOUNT_ID" ]]
+          jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true)) | .key' .github/qa-services.json)
+          ((${#active_services[@]} > 0))
+          expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
+          ecs_json="$(aws ecs describe-services --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}" --query 'services[].{service:serviceName,taskDefinition:taskDefinition,desired:desiredCount,running:runningCount}' --output json)"
+          jq -e --argjson required "$expected_keys" 'type == "array" and (map(.service) | sort) == $required and all(.[]; .desired > 0 and .running > 0)' <<< "$ecs_json" >/dev/null
+          images='{}'
+          while IFS= read -r service; do
+            task_definition="$(jq -r --arg service "$service" '.[] | select(.service == $service) | .taskDefinition' <<< "$ecs_json")"
+            [[ -n "$task_definition" && "$task_definition" != null ]]
+            image="$(aws ecs describe-task-definition --task-definition "$task_definition" --query "taskDefinition.containerDefinitions[?name=='$service'].image | [0]" --output text)"
+            [[ "$image" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/(alergoassist/[a-z0-9-]+-service)@(sha256:[a-f0-9]{64})$ ]]
+            repository="${BASH_REMATCH[1]}"
+            digest="${BASH_REMATCH[2]}"
+            expected_repository="alergoassist/${service}-service"
+            [[ "$repository" == "$expected_repository" ]]
+            task_arns="$(aws ecs list-tasks --cluster "$QA_CLUSTER_NAME" --service-name "$service" --desired-status RUNNING --query 'taskArns' --output json)"
+            jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and length > 0)' <<< "$task_arns" >/dev/null
+            task_json="$(aws ecs describe-tasks --cluster "$QA_CLUSTER_NAME" --tasks $(jq -r '.[]' <<< "$task_arns") --output json)"
+            jq -e --arg service "$service" --arg digest "$digest" '
+              (.tasks | type == "array" and length > 0) and
+              all(.tasks[];
+                .lastStatus == "RUNNING" and
+                ([.containers[] | select(.name == $service and .imageDigest == $digest)] | length) == 1
+              )
+            ' <<< "$task_json" >/dev/null
+            images="$(jq -c --arg service "$service" --arg repository "$repository" --arg digest "$digest" '. + {($service): {repository:$repository,digest:$digest}}' <<< "$images")"
+          done < <(printf '%s\n' "${active_services[@]}")
+          jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images" >/dev/null
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+          echo "services=$expected_keys" >> "$GITHUB_OUTPUT"
+
+  seed-baseline-shared:
+    needs: seed-baseline-qa
+    if: needs.seed-baseline-qa.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: qa-shared
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.shared.outputs.images }}
+      services: ${{ steps.shared.outputs.services }}
+      source_sha: ${{ steps.shared.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify Shared credentials are configured
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY" && test -n "$AWS_SESSION_TOKEN"
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+      - name: Verify Shared ECR provenance
+        id: shared
+        env:
+          BASELINE_IMAGES: ${{ needs.seed-baseline-qa.outputs.images }}
+          BASELINE_SERVICES: ${{ needs.seed-baseline-qa.outputs.services }}
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" == "$SHARED_AWS_ACCOUNT_ID" ]]
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<< "$BASELINE_SERVICES" >/dev/null
+          mapfile -t active_services < <(jq -r '.[]' <<< "$BASELINE_SERVICES")
+          expected_keys="$(jq -c 'sort' <<< "$BASELINE_SERVICES")"
+          jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
+          service_tags='{}'
+          while IFS= read -r service; do
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$BASELINE_IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$BASELINE_IMAGES")"
+            expected_repository="alergoassist/${service}-service"
+            [[ "$repository" == "$expected_repository" ]]
+            image_json="$(aws ecr describe-images --registry-id "$SHARED_AWS_ACCOUNT_ID" --repository-name "$repository" --image-ids imageDigest="$digest" --output json)"
+            jq -e --arg digest "$digest" '
+              (.imageDetails | type == "array" and length == 1) and
+              .imageDetails[0].imageDigest == $digest and
+              (.imageDetails[0].imageTags | type == "array" and length > 0 and all(.[]; type == "string" and length > 0))
+            ' <<< "$image_json" >/dev/null
+            tags="$(jq -c '.imageDetails[0].imageTags' <<< "$image_json")"
+            service_tags="$(jq -c --arg service "$service" --argjson tags "$tags" '. + {($service): $tags}' <<< "$service_tags")"
+          done < <(printf '%s\n' "${active_services[@]}")
+          source_sha=''
+          first_service="${active_services[0]}"
+          while IFS= read -r candidate; do
+            [[ "$candidate" =~ ^[a-f0-9]{40}$ ]] || continue
+            all_services_match=true
+            for service in "${active_services[@]}"; do
+              jq -e --arg service "$service" --arg candidate "$candidate" '.[$service] | index($candidate) != null' <<< "$service_tags" >/dev/null || {
+                all_services_match=false
+                break
+              }
+            done
+            [[ "$all_services_match" == true ]] || continue
+            git merge-base --is-ancestor "$candidate" "$GITHUB_SHA" || continue
+            source_sha="$candidate"
+            break
+          done < <(jq -r --arg service "$first_service" '.[$service][]' <<< "$service_tags")
+          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]] || {
+            echo 'Active service images do not share a verified Git ancestor; refusing to create a single-source baseline.' >&2
+            exit 1
+          }
+          echo "images=$BASELINE_IMAGES" >> "$GITHUB_OUTPUT"
+          echo "services=$BASELINE_SERVICES" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+
+  seed-baseline:
+    needs: [seed-baseline-qa, seed-baseline-shared]
+    if: >-
+      always() && needs.seed-baseline-qa.result == 'success' && needs.seed-baseline-shared.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.service == 'baseline') || (github.event_name == 'push' && inputs.baseline_recovery == true)) &&
+      github.ref == 'refs/heads/qa' && vars.QA_RELEASE_ENABLED == 'true' && github.actor == vars.QA_DEPLOY_APPROVER
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate verified seed outputs
+        env:
+          BASELINE_IMAGES: ${{ needs.seed-baseline-shared.outputs.images }}
+          BASELINE_SERVICES: ${{ needs.seed-baseline-shared.outputs.services }}
+          BASELINE_SOURCE_SHA: ${{ needs.seed-baseline-shared.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<< "$BASELINE_SERVICES" >/dev/null
+          expected_keys="$(jq -c 'sort' <<< "$BASELINE_SERVICES")"
+          jq -e --argjson required "$expected_keys" 'type == "object" and (keys | sort) == $required and all(.[]; .repository and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$BASELINE_IMAGES" >/dev/null
+          [[ "$BASELINE_SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+      - name: Create verified QA baseline marker
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_IMAGES: ${{ needs.seed-baseline-shared.outputs.images }}
+          BASELINE_SERVICES: ${{ needs.seed-baseline-shared.outputs.services }}
+          BASELINE_SOURCE_SHA: ${{ needs.seed-baseline-shared.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          existing_valid=false
+          deployment_ids="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100" --jq '.[].id')"
+          for deployment_id in $deployment_ids; do
+            status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+            if [[ "$status" == success ]]; then
+              deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id")"
+              if jq -e --argjson expected_images "$BASELINE_IMAGES" --argjson expected_services "$BASELINE_SERVICES" --arg source "$BASELINE_SOURCE_SHA" '.payload.images == $expected_images and .payload.services == $expected_services and .payload.source_sha == $source' <<< "$deployment" >/dev/null; then
+                existing_valid=true
+                break
+              fi
+            fi
+          done
+          [[ "$existing_valid" != true ]] || { echo 'A matching successful QA application baseline already exists.' >&2; exit 1; }
+          payload="$(jq -cn --argjson images "$BASELINE_IMAGES" --argjson services "$BASELINE_SERVICES" --arg source "$BASELINE_SOURCE_SHA" '{images:$images,services:$services,frontend:false,source_sha:$source}')"
+          deployment="$(jq -cn --arg ref "$BASELINE_SOURCE_SHA" --arg environment qa-application-release --argjson payload "$payload" '{ref:$ref,auto_merge:false,required_contexts:[],environment:$environment,payload:$payload}')"
+          deployment_id="$(node scripts/ci/qa-release-freshness.mjs --capture -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<< "$deployment" --jq '.id')"
+          node scripts/ci/qa-release-freshness.mjs -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" -f state=success -f environment=qa-application-release -f description='Verified against running QA ECS and Shared ECR images' >/dev/null
+
+  compose-images:
+    needs: [prepare, publish-ecr]
+    if: >-
+      always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
+      needs.prepare.outputs.skip != 'true' &&
+      needs.prepare.outputs.backend_services != '[]' &&
+      needs.prepare.outputs.publish_eligible == 'true' &&
+      ((needs.publish-ecr.result == 'success') ||
+       (needs.prepare.outputs.build_services == '[]' && needs.publish-ecr.result == 'skipped'))
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.compose.outputs.images }}
+    steps:
+      - id: compose
+        env:
+          BASELINE_IMAGES: ${{ needs.prepare.outputs.baseline_images }}
+          PUBLISHED_IMAGES: ${{ needs.publish-ecr.result == 'success' && needs.publish-ecr.outputs.images || '{}' }}
+          BACKEND_SERVICES: ${{ needs.prepare.outputs.backend_services }}
+          BUILD_SERVICES: ${{ needs.prepare.outputs.build_services }}
+        run: |
+          set -euo pipefail
+          images="$(jq -cen --argjson baseline "$BASELINE_IMAGES" --argjson published "$PUBLISHED_IMAGES" \
+            --argjson services "$BACKEND_SERVICES" --argjson build "$BUILD_SERVICES" '
+            select(all($build[]; . as $key | ($published | has($key))))
+            | select(all(($published | keys)[]; . as $key | ($services | index($key)) != null))
+            | ($baseline * $published)
+            | select((keys == ["identity", "patient"] or keys == ["appointment", "identity", "patient"] or keys == ["appointment", "consultation", "identity", "patient"]) and all(.[];
+                (.repository | test("^[a-z0-9]+([._/-][a-z0-9]+)*$")) and
+                (.digest | test("^sha256:[a-f0-9]{64}$"))))
+          ')" || { echo 'QA requires immutable image digests for Identity, Patient, Appointment and Consultation when selected.' >&2; exit 1; }
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+
+  terraform-preflight-and-deploy:
+    needs: [prepare, compose-images, qa-operation-lock]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
+      needs.prepare.outputs.infrastructure == 'true' &&
+      ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.terraform_services != '[]' &&
+        needs.compose-images.result == 'skipped'))
+      && needs.qa-operation-lock.result == 'success'
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+    uses: ./.github/workflows/terraform-qa.yml
+    secrets: inherit
+    with:
+      operation: automatic
+      delegated: true
+      images: ${{ needs.prepare.outputs.terraform_services != '[]' && needs.compose-images.outputs.images || needs.prepare.outputs.baseline_images }}
+      services: ${{ needs.prepare.outputs.terraform_services }}
+      operation_lock_token: ${{ needs.qa-operation-lock.outputs.token }}
+      operation_lock_version_id: ${{ needs.qa-operation-lock.outputs.version_id }}
+      operation_lock_etag: ${{ needs.qa-operation-lock.outputs.etag }}
+
+  deploy-qa-ecs:
+    needs: [prepare, qa-mode-gate, compose-images, terraform-preflight-and-deploy, qa-operation-lock]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.eligible == 'true' && needs.prepare.outputs.skip != 'true' &&
+      needs.prepare.outputs.deploy_eligible == 'true' && needs.prepare.outputs.backend_services != '[]' &&
+      needs.qa-mode-gate.result == 'success' && needs.compose-images.result == 'success' &&
+      ((needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped') ||
+       (needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success')) &&
+      needs.qa-operation-lock.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: qa-aws
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Read the non-sensitive QA deployment contract
+        id: contract
+        run: |
+          set -euo pipefail
+          qa_mode="$(aws ssm get-parameter --name /alergoassist/qa/runtime/qa_mode --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$qa_mode" == active ]]
+          cluster_name="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
+          [[ "$cluster_name" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
+          echo "cluster_name=$cluster_name" >> "$GITHUB_OUTPUT"
+      - name: Read the applied QA workload environment contract
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY"
+          terraform -chdir=infrastructure/terraform/environments/qa init -backend=true -input=false -lockfile=readonly \
+            -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
+          terraform -chdir=infrastructure/terraform/environments/qa output -json handoff > "$RUNNER_TEMP/qa-ecs-handoff.json"
+          jq -e '.ec2_workloads | type == "object"' "$RUNNER_TEMP/qa-ecs-handoff.json" >/dev/null
+      - name: Register and deploy immutable task-definition revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_CLUSTER_NAME: ${{ steps.contract.outputs.cluster_name }}
+          SERVICES: ${{ needs.prepare.outputs.backend_services }}
+          IMAGES: ${{ needs.compose-images.outputs.images }}
+          QA_HANDOFF_PATH: ${{ runner.temp }}/qa-ecs-handoff.json
+        run: |
+          set -euo pipefail
+          test -n "$QA_AWS_ACCOUNT_ID" && test -n "$SHARED_AWS_ACCOUNT_ID"
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<< "$SERVICES" >/dev/null
+          jq -e 'type == "object"' <<< "$IMAGES" >/dev/null
+          work="$RUNNER_TEMP/qa-ecs-deploy"
+          mkdir -m 700 -p "$work"
+          trap 'rm -rf "$work"' EXIT
+          declare -A previous_definitions=()
+          updated_services=()
+          rollback() {
+            status=$?
+            local rollback_failed=0
+            for service in "${updated_services[@]}"; do
+              if ! node scripts/ci/qa-release-freshness.mjs -- aws ecs update-service \
+                --cluster "$QA_CLUSTER_NAME" --service "$service" --task-definition "${previous_definitions[$service]}" \
+                --force-new-deployment >/dev/null; then
+                echo "Rollback could not request the previous revision for $service." >&2
+                rollback_failed=1
+              fi
+            done
+            if ((${#updated_services[@]} > 0 && rollback_failed == 0)); then
+              if ! node scripts/ci/qa-release-freshness.mjs -- aws ecs wait services-stable \
+                --cluster "$QA_CLUSTER_NAME" --services "${updated_services[@]}"; then
+                echo 'Rollback did not reach ECS service stability.' >&2
+                rollback_failed=1
+              fi
+              for service in "${updated_services[@]}"; do
+                restored_definition="$(aws ecs describe-services --cluster "$QA_CLUSTER_NAME" --services "$service" \
+                  --query 'services[0].taskDefinition' --output text || true)"
+                if [[ "$restored_definition" != "${previous_definitions[$service]}" ]]; then
+                  echo "Rollback did not restore the previous task definition for $service." >&2
+                  rollback_failed=1
+                fi
+              done
+            fi
+            if ((rollback_failed != 0)); then
+              echo 'QA ECS rollback failed; the release baseline was not advanced.' >&2
+            else
+              echo 'QA ECS rollback restored and verified the previous task definitions.' >&2
+            fi
+            exit "$status"
+          }
+          trap rollback EXIT
+          deploy_service() {
+            local service="$1"
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$IMAGES")"
+            [[ "$repository" =~ ^alergoassist/[a-z0-9-]+-service$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            task_definition="$(aws ecs describe-services --cluster "$QA_CLUSTER_NAME" --services "$service" --query 'services[0].taskDefinition' --output text)"
+            [[ "$task_definition" != None && -n "$task_definition" ]]
+            previous_definitions["$service"]="$task_definition"
+            source="$work/$service-source.json"
+            input="$work/$service-input.json"
+            workload_env="$work/$service-env.json"
+            aws ecs describe-task-definition --task-definition "$task_definition" --query 'taskDefinition' --output json > "$source"
+            jq -c --arg service "$service" '.ec2_workloads[$service].env' "$QA_HANDOFF_PATH" > "$workload_env"
+            jq -e 'type == "object" and all(.[]; type == "string")' "$workload_env" >/dev/null
+            node scripts/ci/ecs-task-definition-input.mjs "$source" "$input" "$service" "$repository" "$digest" "$SHARED_AWS_ACCOUNT_ID" "$workload_env"
+            new_task_definition="$(node scripts/ci/qa-release-freshness.mjs --capture -- aws ecs register-task-definition --cli-input-json "file://$input" --query 'taskDefinition.taskDefinitionArn' --output text)"
+            [[ "$new_task_definition" =~ ^arn:aws:ecs:.*:task-definition/[^:]+:[0-9]+$ ]]
+            updated_services+=("$service")
+            node scripts/ci/qa-release-freshness.mjs -- aws ecs update-service --cluster "$QA_CLUSTER_NAME" --service "$service" --task-definition "$new_task_definition" --force-new-deployment >/dev/null
+            node scripts/ci/qa-release-freshness.mjs -- aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "$service"
+            current_definition="$(aws ecs describe-services --cluster "$QA_CLUSTER_NAME" --services "$service" \
+              --query 'services[0].taskDefinition' --output text)"
+            if [[ "$current_definition" != "$new_task_definition" ]]; then
+              echo "ECS rolled back or replaced $service: expected $new_task_definition, current $current_definition." >&2
+              return 1
+            fi
+            registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+            bash scripts/ci/verify-qa-ecs.sh \
+              "$service=$(jq -r --arg service "$service" --arg registry "$registry" '.[$service] | $registry + "/" + .repository + "@" + .digest' <<< "$IMAGES")" \
+              >> "$GITHUB_STEP_SUMMARY"
+            printf '%s: %s@%s\n' "$service" "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          }
+          while IFS= read -r service; do
+            deploy_service "$service"
+          done < <(jq -r '.[]' <<< "$SERVICES")
+          mapfile -t active_services < <(jq -r '.[]' <<< "$SERVICES")
+          node scripts/ci/qa-release-freshness.mjs -- aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
+          target_groups="$(aws ssm get-parameter --name /alergoassist/qa/alb/target_group_arns --query 'Parameter.Value' --output text 2>/dev/null || true)"
+          if [[ -n "$target_groups" && "$target_groups" != None ]]; then
+            bash scripts/ci/verify-qa-alb-targets.sh "$QA_CLUSTER_NAME" "$target_groups"
+          fi
+          image_args=()
+          registry="$SHARED_AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          while IFS= read -r service; do
+            image_args+=("$service=$(jq -r --arg service "$service" --arg registry "$registry" '.[$service] | $registry + "/" + .repository + "@" + .digest' <<< "$IMAGES")")
+          done < <(jq -r '.[]' <<< "$SERVICES")
+          bash scripts/ci/verify-qa-ecs.sh "${image_args[@]}" >> "$GITHUB_STEP_SUMMARY"
+          trap - EXIT
+
+  publish-web:
+    needs: [prepare, deploy-qa-ecs, terraform-preflight-and-deploy, qa-operation-lock]
+    if: >-
+      always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
+      needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.frontend == 'true' &&
+      ((needs.prepare.outputs.backend_services != '[]' && needs.deploy-qa-ecs.result == 'success' &&
+        ((needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped') ||
+         (needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success'))) ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped')) &&
+      needs.qa-operation-lock.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: qa-aws
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: .
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Read the managed QA web and API outputs
+        id: outputs
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_TF_STATE_KEY: ${{ vars.QA_TF_STATE_KEY }}
+          QA_WEB_TF_STATE_KEY: ${{ vars.QA_WEB_TF_STATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$QA_TF_STATE_BUCKET" && test -n "$QA_TF_STATE_KEY" && test -n "$QA_WEB_TF_STATE_KEY"
+          terraform -chdir=infrastructure/terraform/environments/qa init -backend=true -input=false -lockfile=readonly \
+            -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_TF_STATE_KEY"
+          terraform -chdir=infrastructure/terraform/environments/qa-web init -backend=true -input=false -lockfile=readonly \
+            -backend-config="bucket=$QA_TF_STATE_BUCKET" -backend-config="key=$QA_WEB_TF_STATE_KEY"
+          api_origin="$(terraform -chdir=infrastructure/terraform/environments/qa output -raw api_gateway_endpoint)"
+          web_bucket="$(terraform -chdir=infrastructure/terraform/environments/qa-web output -raw web_bucket)"
+          site_url="$(terraform -chdir=infrastructure/terraform/environments/qa-web output -raw website_url)"
+          [[ "$QA_AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || { echo 'Invalid QA AWS account identifier.' >&2; exit 1; }
+          [[ "$api_origin" =~ ^https://[^/]+$ ]] || { echo "Invalid API Gateway endpoint: $api_origin" >&2; exit 1; }
+          expected_bucket="alergoassist-qa-web-${QA_AWS_ACCOUNT_ID}"
+          [[ "$web_bucket" == "$expected_bucket" ]] || {
+            echo "Unexpected QA web bucket: expected $expected_bucket, received $web_bucket." >&2
+            exit 1
+          }
+          expected_site_url="http://${web_bucket}.s3-website-us-east-1.amazonaws.com"
+          [[ "$site_url" == "$expected_site_url" ]] || {
+            echo "Unexpected QA Website URL: expected $expected_site_url, received $site_url." >&2
+            exit 1
+          }
+          echo "api_origin=$api_origin" >> "$GITHUB_OUTPUT"
+          echo "web_bucket=$web_bucket" >> "$GITHUB_OUTPUT"
+          echo "site_url=$site_url" >> "$GITHUB_OUTPUT"
+      - name: Test and build the QA frontend
+        working-directory: frontend
+        env:
+          QA_WEB_API_ORIGIN: ${{ steps.outputs.outputs.api_origin }}
+        run: |
+          npm run lint
+          npm test -- --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-results.xml
+          VITE_WEB_API_ORIGIN="$QA_WEB_API_ORIGIN" npm run build
+          test -f dist/index.html
+          if find dist -type f | grep -E '\.(env|map|tsx|jsx)$|(^|/)(\.env[^/]*|package(-lock)?\.json)$'; then
+            echo 'The frontend bundle contains source, environment or package files.' >&2
+            exit 1
+          fi
+      - name: Publish the QA S3 Website only while this commit is current
+        working-directory: frontend
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WEB_BUCKET: ${{ steps.outputs.outputs.web_bucket }}
+        run: >-
+          node ../scripts/ci/qa-release-freshness.mjs --
+          aws s3 sync dist "s3://$WEB_BUCKET" --delete --only-show-errors
+      - name: Check the S3 Website and API Gateway after publication
+        env:
+          API_ORIGIN: ${{ steps.outputs.outputs.api_origin }}
+          SITE_URL: ${{ steps.outputs.outputs.site_url }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 20 "$SITE_URL/" -o /dev/null
+          headers="$RUNNER_TEMP/qa-api-headers"
+          status="$(curl --silent --show-error --max-time 20 -H "Origin: $SITE_URL" -D "$headers" -o /dev/null -w '%{http_code}' "$API_ORIGIN/api/v1/auth/me")"
+          test "$status" = 401 || { echo "Expected HTTP 401 from API Gateway, received $status." >&2; exit 1; }
+          grep -Fqi "access-control-allow-origin: $SITE_URL" "$headers" || {
+            echo 'API Gateway did not return the exact S3 Website CORS origin.' >&2
+            exit 1
+          }
+      - name: Save frontend reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qa-web-vitest-report-${{ github.run_id }}
+          path: frontend/test-results/
+          if-no-files-found: warn
+          retention-days: 7
+
+  record-release:
+    needs: [prepare, publish-ecr, compose-images, deploy-qa-ecs, terraform-preflight-and-deploy, publish-web, qa-operation-lock]
+    if: >-
+      always() && needs.prepare.result == 'success' && needs.prepare.outputs.eligible == 'true' &&
+      needs.prepare.outputs.skip != 'true' &&
+      ((needs.prepare.outputs.backend_services == '[]' && needs.publish-ecr.result == 'skipped') ||
+       (needs.prepare.outputs.backend_services != '[]' &&
+        ((needs.prepare.outputs.build_services != '[]' && needs.publish-ecr.result == 'success') ||
+         (needs.prepare.outputs.build_services == '[]' && needs.publish-ecr.result == 'skipped')))) &&
+      ((needs.prepare.outputs.backend_services != '[]' && needs.compose-images.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.compose-images.result == 'skipped')) &&
+      ((needs.prepare.outputs.backend_services != '[]' &&
+        ((needs.prepare.outputs.infrastructure == 'true' && needs.terraform-preflight-and-deploy.result == 'success') ||
+         (needs.prepare.outputs.infrastructure != 'true' && needs.terraform-preflight-and-deploy.result == 'skipped')) &&
+        needs.deploy-qa-ecs.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure == 'true' &&
+        needs.terraform-preflight-and-deploy.result == 'success') ||
+       (needs.prepare.outputs.backend_services == '[]' && needs.prepare.outputs.infrastructure != 'true' &&
+        needs.terraform-preflight-and-deploy.result == 'skipped')) &&
+      ((needs.prepare.outputs.frontend == 'true' && needs.publish-web.result == 'success') ||
+       (needs.prepare.outputs.frontend != 'true' && needs.publish-web.result == 'skipped')) &&
+      (needs.prepare.outputs.backend_services != '[]' || needs.prepare.outputs.frontend == 'true') &&
+      needs.prepare.outputs.baseline_recordable == 'true' &&
+      needs.qa-operation-lock.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Record the fully verified release baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_MAP: ${{ needs.compose-images.outputs.images || needs.prepare.outputs.baseline_images }}
+          DEPLOYED_SERVICES: ${{ needs.prepare.outputs.backend_services }}
+          FRONTEND_DEPLOYED: ${{ needs.prepare.outputs.frontend }}
+        run: |
+          set -euo pipefail
+          payload="$(jq -cn --argjson images "$IMAGE_MAP" --argjson services "$DEPLOYED_SERVICES" --arg frontend "$FRONTEND_DEPLOYED" '{images:$images,services:$services,frontend:($frontend == "true")}')"
+          deployment="$(jq -cn --arg ref "$GITHUB_SHA" --arg environment qa-application-release --argjson payload "$payload" '{ref:$ref,auto_merge:false,required_contexts:[],environment:$environment,payload:$payload}')"
+          deployment_id="$(node scripts/ci/qa-release-freshness.mjs --capture -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<< "$deployment" --jq '.id')"
+          node scripts/ci/qa-release-freshness.mjs -- gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" \
+            -f state=success -f environment=qa-application-release \
+            -f description='QA application components passed post-deployment checks' >/dev/null
+
+  release-qa-operation-lock:
+    needs: [qa-operation-lock, terraform-preflight-and-deploy, deploy-qa-ecs, publish-web, record-release]
+    if: >-
+      always() && needs.qa-operation-lock.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: qa-aws
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.QA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.QA_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.QA_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.QA_AWS_ACCOUNT_ID }}
+      - name: Release QA operation lock conditionally
+        shell: pwsh
+        env:
+          QA_TF_STATE_BUCKET: ${{ vars.QA_TF_STATE_BUCKET }}
+          QA_OPERATION_LOCK_KEY: alergoassist/qa-v2/operations.lock
+          QA_LOCK_TOKEN: ${{ needs.qa-operation-lock.outputs.token }}
+          QA_LOCK_VERSION_ID: ${{ needs.qa-operation-lock.outputs.version_id }}
+          QA_LOCK_ETAG: ${{ needs.qa-operation-lock.outputs.etag }}
+        run: |
+          & pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release -Bucket $env:QA_TF_STATE_BUCKET -Key $env:QA_OPERATION_LOCK_KEY -Token $env:QA_LOCK_TOKEN -VersionId $env:QA_LOCK_VERSION_ID -ETag $env:QA_LOCK_ETAG

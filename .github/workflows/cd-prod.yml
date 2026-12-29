@@ -1,0 +1,367 @@
+name: Promote QA images to PROD (disabled)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      enabled:
+        description: Production promotion remains disabled until owner authorization
+        type: boolean
+        required: true
+        default: false
+      qa_release_id:
+        description: Successful qa-application-release deployment ID to promote
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+  deployments: write
+
+env:
+  AWS_REGION: us-east-1
+  SHARED_AWS_ACCOUNT_ID: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+  PROD_AWS_ACCOUNT_ID: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+
+concurrency:
+  group: alergoassist-prod-promotion
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: >-
+      vars.PROD_DEPLOY_ENABLED == 'true' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.enabled == true && github.ref == 'refs/heads/main' &&
+        vars.PROD_PROMOTION_APPROVER != '' && github.actor == vars.PROD_PROMOTION_APPROVER) ||
+       (github.event_name == 'release' && github.event.release.target_commitish == 'main' &&
+        vars.PROD_RELEASE_AUTOMATION_ENABLED == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod-approval
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    outputs:
+      images: ${{ steps.release.outputs.images }}
+      services: ${{ steps.release.outputs.services }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read and validate the successful QA release marker
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_RELEASE_ID: ${{ inputs.qa_release_id }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$QA_RELEASE_ID" && "$GITHUB_EVENT_NAME" == release ]]; then
+            release_sha="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+            deployments="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=qa-application-release&per_page=100")"
+            while IFS= read -r deployment_id; do
+              deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id")"
+              status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses?per_page=1" --jq '.[0].state // empty')"
+              [[ "$status" == success ]] || continue
+              qa_sha="$(jq -r '.sha' <<< "$deployment")"
+              [[ "$qa_sha" =~ ^[a-f0-9]{40}$ ]] || continue
+              git diff --unified=0 "$qa_sha" "$release_sha" | node scripts/ci/release-tree-compatibility.mjs || continue
+              QA_RELEASE_ID="$deployment_id"
+              break
+            done < <(jq -r '.[].id' <<< "$deployments")
+          fi
+          [[ "$QA_RELEASE_ID" =~ ^[0-9]+$ ]]
+          deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$QA_RELEASE_ID")"
+          [[ "$(jq -r '.environment' <<< "$deployment")" == qa-application-release ]]
+          source_sha="$(jq -r '.sha' <<< "$deployment")"
+          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
+          git diff --unified=0 "$source_sha" "$GITHUB_SHA" | node scripts/ci/release-tree-compatibility.mjs
+          status="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$QA_RELEASE_ID/statuses?per_page=1" --jq '.[0].state // empty')"
+          [[ "$status" == success ]]
+          payload="$(jq -c '.payload' <<< "$deployment")"
+          jq -e '.images | type == "object" and length > 0 and all(.[]; (.repository | test("^alergoassist/[a-z0-9-]+-service$")) and (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$payload" >/dev/null
+          jq -e '.services | type == "array" and length > 0 and all(.[]; . == "identity" or . == "patient" or . == "appointment")' <<< "$payload" >/dev/null
+          echo "images=$(jq -c '.images' <<< "$payload")" >> "$GITHUB_OUTPUT"
+          echo "services=$(jq -c '.services' <<< "$payload")" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.SHARED_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.SHARED_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.SHARED_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.SHARED_AWS_ACCOUNT_ID }}
+      - name: Copy exact image manifests from Shared ECR
+        env:
+          IMAGES: ${{ steps.release.outputs.images }}
+          SERVICES: ${{ steps.release.outputs.services }}
+        run: |
+          set -euo pipefail
+          test -n "$SHARED_AWS_ACCOUNT_ID" && test -n "$PROD_AWS_ACCOUNT_ID"
+          work="$RUNNER_TEMP/prod-promotion"
+          mkdir -m 700 -p "$work"
+          echo "$work" > "$RUNNER_TEMP/prod-promotion-path"
+          while IFS= read -r service; do
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$IMAGES")"
+            aws ecr batch-get-image --registry-id "$SHARED_AWS_ACCOUNT_ID" --repository-name "$repository" \
+              --image-ids imageDigest="$digest" --query 'images[0].imageManifest' --output text > "$work/$service.manifest.json"
+            jq -e 'type == "object" and (.schemaVersion == 2 or .mediaType != null)' "$work/$service.manifest.json" >/dev/null
+          done < <(jq -r '.[]' <<< "$SERVICES")
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Register exact manifests in PROD ECR and verify digests
+        env:
+          IMAGES: ${{ steps.release.outputs.images }}
+          SERVICES: ${{ steps.release.outputs.services }}
+        run: |
+          set -euo pipefail
+          work="$(tr -d '\r\n' < "$RUNNER_TEMP/prod-promotion-path")"
+          while IFS= read -r service; do
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$IMAGES")"
+            mutability="$(aws ecr describe-repositories --registry-id "$PROD_AWS_ACCOUNT_ID" --repository-names "$repository" --query 'repositories[0].imageTagMutability' --output text)"
+            test "$mutability" = IMMUTABLE
+            existing="$(aws ecr describe-images --registry-id "$PROD_AWS_ACCOUNT_ID" --repository-name "$repository" --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
+            if [[ "$existing" != None && -n "$existing" ]]; then
+              test "$existing" = "$digest"
+              continue
+            fi
+            aws ecr put-image --registry-id "$PROD_AWS_ACCOUNT_ID" --repository-name "$repository" \
+              --image-tag "$GITHUB_SHA" --image-manifest "file://$work/$service.manifest.json" >/dev/null
+            copied="$(aws ecr describe-images --registry-id "$PROD_AWS_ACCOUNT_ID" --repository-name "$repository" \
+              --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+            test "$copied" = "$digest"
+          done < <(jq -r '.[]' <<< "$SERVICES")
+
+  prod-operation-lock:
+    needs: promote
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: prod-approval
+    permissions:
+      contents: read
+    outputs:
+      token: ${{ steps.lock.outputs.token }}
+      version: ${{ steps.lock.outputs.version }}
+      etag: ${{ steps.lock.outputs.etag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Acquire the PROD operation lock
+        id: lock
+        env:
+          LOCK_BUCKET: ${{ vars.PROD_TF_STATE_BUCKET }}
+          LOCK_KEY: alergoassist/prod/operations.lock
+        run: |
+          set -euo pipefail
+          test -n "$LOCK_BUCKET"
+          token="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+          result="$(pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket "$LOCK_BUCKET" -Key "$LOCK_KEY" -Token "$token" -Operation prod-promotion -Origin github-actions -RunId "$GITHUB_RUN_ID")"
+          jq -e '.token and .version_id and .etag' <<< "$result" >/dev/null
+          echo "token=$(jq -r '.token')" <<< "$result" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r '.version_id')" <<< "$result" >> "$GITHUB_OUTPUT"
+          echo "etag=$(jq -r '.etag')" <<< "$result" >> "$GITHUB_OUTPUT"
+
+  deploy-prod-ecs:
+    needs: [promote, prod-operation-lock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: prod-approval
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Read the managed PROD handoff
+        id: handoff
+        env:
+          PROD_TF_STATE_BUCKET: ${{ vars.PROD_TF_STATE_BUCKET }}
+          PROD_TF_STATE_KEY: ${{ vars.PROD_TF_STATE_KEY }}
+          PROD_AWS_ACCOUNT_ID: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$PROD_TF_STATE_BUCKET" && test -n "$PROD_TF_STATE_KEY"
+          terraform -chdir=infrastructure/terraform/environments/prod init -backend=true -input=false -lockfile=readonly \
+            -backend-config="bucket=$PROD_TF_STATE_BUCKET" -backend-config="key=$PROD_TF_STATE_KEY"
+          terraform -chdir=infrastructure/terraform/environments/prod output -json handoff > "$RUNNER_TEMP/prod-handoff.json"
+          cluster="$(jq -r '.ecs_cluster_name // .ecs_cluster // empty' "$RUNNER_TEMP/prod-handoff.json")"
+          [[ "$cluster" =~ ^[A-Za-z0-9_-]{1,255}$ ]] || { echo 'PROD Terraform handoff has no valid ECS cluster.' >&2; exit 1; }
+          runtime_account="$(jq -r '.runtime_ecr_account_id // empty' "$RUNNER_TEMP/prod-handoff.json")"
+          [[ "$runtime_account" == "$PROD_AWS_ACCOUNT_ID" ]] || { echo 'PROD Terraform handoff runtime ECR account does not match the deployment account.' >&2; exit 1; }
+          echo "cluster=$cluster" >> "$GITHUB_OUTPUT"
+      - name: Deploy Identity, Patient and Appointment sequentially
+        env:
+          CLUSTER: ${{ steps.handoff.outputs.cluster }}
+          IMAGES: ${{ needs.promote.outputs.images }}
+          SERVICES: ${{ needs.promote.outputs.services }}
+          PROD_AWS_ACCOUNT_ID: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          declare -a changed=()
+          rollback() {
+            local status=$?
+            if (( ${#changed[@]} == 0 )); then exit "$status"; fi
+            echo 'Deployment failed; restoring previously active task definitions.' >&2
+            for (( index=${#changed[@]}-1; index>=0; index-- )); do
+              service="${changed[index]%%|*}"
+              previous="${changed[index]#*|}"
+              aws ecs update-service --cluster "$CLUSTER" --service "$service" --task-definition "$previous" >/dev/null
+              aws ecs wait services-stable --cluster "$CLUSTER" --services "$service"
+            done
+            exit "$status"
+          }
+          trap rollback EXIT
+          for service in identity patient appointment; do
+            if ! jq -e --arg service "$service" 'index($service) != null' <<< "$SERVICES" >/dev/null; then continue; fi
+            repository="$(jq -r --arg service "$service" '.[$service].repository' <<< "$IMAGES")"
+            digest="$(jq -r --arg service "$service" '.[$service].digest' <<< "$IMAGES")"
+            previous="$(aws ecs describe-services --cluster "$CLUSTER" --services "$service" --query 'services[0].taskDefinition' --output text)"
+            [[ "$previous" == arn:* ]] || { echo "PROD service $service is absent; bootstrap must be completed separately." >&2; exit 1; }
+            changed+=("$service|$previous")
+            source="$RUNNER_TEMP/$service-source.json"
+            target="$RUNNER_TEMP/$service-target.json"
+            aws ecs describe-task-definition --task-definition "$previous" > "$source"
+            node scripts/ci/ecs-task-definition-input.mjs "$source" "$target" "$service" "$repository" "$digest" "$PROD_AWS_ACCOUNT_ID"
+            registered="$(aws ecs register-task-definition --cli-input-json "file://$target" --query 'taskDefinition.taskDefinitionArn' --output text)"
+            aws ecs update-service --cluster "$CLUSTER" --service "$service" --task-definition "$registered" >/dev/null
+            aws ecs wait services-stable --cluster "$CLUSTER" --services "$service"
+            image="${PROD_AWS_ACCOUNT_ID}.dkr.ecr.us-east-1.amazonaws.com/${repository}@${digest}"
+            QA_CLUSTER_NAME="$CLUSTER" bash scripts/ci/verify-qa-ecs.sh "$service=$image"
+          done
+          trap - EXIT
+
+  publish-prod-web:
+    needs: [promote, deploy-prod-ecs]
+    if: vars.PROD_WEB_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: prod-approval
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --ignore-scripts
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Build and publish the versioned PROD frontend
+        working-directory: frontend
+        env:
+          PROD_TF_STATE_BUCKET: ${{ vars.PROD_TF_STATE_BUCKET }}
+          PROD_WEB_TF_STATE_KEY: ${{ vars.PROD_WEB_TF_STATE_KEY }}
+          PROD_WEB_API_ORIGIN: ${{ vars.PROD_WEB_API_ORIGIN }}
+          PROD_WEB_ALLOW_HTTP: ${{ vars.PROD_WEB_ALLOW_HTTP }}
+        run: |
+          set -euo pipefail
+          test "$PROD_WEB_ALLOW_HTTP" = true
+          test -n "$PROD_TF_STATE_BUCKET" && test -n "$PROD_WEB_TF_STATE_KEY" && test -n "$PROD_WEB_API_ORIGIN"
+          terraform -chdir=../infrastructure/terraform/environments/prod-web init -backend=true -input=false -lockfile=readonly \
+            -backend-config="bucket=$PROD_TF_STATE_BUCKET" -backend-config="key=$PROD_WEB_TF_STATE_KEY"
+          bucket="$(terraform -chdir=../infrastructure/terraform/environments/prod-web output -raw web_bucket)"
+          site="$(terraform -chdir=../infrastructure/terraform/environments/prod-web output -raw website_url)"
+          [[ "$bucket" == alergoassist-prod-web-* && "$site" == http://*.s3-website-us-east-1.amazonaws.com ]] || exit 1
+          npm run lint
+          npm test -- --reporter=default
+          VITE_WEB_API_ORIGIN="$PROD_WEB_API_ORIGIN" npm run build
+          test -f dist/index.html
+          aws s3 sync dist "s3://$bucket/releases/$GITHUB_SHA/" --delete --only-show-errors
+          echo "Published PROD frontend release $GITHUB_SHA to $site" >> "$GITHUB_STEP_SUMMARY"
+
+  record-prod-release:
+    needs: [promote, deploy-prod-ecs, publish-prod-web]
+    if: always() && needs.deploy-prod-ecs.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Record the successful PROD application release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGES: ${{ needs.promote.outputs.images }}
+          SERVICES: ${{ needs.promote.outputs.services }}
+        run: |
+          set -euo pipefail
+          deployment="$(jq -n --arg ref "$GITHUB_SHA" --argjson images "$IMAGES" --argjson services "$SERVICES" \
+            '{ref:$ref, environment:"prod-application-release", description:"Validated PROD ECS rollout", auto_merge:false, required_contexts:[], payload:{source_sha:$ref,images:$images,services:$services}}')"
+          id="$(gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<< "$deployment" --jq '.id')"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" \
+            -f state=success -f environment=prod-application-release -f description='PROD ECS rollout verified'
+
+  prod-operation-unlock:
+    needs: [prod-operation-lock, deploy-prod-ecs]
+    if: always() && needs.prod-operation-lock.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Release the exact PROD operation lock
+        env:
+          LOCK_BUCKET: ${{ vars.PROD_TF_STATE_BUCKET }}
+          LOCK_KEY: alergoassist/prod/operations.lock
+          LOCK_TOKEN: ${{ needs.prod-operation-lock.outputs.token }}
+          LOCK_VERSION: ${{ needs.prod-operation-lock.outputs.version }}
+          LOCK_ETAG: ${{ needs.prod-operation-lock.outputs.etag }}
+        run: |
+          set -euo pipefail
+          pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release \
+            -Bucket "$LOCK_BUCKET" -Key "$LOCK_KEY" -Token "$LOCK_TOKEN" -VersionId "$LOCK_VERSION" -ETag "$LOCK_ETAG"

@@ -1,0 +1,300 @@
+name: Terraform PROD
+
+on:
+  pull_request:
+    paths:
+      - infrastructure/terraform/environments/prod/**
+      - infrastructure/terraform/environments/prod-web/**
+      - infrastructure/terraform/modules/**
+      - .github/workflows/terraform-prod.yml
+      - scripts/ci/terraform-prod-workflow.test.mjs
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Operation to run after environment approval
+        type: choice
+        options: [plan, apply]
+        required: true
+      root:
+        description: Terraform root
+        type: choice
+        options: [prod, prod-web]
+        required: true
+      plan_run_id:
+        description: Successful plan run ID, required for apply
+        type: string
+        required: false
+      plan_sha256:
+        description: Approved plan SHA-256, required for apply
+        type: string
+        required: false
+      plan_config_sha256:
+        description: Approved variables SHA-256, required for apply
+        type: string
+        required: false
+      academic_http:
+        description: Explicitly enable the academic HTTP PROD-Web scenario
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: alergoassist-prod-terraform
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  PROD_AWS_ACCOUNT_ID: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+  PROD_TF_STATE_BUCKET: alergoassist-tfstate-767398101419
+  PROD_PLATFORM_STATE_KEY: alergoassist/prod/terraform.tfstate
+  PROD_WEB_STATE_KEY: alergoassist/prod/web.tfstate
+  PROD_OPERATION_LOCK_KEY: alergoassist/prod/operations.lock
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - name: Validate PROD roots without credentials or a backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive infrastructure/terraform
+          for root in prod prod-web; do
+            export TF_DATA_DIR="$RUNNER_TEMP/terraform-$root-data"
+            mkdir -m 700 -p "$TF_DATA_DIR"
+            pushd "infrastructure/terraform/environments/$root" >/dev/null
+            terraform init -backend=false -input=false -lockfile=readonly
+            terraform validate -no-color
+            popd >/dev/null
+          done
+          git diff --check
+      - name: Validate the PROD workflow contract
+        run: node --test scripts/ci/terraform-prod-workflow.test.mjs
+
+  plan:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'plan' && github.ref == 'refs/heads/main' && vars.PROD_TERRAFORM_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod-terraform-plan
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Verify account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PROD_AWS_ACCOUNT_ID" = 767398101419
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$PROD_AWS_ACCOUNT_ID"
+      - name: Prepare approved variables
+        id: config
+        env:
+          PROD_TF_VARS_JSON: ${{ secrets.PROD_TF_VARS_JSON }}
+          PROD_WEB_HTTP_APPROVED: ${{ vars.PROD_WEB_HTTP_APPROVED }}
+          ROOT: ${{ inputs.root }}
+          ACADEMIC_HTTP: ${{ inputs.academic_http }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/prod-terraform"
+          mkdir -m 700 -p "$work"
+          if [[ "$ROOT" == prod ]]; then
+            test -n "$PROD_TF_VARS_JSON"
+            jq -e --arg account "$PROD_AWS_ACCOUNT_ID" '.authorized_account_id == $account' <<< "$PROD_TF_VARS_JSON" >/dev/null
+            printf '%s' "$PROD_TF_VARS_JSON" > "$work/terraform.tfvars.json"
+            key="$PROD_PLATFORM_STATE_KEY"
+          elif [[ "$ROOT" == prod-web ]]; then
+            if [[ "$ACADEMIC_HTTP" == true && "$PROD_WEB_HTTP_APPROVED" != true ]]; then
+              echo 'Academic HTTP requires PROD_WEB_HTTP_APPROVED=true.' >&2
+              exit 1
+            fi
+            jq -n --arg account "$PROD_AWS_ACCOUNT_ID" --argjson http "$ACADEMIC_HTTP" \
+              '{authorized_account_id:$account, allow_http_website:$http, active_release:null}' > "$work/terraform.tfvars.json"
+            key="$PROD_WEB_STATE_KEY"
+          else
+            echo 'Unsupported Terraform root.' >&2
+            exit 1
+          fi
+          sha256sum "$work/terraform.tfvars.json" | cut -d' ' -f1 | sed 's/^/config_sha256=/' >> "$GITHUB_OUTPUT"
+          printf 'key=%s\nwork=%s\n' "$key" "$work" >> "$GITHUB_OUTPUT"
+      - name: Acquire shared PROD operation lock
+        id: lock
+        shell: bash
+        env:
+          LOCK_TOKEN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          result="$(pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket "$PROD_TF_STATE_BUCKET" -Key "$PROD_OPERATION_LOCK_KEY" -Token "$LOCK_TOKEN" -Operation terraform-plan -Origin github-actions -RunId "$GITHUB_RUN_ID")"
+          jq -e '.token and .version_id and .etag' <<< "$result" >/dev/null
+          echo "token=$LOCK_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version_id <<< "$result")" >> "$GITHUB_OUTPUT"
+          echo "etag=$(jq -r .etag <<< "$result")" >> "$GITHUB_OUTPUT"
+      - name: Create the selected plan
+        id: plan
+        env:
+          ROOT: ${{ inputs.root }}
+          CONFIG_FILE: ${{ steps.config.outputs.work }}/terraform.tfvars.json
+          STATE_KEY: ${{ steps.config.outputs.key }}
+          PROD_TF_PLAN_KEY: ${{ secrets.PROD_TF_PLAN_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="${{ steps.config.outputs.work }}"
+          cleanup() {
+            pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release -Bucket "$PROD_TF_STATE_BUCKET" -Key "$PROD_OPERATION_LOCK_KEY" -Token "${{ steps.lock.outputs.token }}" -VersionId "${{ steps.lock.outputs.version }}" -ETag "${{ steps.lock.outputs.etag }}" || true
+          }
+          trap cleanup EXIT
+          export TF_DATA_DIR="$RUNNER_TEMP/terraform-$ROOT-data"
+          mkdir -m 700 -p "$TF_DATA_DIR"
+          pushd "infrastructure/terraform/environments/$ROOT" >/dev/null
+          terraform init -reconfigure -backend=true -input=false -lockfile=readonly \
+            -backend-config="bucket=$PROD_TF_STATE_BUCKET" -backend-config="key=$STATE_KEY" -backend-config="region=$AWS_REGION" -backend-config="encrypt=true" -backend-config="use_lockfile=true"
+          terraform state pull > "$work/state.json"
+          jq -c '{lineage,serial}' "$work/state.json" > "$work/state-meta.json"
+          if [[ "$ROOT" == prod ]]; then
+            jq -e 'any(.resources[]?; .address == "module.environment.aws_apigatewayv2_api.app" and any(.instances[]?; .attributes.api_id == "6w545j7ulh"))' "$work/state.json" >/dev/null
+          fi
+          terraform plan -input=false -lock=true -lock-timeout=5m -no-color -var-file="$CONFIG_FILE" -out="$work/prod.tfplan" > "$work/plan.log"
+          terraform show -json "$work/prod.tfplan" > "$work/plan.json"
+          popd >/dev/null
+          sha256sum "$work/prod.tfplan" | cut -d' ' -f1 | sed 's/^/plan_sha256=/' >> "$GITHUB_OUTPUT"
+          jq -r '[.resource_changes[]? | {address, actions:.change.actions, previous_address}]' "$work/plan.json" > "$work/summary.json"
+          if [[ "$ROOT" == prod ]]; then
+            jq -e 'all(.[]; (.address != "module.environment.module.api_gateway.aws_apigatewayv2_api.app[0]") or (.actions == ["no-op"] or .actions == ["read"]))' "$work/summary.json" >/dev/null
+          fi
+          plan_sha256="$(sha256sum "$work/prod.tfplan" | cut -d' ' -f1)"
+          config_sha256="$(sha256sum "$CONFIG_FILE" | cut -d' ' -f1)"
+          test -n "$PROD_TF_PLAN_KEY"
+          umask 077
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$work/prod.tfplan" -out "$work/prod.tfplan.enc" -pass env:PROD_TF_PLAN_KEY
+          plan_hmac="$(openssl dgst -sha256 -hmac "$PROD_TF_PLAN_KEY" "$work/prod.tfplan.enc" | awk '{print $NF}')"
+          [[ "$plan_hmac" =~ ^[a-f0-9]{64}$ ]]
+          rm -f "$work/prod.tfplan"
+          jq -n --arg source_sha "$GITHUB_SHA" --arg root "$ROOT" --arg state_key "$STATE_KEY" \
+            --arg plan_sha256 "$plan_sha256" --arg plan_hmac "$plan_hmac" --arg config_sha256 "$config_sha256" \
+            --slurpfile state "$work/state-meta.json" \
+            '{source_sha:$source_sha,root:$root,state_key:$state_key,plan_sha256:$plan_sha256,plan_hmac:$plan_hmac,config_sha256:$config_sha256,state:$state[0]}' > "$work/manifest.json"
+          jq -c '{resources:length, changes:(group_by(.actions|join(","))|map({actions:.[0].actions,count:length})), moved:map(select(.previous_address != null))}' "$work/summary.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload private approved plan
+        uses: actions/upload-artifact@v6
+        with:
+          name: prod-terraform-plan-${{ github.run_id }}
+          path: |
+            ${{ steps.config.outputs.work }}/prod.tfplan.enc
+            ${{ steps.config.outputs.work }}/manifest.json
+          retention-days: 1
+          if-no-files-found: error
+
+  apply:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'apply' && github.ref == 'refs/heads/main' && vars.PROD_TERRAFORM_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod-terraform-apply
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - name: Validate approved plan identity
+        env:
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          EXPECTED_PLAN_SHA256: ${{ inputs.plan_sha256 }}
+          EXPECTED_CONFIG_SHA256: ${{ inputs.plan_config_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PLAN_RUN_ID" =~ ^[0-9]+$ && "$EXPECTED_PLAN_SHA256" =~ ^[a-f0-9]{64}$ && "$EXPECTED_CONFIG_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PLAN_RUN_ID")"
+          test "$(jq -r .event <<< "$run_json")" = workflow_dispatch
+          test "$(jq -r .head_branch <<< "$run_json")" = main
+          test "$(jq -r .head_sha <<< "$run_json")" = "$GITHUB_SHA"
+          test "$(jq -r .conclusion <<< "$run_json")" = success
+          test "$(jq -r .path <<< "$run_json")" = .github/workflows/terraform-prod.yml
+      - name: Download exact approved plan
+        env:
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh run download "$PLAN_RUN_ID" --name "prod-terraform-plan-$PLAN_RUN_ID" --dir "$RUNNER_TEMP/prod-plan"
+      - name: Decrypt and verify exact approved plan
+        env:
+          EXPECTED_PLAN_SHA256: ${{ inputs.plan_sha256 }}
+          EXPECTED_CONFIG_SHA256: ${{ inputs.plan_config_sha256 }}
+          ROOT: ${{ inputs.root }}
+          PROD_TF_PLAN_KEY: ${{ secrets.PROD_TF_PLAN_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PROD_TF_PLAN_KEY"
+          umask 077
+          plan_hmac="$(openssl dgst -sha256 -hmac "$PROD_TF_PLAN_KEY" "$RUNNER_TEMP/prod-plan/prod.tfplan.enc" | awk '{print $NF}')"
+          jq -e --arg hmac "$plan_hmac" '.plan_hmac == $hmac' "$RUNNER_TEMP/prod-plan/manifest.json" >/dev/null
+          openssl enc -d -aes-256-cbc -pbkdf2 -in "$RUNNER_TEMP/prod-plan/prod.tfplan.enc" -out "$RUNNER_TEMP/prod-plan/prod.tfplan" -pass env:PROD_TF_PLAN_KEY
+          test "$(sha256sum "$RUNNER_TEMP/prod-plan/prod.tfplan" | cut -d' ' -f1)" = "$EXPECTED_PLAN_SHA256"
+          jq -e --arg sha "$EXPECTED_PLAN_SHA256" --arg config "$EXPECTED_CONFIG_SHA256" --arg root "$ROOT" \
+            '.source_sha == env.GITHUB_SHA and .root == $root and .state_key == (if $root == "prod" then "alergoassist/prod/terraform.tfstate" else "alergoassist/prod/web.tfstate" end) and .plan_sha256 == $sha and .config_sha256 == $config' \
+            "$RUNNER_TEMP/prod-plan/manifest.json" >/dev/null
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.PROD_AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.PROD_AWS_ACCOUNT_ID }}
+      - name: Verify account
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PROD_AWS_ACCOUNT_ID" = 767398101419
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$PROD_AWS_ACCOUNT_ID"
+      - name: Apply exact approved plan
+        env:
+          ROOT: ${{ inputs.root }}
+          STATE_KEY: ${{ inputs.root == 'prod' && 'alergoassist/prod/terraform.tfstate' || 'alergoassist/prod/web.tfstate' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ROOT" == prod || "$ROOT" == prod-web ]]
+          export TF_DATA_DIR="$RUNNER_TEMP/terraform-$ROOT-data"
+          mkdir -m 700 -p "$TF_DATA_DIR"
+          token="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          result="$(pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Acquire -Bucket "$PROD_TF_STATE_BUCKET" -Key "$PROD_OPERATION_LOCK_KEY" -Token "$token" -Operation terraform-apply -Origin github-actions -RunId "$GITHUB_RUN_ID")"
+          version="$(jq -r .version_id <<< "$result")"
+          etag="$(jq -r .etag <<< "$result")"
+          cleanup() { pwsh -NoProfile -File scripts/infrastructure/qa-operation-lock.ps1 -Action Release -Bucket "$PROD_TF_STATE_BUCKET" -Key "$PROD_OPERATION_LOCK_KEY" -Token "$token" -VersionId "$version" -ETag "$etag" || true; }
+          trap cleanup EXIT
+          pushd "infrastructure/terraform/environments/$ROOT" >/dev/null
+          terraform init -reconfigure -backend=true -input=false -lockfile=readonly \
+            -backend-config="bucket=$PROD_TF_STATE_BUCKET" -backend-config="key=$STATE_KEY" -backend-config="region=$AWS_REGION" -backend-config="encrypt=true" -backend-config="use_lockfile=true"
+          terraform state pull | jq -c '{lineage,serial}' > "$RUNNER_TEMP/prod-state-meta.json"
+          cmp "$RUNNER_TEMP/prod-state-meta.json" <(jq -c '{lineage,serial}' "$RUNNER_TEMP/prod-plan/manifest.json")
+          terraform apply -input=false -no-color -auto-approve "$RUNNER_TEMP/prod-plan/prod.tfplan"
+          popd >/dev/null
