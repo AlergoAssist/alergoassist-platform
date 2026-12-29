@@ -905,6 +905,7 @@ jobs:
       - name: Register and deploy immutable task-definition revisions
         env:
           GH_TOKEN: ${{ github.token }}
+          QA_DEPLOYMENT_JSON: ${{ secrets.QA_DEPLOYMENT_JSON }}
           QA_CLUSTER_NAME: ${{ steps.contract.outputs.cluster_name }}
           SERVICES: ${{ needs.prepare.outputs.backend_services }}
           IMAGES: ${{ needs.compose-images.outputs.images }}
@@ -914,6 +915,11 @@ jobs:
           test -n "$QA_AWS_ACCOUNT_ID" && test -n "$SHARED_AWS_ACCOUNT_ID"
           jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<< "$SERVICES" >/dev/null
           jq -e 'type == "object"' <<< "$IMAGES" >/dev/null
+          if jq -e 'index("consultation") != null' <<< "$SERVICES" >/dev/null; then
+            CONSULTATION_ENVOY_IMAGE="$(jq -er '.consultation_envoy_image' <<< "$QA_DEPLOYMENT_JSON")"
+            [[ "$CONSULTATION_ENVOY_IMAGE" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$ ]]
+            export CONSULTATION_ENVOY_IMAGE
+          fi
           work="$RUNNER_TEMP/qa-ecs-deploy"
           mkdir -m 700 -p "$work"
           trap 'rm -rf "$work"' EXIT
