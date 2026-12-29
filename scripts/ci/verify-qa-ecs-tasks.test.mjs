@@ -152,6 +152,7 @@ test('passes every replica ARN as a separate argument for all supported services
     cwd: root,
     input: bashMock + '\n',
     encoding: 'utf8',
+    env: { ...process.env, CONSULTATION_ENVOY_IMAGE: envoyImage },
   })
   assert.ifError(result.error)
   assert.equal(result.status, 0, result.stderr)
