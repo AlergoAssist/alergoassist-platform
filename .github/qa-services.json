@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "catalogPath": ".github/qa-services.json",
+  "sharedBackendPaths": ["backend/pom.xml"],
+  "sharedWorkspacePaths": ["package.json", "package-lock.json", "turbo.json"],
+  "frontendPaths": ["frontend"],
+  "infrastructurePaths": ["infrastructure/terraform"],
+  "runtimeConfigurationPaths": [
+    "infrastructure/terraform/modules/environment/main.tf",
+    "infrastructure/terraform/modules/environment/runtime.tf",
+    "infrastructure/terraform/environments/qa/main.tf",
+    "infrastructure/terraform/environments/qa/variables.tf"
+  ],
+  "validationServices": [],
+  "services": [
+    {
+      "key": "identity",
+      "module": "identity-service",
+      "sourcePaths": ["backend/services/identity-service"],
+      "dockerfile": "backend/services/identity-service/Dockerfile",
+      "repository": "alergoassist/identity-service",
+      "port": 8081,
+      "healthCheck": "/actuator/health",
+      "functionalSuite": "identity",
+      "functionalPrerequisites": []
+    },
+    {
+      "key": "patient",
+      "module": "patient-service",
+      "sourcePaths": ["backend/services/patient-service"],
+      "dockerfile": "backend/services/patient-service/Dockerfile",
+      "repository": "alergoassist/patient-service",
+      "port": 8082,
+      "healthCheck": "/actuator/health/readiness",
+      "functionalSuite": "patient",
+      "functionalPrerequisites": ["identity-service"]
+    },
+    {
+      "key": "appointment",
+      "module": "appointment-service",
+      "sourcePaths": ["backend/services/appointment-service"],
+      "dockerfile": "backend/services/appointment-service/Dockerfile",
+      "repository": "alergoassist/appointment-service",
+      "port": 8083,
+      "healthCheck": "/actuator/health/readiness",
+      "functionalSuite": "none",
+      "functionalPrerequisites": ["identity-service", "patient-service"]
+    },
+    {
+      "key": "consultation",
+      "module": "consultation-service",
+      "sourcePaths": ["backend/services/consultation-service"],
+      "dockerfile": "backend/services/consultation-service/Dockerfile",
+      "repository": "alergoassist/consultation-service",
+      "port": 8084,
+      "healthCheck": "/actuator/health/readiness",
+      "functionalSuite": "none",
+      "functionalPrerequisites": ["identity-service", "patient-service", "appointment-service"],
+      "deployable": false
+    }
+  ]
+}
