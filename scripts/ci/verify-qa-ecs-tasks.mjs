@@ -4,12 +4,14 @@ const [service, revision, image, definitionsJson, ...expectedArns] = process.arg
 const definitions = JSON.parse(definitionsJson)
 const response = JSON.parse(readFileSync(0, 'utf8'))
 const digest = image.split('@')[1]
+const consultationEnvoyImage = process.env.CONSULTATION_ENVOY_IMAGE ?? 'envoyproxy/envoy:v1.31.0'
+const consultationEnvoyDigest = consultationEnvoyImage.split('@')[1] ?? null
 const names = definitions.map(({ name }) => name).sort()
 
 if (!/^sha256:[a-f0-9]{64}$/.test(digest) || !names.includes(service) ||
     definitions.some((definition) => service !== 'consultation' || definition.name !== 'envoy'
       ? definition.image !== image
-      : definition.image !== 'envoyproxy/envoy:v1.31.0')) {
+      : definition.image !== consultationEnvoyImage)) {
   throw new Error(`ECS task definition does not specify the expected immutable image for ${service}.`)
 }
 
@@ -29,6 +31,7 @@ for (const task of tasks) {
   const containerNames = containers.map(({ name }) => name).sort()
   if (JSON.stringify(containerNames) !== JSON.stringify(names) ||
       containers.some((container) => (service !== 'consultation' || container.name !== 'envoy') && container.imageDigest !== digest ||
+        (service === 'consultation' && container.name === 'envoy' && consultationEnvoyDigest !== null && container.imageDigest !== consultationEnvoyDigest) ||
         (container.name === service && container.lastStatus !== 'RUNNING'))) {
     throw new Error(`ECS task ${task.taskArn} does not have the expected containers and image digest.`)
   }

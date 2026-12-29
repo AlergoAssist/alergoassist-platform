@@ -199,6 +199,11 @@ jobs:
             mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          if jq -e 'index("consultation") != null' <<< "$active_keys" >/dev/null; then
+            CONSULTATION_ENVOY_IMAGE="$(jq -er '.consultation_envoy_image' <<< "$QA_DEPLOYMENT_JSON")"
+            [[ "$CONSULTATION_ENVOY_IMAGE" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$ ]]
+            export CONSULTATION_ENVOY_IMAGE
+          fi
           jq -e --argjson active "$active_keys" --argjson selected "$CHANGED_SERVICES" '($selected | sort) as $actual | ($active | map(select(. as $key | ($selected | index($key)) != null)) | sort) as $expected | $actual == $expected' <<< '{}' >/dev/null || {
             echo 'Terraform preflight services must be a unique subset of active catalog services.' >&2
             exit 1
@@ -337,6 +342,11 @@ jobs:
           mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          if jq -e 'index("consultation") != null' <<< "$active_keys" >/dev/null; then
+            CONSULTATION_ENVOY_IMAGE="$(jq -er '.consultation_envoy_image' <<< "$QA_DEPLOYMENT_JSON")"
+            [[ "$CONSULTATION_ENVOY_IMAGE" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$ ]]
+            export CONSULTATION_ENVOY_IMAGE
+          fi
           images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
             {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
             | with_entries(select(.key as $key | ($active | index($key)) != null))
@@ -428,6 +438,11 @@ jobs:
           mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          if jq -e 'index("consultation") != null' <<< "$active_keys" >/dev/null; then
+            CONSULTATION_ENVOY_IMAGE="$(jq -er '.consultation_envoy_image' <<< "$QA_DEPLOYMENT_JSON")"
+            [[ "$CONSULTATION_ENVOY_IMAGE" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$ ]]
+            export CONSULTATION_ENVOY_IMAGE
+          fi
           expected_images="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
             {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
             | with_entries(select(.key as $key | ($active | index($key)) != null))
@@ -513,6 +528,11 @@ jobs:
           mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+          if jq -e 'index("consultation") != null' <<< "$active_keys" >/dev/null; then
+            CONSULTATION_ENVOY_IMAGE="$(jq -er '.consultation_envoy_image' <<< "$QA_DEPLOYMENT_JSON")"
+            [[ "$CONSULTATION_ENVOY_IMAGE" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$ ]]
+            export CONSULTATION_ENVOY_IMAGE
+          fi
           images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
             {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
             | with_entries(select(.key as $key | ($active | index($key)) != null))

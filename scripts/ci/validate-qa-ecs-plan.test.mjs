@@ -13,6 +13,7 @@ const imageMap = {
   appointment: { repository: 'alergoassist/appointment-service', digest: `sha256:${'c'.repeat(64)}` },
   consultation: { repository: 'alergoassist/consultation-service', digest: `sha256:${'d'.repeat(64)}` },
 }
+const envoyImage = `763348635102.dkr.ecr.us-east-1.amazonaws.com/alergoassist/envoy@sha256:${'e'.repeat(64)}`
 const taskAddress = 'module.environment.aws_ecs_task_definition.app["identity"]'
 const serviceAddress = 'module.environment.aws_ecs_service.app["identity"]'
 
@@ -23,7 +24,7 @@ function taskDefinition(image, service) {
   if (service === 'consultation') {
     containers.push(
       { name: 'prepare-envoy', image, essential: false, environment: [], secrets: [] },
-      { name: 'envoy', image: 'envoyproxy/envoy:v1.31.0', essential: true, environment: [], secrets: [] },
+      { name: 'envoy', image: envoyImage, essential: true, environment: [], secrets: [] },
     )
   }
   containers.push({ name: service, image, essential: true, environment: [{ name: 'SERVER_ADDRESS', value: '0.0.0.0' }], secrets: [] })
@@ -41,7 +42,7 @@ function runValidator(plan, services = ['identity'], mode = 'automatic') {
     writeFileSync(servicesPath, JSON.stringify(services))
     return spawnSync(process.execPath, [script, planPath, imagesPath, servicesPath, mode], {
       encoding: 'utf8',
-      env: { ...process.env, SHARED_AWS_ACCOUNT_ID: '763348635102' },
+      env: { ...process.env, SHARED_AWS_ACCOUNT_ID: '763348635102', CONSULTATION_ENVOY_IMAGE: envoyImage },
     })
   } finally {
     rmSync(directory, { recursive: true, force: true })

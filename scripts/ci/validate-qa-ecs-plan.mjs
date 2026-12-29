@@ -15,6 +15,10 @@ const sharedAwsAccountId = process.env.SHARED_AWS_ACCOUNT_ID
 if (!/^\d{12}$/.test(sharedAwsAccountId ?? '')) {
   throw new Error('SHARED_AWS_ACCOUNT_ID must be a twelve-digit AWS account ID.')
 }
+const consultationEnvoyImage = process.env.CONSULTATION_ENVOY_IMAGE ?? 'envoyproxy/envoy:v1.31.0'
+const validConsultationEnvoyImage = consultationEnvoyImage === 'envoyproxy/envoy:v1.31.0' ||
+  new RegExp(`^${sharedAwsAccountId}\\.dkr\\.ecr\\.us-east-1\\.amazonaws\\.com/[a-z0-9]+(?:[._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$`).test(consultationEnvoyImage)
+if (!validConsultationEnvoyImage) throw new Error('CONSULTATION_ENVOY_IMAGE must be the approved legacy image or an immutable Shared ECR image.')
 
 const supportedServices = ['appointment', 'consultation', 'identity', 'patient']
 const imageKeys = Object.keys(images).sort()
@@ -193,7 +197,7 @@ for (const change of actionable) {
     const expectedImage = `${sharedAwsAccountId}.dkr.ecr.us-east-1.amazonaws.com/${expected.repository}@${expected.digest}`
     const invalidImages = newContainers.filter((container) => {
       if (service === 'consultation' && container.name === 'envoy') {
-        return container.image !== 'envoyproxy/envoy:v1.31.0'
+        return container.image !== consultationEnvoyImage
       }
       return container.image !== expectedImage
     })

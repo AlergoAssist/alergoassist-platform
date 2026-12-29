@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 const script = fileURLToPath(new URL('./verify-qa-ecs-tasks.mjs', import.meta.url))
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const digest = 'sha256:' + 'a'.repeat(64)
+const envoyImage = 'registry/alergoassist/envoy@sha256:' + 'e'.repeat(64)
 
 function fixture(service) {
   const image = `registry/alergoassist/${service}-service@${digest}`
@@ -16,7 +17,7 @@ function fixture(service) {
         { name: service, image },
         { name: 'prepare-envoy', image },
         { name: 'prepare-scratch', image },
-        { name: 'envoy', image: 'envoyproxy/envoy:v1.31.0' },
+        { name: 'envoy', image: envoyImage },
       ]
     : [service, 'prepare-scratch'].map((name) => ({ name, image }))
   const tasks = arns.map((taskArn) => ({
@@ -43,6 +44,7 @@ function runValidator({ service, image, revision, arns, definitions, response })
   return spawnSync(process.execPath, [script, service, revision, image, JSON.stringify(definitions), ...arns], {
     input: JSON.stringify(response),
     encoding: 'utf8',
+    env: { ...process.env, CONSULTATION_ENVOY_IMAGE: envoyImage },
   })
 }
 

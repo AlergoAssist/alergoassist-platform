@@ -47,6 +47,13 @@ test('automatic Consultation selection requires catalog deployment and explicit 
   assert.match(workflow, /all service image dependencies/)
 })
 
+test('Consultation Envoy uses an immutable Shared ECR image in every Terraform path', () => {
+  assert.equal((workflow.match(/CONSULTATION_ENVOY_IMAGE=/g) ?? []).length, 4)
+  assert.equal((workflow.match(/\.consultation_envoy_image/g) ?? []).length, 4)
+  assert.match(workflow, /CONSULTATION_ENVOY_IMAGE.*sha256:\[a-f0-9\]\{64\}/)
+  assert.match(workflow, /export CONSULTATION_ENVOY_IMAGE/)
+})
+
 test('manual plan and apply separate inactive preparation from catalog deployment authorization', () => {
   const guards = workflow.match(/if jq -e '\.consultation_deployable == true'[\s\S]*?\n          fi/g) ?? []
   assert.equal(guards.length, 2)
