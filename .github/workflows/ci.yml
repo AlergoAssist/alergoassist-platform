@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [release/identity, qa, main]
+    branches: [release/patient-appointment, release/identity, qa, main]
   push:
-    branches: [release/identity, qa, main]
+    branches: [release/patient-appointment, release/identity, qa, main]
 
 permissions:
   contents: read
@@ -65,7 +65,7 @@ jobs:
           else
             echo 'appointment=false' >> "$GITHUB_OUTPUT"
           fi
-          if grep -Eq '^frontend/' <<< "$changed"; then
+          if grep -Eq '^(frontend/|package\.json$|package-lock\.json$|turbo\.json$)' <<< "$changed"; then
             echo 'frontend=true' >> "$GITHUB_OUTPUT"
           else
             echo 'frontend=false' >> "$GITHUB_OUTPUT"
@@ -229,17 +229,59 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Validate frontend build
+          cache-dependency-path: package-lock.json
+      - name: Install the root workspace
+        run: npm ci --ignore-scripts
+      - name: Validate frontend web, mobile and functional checks
         working-directory: frontend
         run: |
-          npm ci --ignore-scripts
+          npm run lint
+          npm run typecheck
+          npm test -- --reporter=default
           npm run build
+          npx --no-install cap sync android
+          npx --no-install playwright install --with-deps chromium
+          npm run test:e2e -- --reporter=list
+
+  frontend_desktop:
+    name: Selective desktop validation
+    if: needs.changes.outputs.frontend == 'true'
+    needs: [changes, secrets]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the root workspace
+        working-directory: .
+        run: npm ci --ignore-scripts
+      - name: Build desktop frontend assets
+        run: npm run build -- --mode desktop --outDir desktop-dist
+      - name: Validate Cargo formatting and tests
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --quiet
+        env:
+          ALERGOASSIST_DESKTOP_ENV: local
+      - name: Compile the desktop application
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked
+        env:
+          ALERGOASSIST_DESKTOP_ENV: local
 
   frontend:
     name: Frontend Build and Validation
     if: ${{ always() }}
-    needs: [changes, secrets, frontend_run]
+    needs: [changes, secrets, frontend_run, frontend_desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -249,6 +291,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           SECRETS_RESULT: ${{ needs.secrets.result }}
           FRONTEND_RESULT: ${{ needs.frontend_run.result }}
+          DESKTOP_RESULT: ${{ needs.frontend_desktop.result }}
           FRONTEND_REQUIRED: ${{ needs.changes.outputs.frontend }}
         run: |
           set -euo pipefail
@@ -257,15 +300,15 @@ jobs:
             exit 1
           fi
           if [[ "$FRONTEND_REQUIRED" == "false" ]]; then
-            [[ "$FRONTEND_RESULT" == "skipped" ]] || {
-              echo "Frontend was expected to be skipped, but result was $FRONTEND_RESULT." >&2
+            [[ "$FRONTEND_RESULT" == "skipped" && "$DESKTOP_RESULT" == "skipped" ]] || {
+              echo "Frontend was expected to be skipped, but results were web=$FRONTEND_RESULT desktop=$DESKTOP_RESULT." >&2
               exit 1
             }
             echo "No frontend files were affected; frontend validation is not applicable to this PR."
             exit 0
           fi
-          [[ "$FRONTEND_REQUIRED" == "true" && "$FRONTEND_RESULT" == "success" ]] || {
-            echo "Frontend validation did not succeed: required=$FRONTEND_REQUIRED result=$FRONTEND_RESULT" >&2
+          [[ "$FRONTEND_REQUIRED" == "true" && "$FRONTEND_RESULT" == "success" && "$DESKTOP_RESULT" == "success" ]] || {
+            echo "Frontend validation did not succeed: required=$FRONTEND_REQUIRED web=$FRONTEND_RESULT desktop=$DESKTOP_RESULT" >&2
             exit 1
           }
           echo "Frontend build and validation passed."

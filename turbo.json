@@ -1,0 +1,36 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "concurrency": "1",
+  "globalDependencies": [
+    "package.json",
+    "package-lock.json",
+    "backend/pom.xml",
+    "backend/**/pom.xml",
+    "backend/.mvn/**",
+    "frontend/package.json",
+    "frontend/vite.config.ts",
+    "frontend/tsconfig*.json",
+    "frontend/src-tauri/Cargo.toml",
+    "frontend/src-tauri/Cargo.lock"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": [],
+      "outputs": ["target/**", "dist/**", "desktop-dist/**"]
+    },
+    "verify": {
+      "cache": false,
+      "outputs": ["target/**"]
+    },
+    "test": {
+      "cache": false,
+      "dependsOn": []
+    },
+    "lint": {
+      "outputs": []
+    },
+    "typecheck": {
+      "cache": false
+    }
+  }
+}
