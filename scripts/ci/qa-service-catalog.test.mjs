@@ -37,9 +37,9 @@ test('Appointment is selected for CI and QA deployment', () => {
   assert.deepEqual(catalog.services.map((service) => service.key), ['identity', 'patient', 'appointment', 'consultation'])
 })
 
-test('Consultation is selected for CI but remains blocked from deployment', () => {
+test('Consultation is selected for CI and is deployable when explicitly selected', () => {
   const consultation = catalog.services.find((service) => service.key === 'consultation')
-  assert.equal(consultation.deployable, false)
+  assert.equal(consultation.deployable, true)
   assert.deepEqual(detectComponents(['backend/services/consultation-service/src/main/App.java'], catalog).services, ['consultation'])
 })
 
@@ -75,7 +75,7 @@ test('catalog rejects an unknown functional prerequisite', () => {
 
 test('frontend and Terraform changes are detected independently', () => {
   assert.deepEqual(detectComponents(['frontend/src/main.tsx', 'infrastructure/terraform/environments/qa/main.tf'], catalog), {
-    services: [], runtimeServices: ['appointment', 'identity', 'patient'], frontend: true, infrastructure: true,
+    services: [], runtimeServices: ['appointment', 'consultation', 'identity', 'patient'], frontend: true, infrastructure: true,
   })
 })
 
@@ -89,8 +89,7 @@ test('runtime Terraform changes deploy every active service while preserving the
   const buildServices = detected.services.filter((service) =>
     catalog.services.some((entry) => entry.key === service && entry.deployable !== false))
   assert.deepEqual(buildServices, ['appointment', 'identity'])
-  assert.deepEqual(deployServices, ['appointment', 'identity', 'patient'])
-  assert.equal(deployServices.includes('consultation'), false)
+  assert.deepEqual(deployServices, ['appointment', 'consultation', 'identity', 'patient'])
 })
 
 test('documentation changes do not select an application', () => {

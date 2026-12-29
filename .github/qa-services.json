@@ -56,7 +56,7 @@
       "healthCheck": "/actuator/health/readiness",
       "functionalSuite": "none",
       "functionalPrerequisites": ["identity-service", "patient-service", "appointment-service"],
-      "deployable": false
+      "deployable": true
     }
   ]
 }

@@ -373,6 +373,7 @@ try {
         identity    = $existingArn
         patient     = $existingArn
         appointment = $existingArn
+        consultation = $existingArn
     }
 
     $tfvarsContent = [System.IO.File]::ReadAllText($TerraformVarsPath)
@@ -384,6 +385,7 @@ try {
         identity    = "$($certificateArns.identity)"
         patient     = "$($certificateArns.patient)"
         appointment = "$($certificateArns.appointment)"
+        consultation = "$($certificateArns.consultation)"
       }
     }
   }
@@ -395,7 +397,7 @@ try {
         $updatedTfvars = [regex]::Replace($tfvarsContent, $managedBlockPattern, $loadBalancerBlock.Trim())
     }
     elseif ($tfvarsContent -match 'internal_alb_discovery') {
-        $hasAllCurrentArns = @($certificateArns.Values | Where-Object { $tfvarsContent.Contains($_) }).Count -eq 3
+        $hasAllCurrentArns = @($certificateArns.Values | Where-Object { $tfvarsContent.Contains($_) }).Count -eq 4
         if (-not $hasAllCurrentArns) {
             throw 'El tfvars contiene internal_alb_discovery no administrado por este script y con ARN diferente.'
         }
