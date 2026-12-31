@@ -26,6 +26,14 @@ services:
       IDENTITY_JWT_PUBLIC_KEY_PATH: /run/alergoassist/jwt-public.pem
       IDENTITY_JWT_ISSUER: ${IDENTITY_JWT_ISSUER:-urn:alergoassist:identity}
       IDENTITY_JWT_AUDIENCE: ${IDENTITY_JWT_AUDIENCE:-alergoassist-api}
+      IDENTITY_SERVICE_CLIENT_ID: ${IDENTITY_SERVICE_CLIENT_ID:-}
+      IDENTITY_SERVICE_CLIENT_SECRET: ${IDENTITY_SERVICE_CLIENT_SECRET:-}
+      IDENTITY_SERVICE_PRINCIPAL_ID: ${IDENTITY_SERVICE_PRINCIPAL_ID:-}
+      IDENTITY_SERVICE_AUDIENCE: ${IDENTITY_SERVICE_AUDIENCE:-alergoassist-notifications-internal}
+      IDENTITY_NOTIFICATION_CLIENT_ID: ${IDENTITY_NOTIFICATION_CLIENT_ID:-}
+      IDENTITY_NOTIFICATION_CLIENT_SECRET: ${IDENTITY_NOTIFICATION_CLIENT_SECRET:-}
+      IDENTITY_NOTIFICATION_PRINCIPAL_ID: ${IDENTITY_NOTIFICATION_PRINCIPAL_ID:-}
+      IDENTITY_NOTIFICATION_AUDIENCE: ${IDENTITY_NOTIFICATION_AUDIENCE:-alergoassist-patient-internal}
       IDENTITY_ALLOW_INSECURE_LOCAL_HTTP: "true"
       IDENTITY_SWAGGER_ENABLED: "false"
       IDENTITY_AD_ENABLED: "false"
@@ -69,6 +77,9 @@ services:
       PATIENT_IDENTITY_CONNECT_TIMEOUT_MS: ${PATIENT_IDENTITY_CONNECT_TIMEOUT_MS:-1000}
       PATIENT_IDENTITY_READ_TIMEOUT_MS: ${PATIENT_IDENTITY_READ_TIMEOUT_MS:-2000}
       PATIENT_OUTBOX_ENABLED: "false"
+      PATIENT_SERVICE_ISSUER: ${IDENTITY_JWT_ISSUER:-urn:alergoassist:identity}
+      PATIENT_SERVICE_AUDIENCE: ${IDENTITY_NOTIFICATION_AUDIENCE:-alergoassist-patient-internal}
+      PATIENT_SERVICE_PRINCIPAL_ID: ${IDENTITY_NOTIFICATION_PRINCIPAL_ID:-}
     ports:
       - "127.0.0.1:${PATIENT_HTTP_PORT:-8082}:8082"
     volumes:
@@ -121,7 +132,8 @@ services:
       APPOINTMENT_MESSAGING_ENABLED: "true"
       APPOINTMENT_KAFKA_BOOTSTRAP: appointment-kafka:9092
       APPOINTMENT_RABBIT_URI: ${APPOINTMENT_RABBIT_URI:-}
-      APPOINTMENT_DECLARE_LOCAL_QUEUE: "true"
+      # Notification owns this queue when its profile is enabled; set true for isolated Appointment runs.
+      APPOINTMENT_DECLARE_LOCAL_QUEUE: "${APPOINTMENT_DECLARE_LOCAL_QUEUE:-false}"
     ports:
       - "127.0.0.1:${APPOINTMENT_HTTP_PORT:-8083}:8083"
     volumes:
@@ -179,6 +191,67 @@ services:
       - consultation-data
       - alergoassist-network
       - appointment-messaging
+
+  notification-dynamodb:
+    networks:
+      - notification-data
+
+  notification-service:
+    profiles: [notification]
+    build:
+      context: ./backend
+      dockerfile: services/notification-service/Dockerfile
+    depends_on:
+      notification-dynamodb:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_ADDRESS: 0.0.0.0
+      NOTIFICATION_DYNAMODB_ENDPOINT: http://notification-dynamodb:8000
+      NOTIFICATION_DYNAMODB_AUTO_CREATE_TABLE: "true"
+      NOTIFICATION_JWT_PUBLIC_KEY_PATH: /run/alergoassist/jwt-public.pem
+      NOTIFICATION_JWT_ISSUER: ${IDENTITY_JWT_ISSUER:-urn:alergoassist:identity}
+      NOTIFICATION_JWT_AUDIENCE: ${IDENTITY_JWT_AUDIENCE:-alergoassist-api}
+      NOTIFICATION_SERVICE_AUDIENCE: ${IDENTITY_SERVICE_AUDIENCE:-alergoassist-notifications-internal}
+      NOTIFICATION_SERVICE_PRINCIPAL_ID: ${IDENTITY_SERVICE_PRINCIPAL_ID:-}
+      NOTIFICATION_ALLOWED_ORIGINS: ${NOTIFICATION_ALLOWED_ORIGINS:-http://localhost:5173}
+      NOTIFICATION_MESSAGING_ENABLED: ${NOTIFICATION_MESSAGING_ENABLED:-false}
+      NOTIFICATION_KAFKA_BOOTSTRAP: ${NOTIFICATION_KAFKA_BOOTSTRAP:-appointment-kafka:9092}
+      NOTIFICATION_KAFKA_TOPIC: ${NOTIFICATION_KAFKA_TOPIC:-appointment.events.v1}
+      NOTIFICATION_RABBIT_URI: ${NOTIFICATION_RABBIT_URI:-}
+      NOTIFICATION_RABBIT_EXCHANGE: ${NOTIFICATION_RABBIT_EXCHANGE:-}
+      NOTIFICATION_RABBIT_ROUTING_KEY: ${NOTIFICATION_RABBIT_ROUTING_KEY:-notification.appointment-reminders.v1}
+      NOTIFICATION_RABBIT_QUEUE: ${NOTIFICATION_RABBIT_QUEUE:-notification.appointment-reminders.v1}
+      NOTIFICATION_CONTACT_ENABLED: ${NOTIFICATION_CONTACT_ENABLED:-false}
+      NOTIFICATION_PATIENT_BASE_URL: http://patient-service:8082
+      NOTIFICATION_IDENTITY_BASE_URL: http://identity-service:8081
+      NOTIFICATION_PATIENT_CLIENT_ID: ${IDENTITY_NOTIFICATION_CLIENT_ID:-}
+      NOTIFICATION_PATIENT_CLIENT_SECRET: ${IDENTITY_NOTIFICATION_CLIENT_SECRET:-}
+      NOTIFICATION_MAIL_ENABLED: ${NOTIFICATION_MAIL_ENABLED:-false}
+      NOTIFICATION_SMTP_HOST: ${NOTIFICATION_SMTP_HOST:-mailpit}
+      NOTIFICATION_SMTP_PORT: ${NOTIFICATION_SMTP_PORT:-1025}
+    ports:
+      - "127.0.0.1:${NOTIFICATION_HTTP_PORT:-8086}:8085"
+    volumes:
+      - type: bind
+        source: ${COMPOSE_JWT_PUBLIC_KEY_FILE:-../alergoassist-secrets/jwt-public.pem}
+        target: /run/alergoassist/jwt-public.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - notification-data
+      - alergoassist-network
+      - appointment-messaging
+
+  mailpit:
+    profiles: [notification]
+    image: axllent/mailpit:v1.21
+    ports:
+      - "127.0.0.1:${MAILPIT_HTTP_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+    networks:
+      - alergoassist-network
 
   consultation-grpc-web:
     profiles: [appointment]
@@ -252,4 +325,6 @@ networks:
   appointment-messaging:
     internal: true
   consultation-data:
+    internal: true
+  notification-data:
     internal: true

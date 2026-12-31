@@ -9,6 +9,7 @@ public interface Eligibility {
     record PatientAssignment(UUID doctorId, UUID assignmentId) {}
 
     record PatientName(UUID patientId, String firstName, String lastName) {}
+    record DoctorName(UUID doctorId, String firstName, String lastName) {}
 
     record PatientOption(UUID patientId, String firstName, String lastName, UUID doctorId) {}
 
@@ -23,4 +24,6 @@ public interface Eligibility {
     void requireActivePatient(UUID patientId, Actor actor);
 
     void requireActiveDoctor(UUID doctorId, Actor actor);
+
+    DoctorName doctorName(UUID doctorId, Actor actor);
 }

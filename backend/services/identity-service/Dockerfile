@@ -6,6 +6,7 @@ COPY services/identity-service/pom.xml services/identity-service/
 COPY services/patient-service/pom.xml services/patient-service/
 COPY services/appointment-service/pom.xml services/appointment-service/
 COPY services/consultation-service/pom.xml services/consultation-service/
+COPY services/notification-service/pom.xml services/notification-service/
 COPY services/identity-service/src/main/ services/identity-service/src/main/
 RUN --mount=type=cache,target=/root/.m2/repository,sharing=locked \
     mvn -B -ntp -pl services/identity-service -am -Dmaven.test.skip=true \

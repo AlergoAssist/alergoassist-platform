@@ -100,3 +100,7 @@ patient:
     issuer: "${PATIENT_JWT_ISSUER:urn:alergoassist:identity}"
     audience: "${PATIENT_JWT_AUDIENCE:alergoassist-api}"
     allowed-origins: "${PATIENT_ALLOWED_ORIGINS:}"
+  service-client:
+    issuer: "${PATIENT_SERVICE_ISSUER:urn:alergoassist:identity}"
+    audience: "${PATIENT_SERVICE_AUDIENCE:alergoassist-patient-internal}"
+    principal-id: "${PATIENT_SERVICE_PRINCIPAL_ID:}"

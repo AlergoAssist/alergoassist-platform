@@ -32,7 +32,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(IdentitySettings.class)
+@EnableConfigurationProperties({IdentitySettings.class, ServiceClientSettings.class, NotificationClientSettings.class})
 public class JwtConfiguration {
     @Bean
     Clock identityClock() {
@@ -73,7 +73,7 @@ public class JwtConfiguration {
         return new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(key)));
     }
 
-    @Bean
+    @Bean("identityJwtDecoder")
     JwtDecoder jwtDecoder(KeyPair keyPair, IdentitySettings settings, Clock clock) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey((RSAPublicKey) keyPair.getPublic())
                 .signatureAlgorithm(SignatureAlgorithm.RS256).build();
@@ -82,6 +82,19 @@ public class JwtConfiguration {
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 timestamps, new JwtIssuerValidator(settings.issuer()),
                 jwt -> validateClaims(jwt, settings, clock)));
+        return decoder;
+    }
+
+    @Bean("identityNotificationStaffJwtDecoder")
+    JwtDecoder notificationStaffJwtDecoder(KeyPair keyPair, IdentitySettings settings,
+                                          NotificationClientSettings notification, Clock clock) {
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey((RSAPublicKey) keyPair.getPublic())
+                .signatureAlgorithm(SignatureAlgorithm.RS256).build();
+        JwtTimestampValidator timestamps = new JwtTimestampValidator(Duration.ZERO);
+        timestamps.setClock(clock);
+        String audience = "alergoassist-identity-notification-staff";
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(timestamps, new JwtIssuerValidator(settings.issuer()),
+                jwt -> validateServiceClaims(jwt, audience, notification.principalId(), clock)));
         return decoder;
     }
 
@@ -97,6 +110,23 @@ public class JwtConfiguration {
             return OAuth2TokenValidatorResult.success();
         }
         return OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token", "Invalid access token claims.", null));
+    }
+
+    private OAuth2TokenValidatorResult validateServiceClaims(Jwt jwt, String audience, String principalId, Clock clock) {
+        if (jwt.getAudience() != null && jwt.getAudience().contains(audience)
+                && jwt.getIssuedAt() != null && !jwt.getIssuedAt().isAfter(clock.instant())
+                && jwt.getExpiresAt() != null && jwt.getExpiresAt().isAfter(clock.instant())
+                && jwt.getExpiresAt().isAfter(jwt.getIssuedAt())
+                && !jwt.getExpiresAt().isAfter(jwt.getIssuedAt().plusSeconds(300))
+                && "service".equals(jwt.getClaimAsString("token_use"))
+                && validUuid(jwt.getSubject()) && validUuid(jwt.getId()) && validUuid(jwt.getClaimAsString("sid"))
+                && principalId.equals(jwt.getSubject()) && principalId.equals(jwt.getClaimAsString("sid"))
+                && strings(jwt.getClaims().get("roles")) && ((java.util.List<?>) jwt.getClaims().get("roles")).isEmpty()
+                && strings(jwt.getClaims().get("permissions"))
+                && jwt.getClaimAsStringList("permissions").contains("NOTIFICATION_STAFF_READ")) {
+            return OAuth2TokenValidatorResult.success();
+        }
+        return OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token", "Invalid service token claims.", null));
     }
 
     private boolean validUuid(String value) {

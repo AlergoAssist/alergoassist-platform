@@ -1,0 +1,111 @@
+services:
+  identity-db:
+    container_name: !reset null
+    environment:
+      POSTGRES_DB: demo_identity
+      POSTGRES_USER: demo_identity
+      POSTGRES_PASSWORD: demo_identity_pass
+
+  patient-db:
+    container_name: !reset null
+    environment:
+      POSTGRES_DB: demo_patient
+      POSTGRES_USER: demo_patient
+      POSTGRES_PASSWORD: demo_patient_pass
+
+  appointment-db:
+    container_name: !reset null
+    environment:
+      POSTGRES_DB: demo_appointment
+      POSTGRES_USER: demo_appointment
+      POSTGRES_PASSWORD: demo_appointment_pass
+
+  consultation-db:
+    container_name: !reset null
+    environment:
+      POSTGRES_DB: demo_consultation
+      POSTGRES_USER: demo_consultation
+      POSTGRES_PASSWORD: demo_consultation_pass
+
+  identity-service:
+    container_name: !reset null
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://identity-db:5432/demo_identity
+      SPRING_DATASOURCE_USERNAME: demo_identity
+      SPRING_DATASOURCE_PASSWORD: demo_identity_pass
+      IDENTITY_SERVICE_CLIENT_ID: demo-service-client
+      IDENTITY_SERVICE_CLIENT_SECRET: demo-service-secret
+      IDENTITY_SERVICE_PRINCIPAL_ID: 00000000-0000-4000-8000-000000000081
+      IDENTITY_NOTIFICATION_CLIENT_ID: demo-notification-client
+      IDENTITY_NOTIFICATION_CLIENT_SECRET: demo-notification-secret
+      IDENTITY_NOTIFICATION_PRINCIPAL_ID: 00000000-0000-4000-8000-000000000082
+      IDENTITY_BOOTSTRAP_ENABLED: "true"
+      IDENTITY_BOOTSTRAP_FIRST_NAME: Demo
+      IDENTITY_BOOTSTRAP_LAST_NAME: Administrator
+      IDENTITY_BOOTSTRAP_USERNAME: demo-admin
+      IDENTITY_BOOTSTRAP_EMAIL: demo-admin@example.test
+      IDENTITY_BOOTSTRAP_PASSWORD_FILE: /run/alergoassist/demo-admin-password.txt
+    volumes:
+      - type: bind
+        source: ${MS09_DEMO_PASSWORD_FILE}
+        target: /run/alergoassist/demo-admin-password.txt
+        read_only: true
+        bind:
+          create_host_path: false
+
+  patient-service:
+    container_name: !reset null
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://patient-db:5432/demo_patient
+      SPRING_DATASOURCE_USERNAME: demo_patient
+      SPRING_DATASOURCE_PASSWORD: demo_patient_pass
+      PATIENT_SERVICE_PRINCIPAL_ID: 00000000-0000-4000-8000-000000000082
+
+  appointment-service:
+    container_name: !reset null
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://appointment-db:5432/demo_appointment
+      SPRING_DATASOURCE_USERNAME: demo_appointment
+      SPRING_DATASOURCE_PASSWORD: demo_appointment_pass
+      APPOINTMENT_RABBIT_URI: amqp://appointment:appointment_demo_pass@appointment-rabbitmq:5672
+
+  consultation-service:
+    container_name: !reset null
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://consultation-db:5432/demo_consultation
+      SPRING_DATASOURCE_USERNAME: demo_consultation
+      SPRING_DATASOURCE_PASSWORD: demo_consultation_pass
+
+  consultation-grpc-web:
+    container_name: !reset null
+
+  appointment-kafka:
+    container_name: !reset null
+
+  appointment-rabbitmq:
+    container_name: !reset null
+    environment:
+      RABBITMQ_DEFAULT_USER: appointment
+      RABBITMQ_DEFAULT_PASS: appointment_demo_pass
+
+  notification-dynamodb:
+    container_name: !reset null
+
+  notification-service:
+    container_name: !reset null
+    environment:
+      NOTIFICATION_SERVICE_PRINCIPAL_ID: 00000000-0000-4000-8000-000000000081
+      NOTIFICATION_MESSAGING_ENABLED: "true"
+      NOTIFICATION_KAFKA_BOOTSTRAP: appointment-kafka:9092
+      NOTIFICATION_RABBIT_URI: amqp://appointment:appointment_demo_pass@appointment-rabbitmq:5672
+      NOTIFICATION_CONTACT_ENABLED: "true"
+      NOTIFICATION_PATIENT_CLIENT_ID: demo-notification-client
+      NOTIFICATION_PATIENT_CLIENT_SECRET: demo-notification-secret
+      NOTIFICATION_MAIL_ENABLED: "true"
+      NOTIFICATION_SMTP_HOST: mailpit
+      NOTIFICATION_SMTP_PORT: "1025"
+      NOTIFICATION_MAIL_FROM: demo-notify@example.test
+      NOTIFICATION_MAIL_MAX_ATTEMPTS: "3"
+
+  mailpit:
+    container_name: !reset null

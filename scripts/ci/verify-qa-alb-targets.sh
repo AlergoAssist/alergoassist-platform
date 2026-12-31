@@ -11,7 +11,7 @@ sleep_seconds="${ALB_TARGET_HEALTH_SLEEP_SECONDS:-10}"
 [[ "$cluster" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
 [[ "$attempts" =~ ^[1-9][0-9]*$ && "$timeout_seconds" =~ ^[1-9][0-9]*$ && "$sleep_seconds" =~ ^[0-9]+$ ]]
 jq -e 'type == "object" and length > 0 and all(to_entries[];
-  (.key == "identity" or .key == "patient" or .key == "appointment") and
+  (.key == "identity" or .key == "patient" or .key == "appointment" or .key == "notification") and
   (.value | type == "string" and startswith("arn:")))' <<< "$target_groups" >/dev/null || {
   echo 'ALB target-group configuration is invalid.' >&2
   exit 1

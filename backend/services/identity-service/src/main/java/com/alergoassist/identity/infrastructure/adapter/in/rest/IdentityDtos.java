@@ -96,7 +96,7 @@ public final class IdentityDtos {
         }
     }
 
-    public record DoctorVerification(UUID id, UserStatus status, List<String> roles) {}
+    public record DoctorVerification(UUID id, UserStatus status, List<String> roles, String firstName, String lastName) {}
 
     public record RoleResponse(UUID id, String name, String description, List<String> permissions) {
         static RoleResponse from(Role role) {

@@ -9,6 +9,10 @@ locals {
     for service, port in local.ports : service => port
     if contains(local.services, service) && (!local.internal_alb_discovery || contains(local.runtime_services, service))
   }
+  alb_bastion_ports = local.internal_alb_discovery ? merge(
+    local.enabled_service_ports,
+    contains(keys(local.enabled_service_ports), "notification") ? { notification = 8086 } : {},
+  ) : local.enabled_service_ports
 
   alb_dependencies = {
     appointment = {
@@ -17,6 +21,10 @@ locals {
     }
     consultation = {
       appointment = local.ports.appointment
+    }
+    notification = {
+      identity = local.ports.identity
+      patient  = local.ports.patient
     }
   }
 
@@ -111,8 +119,28 @@ resource "aws_vpc_security_group_egress_rule" "service_to_alb" {
   to_port                      = each.value.port
 }
 
+resource "aws_vpc_security_group_ingress_rule" "alb_from_notification_auxiliary" {
+  count                        = local.notification_auxiliary_host_enabled && local.load_balancer ? 2 : 0
+  description                  = "Notification auxiliary host HTTPS to the private ${["identity", "notification"][count.index]} listener"
+  security_group_id            = module.load_balancer.security_group_id
+  referenced_security_group_id = aws_security_group.notification_auxiliary[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = [local.ports.identity, 8086][count.index]
+  to_port                      = [local.ports.identity, 8086][count.index]
+}
+
+resource "aws_vpc_security_group_egress_rule" "notification_auxiliary_to_alb" {
+  count                        = local.notification_auxiliary_host_enabled && local.load_balancer ? 2 : 0
+  description                  = "Notification auxiliary host HTTPS egress to the private ${["identity", "notification"][count.index]} listener"
+  security_group_id            = aws_security_group.notification_auxiliary[0].id
+  referenced_security_group_id = module.load_balancer.security_group_id
+  ip_protocol                  = "tcp"
+  from_port                    = [local.ports.identity, 8086][count.index]
+  to_port                      = [local.ports.identity, 8086][count.index]
+}
+
 resource "aws_vpc_security_group_ingress_rule" "alb_from_bastion" {
-  for_each          = local.load_balancer && (local.qa_pages || local.internal_alb_discovery) && local.settings.bastion_ip != null ? local.enabled_service_ports : {}
+  for_each          = local.load_balancer && (local.qa_pages || local.internal_alb_discovery) && local.settings.bastion_ip != null ? local.alb_bastion_ports : {}
   description       = "HTTPS to the private ${each.key} listener from the Shared Bastion"
   security_group_id = module.load_balancer.security_group_id
   cidr_ipv4         = "${local.settings.bastion_ip}/32"

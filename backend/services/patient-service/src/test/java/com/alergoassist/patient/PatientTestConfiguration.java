@@ -29,6 +29,8 @@ public class PatientTestConfiguration {
 
     static final String ISSUER = "urn:alergoassist:identity";
     static final String AUDIENCE = "alergoassist-api";
+    static final String SERVICE_AUDIENCE = "alergoassist-patient-internal";
+    static final UUID SERVICE_PRINCIPAL = UUID.fromString("00000000-0000-0000-0000-000000000701");
     private static final KeyPair KEYS = newKeyPair();
 
     @Bean
@@ -43,7 +45,13 @@ public class PatientTestConfiguration {
         path.toFile().deleteOnExit();
         Files.writeString(path, "-----BEGIN PUBLIC KEY-----\n"
                 + Base64.getMimeEncoder().encodeToString(KEYS.getPublic().getEncoded()) + "\n-----END PUBLIC KEY-----\n");
-        return registry -> registry.add("patient.security.public-key-path", path::toString);
+        return registry -> {
+            registry.add("patient.security.public-key-path", path::toString);
+            registry.add("patient.service-client.public-key-path", path::toString);
+            registry.add("patient.service-client.issuer", () -> ISSUER);
+            registry.add("patient.service-client.audience", () -> SERVICE_AUDIENCE);
+            registry.add("patient.service-client.principal-id", () -> SERVICE_PRINCIPAL.toString());
+        };
     }
 
     @Bean
@@ -62,6 +70,12 @@ public class PatientTestConfiguration {
 
     static String token(UUID user, List<String> roles, List<String> permissions) {
         return token(user, roles, permissions, JWSAlgorithm.RS256, KEYS, builder -> {});
+    }
+
+    static String contactToken(boolean permission) {
+        return token(SERVICE_PRINCIPAL, List.of(), permission ? List.of("PATIENT_NOTIFICATION_EMAIL_READ") : List.of(),
+                JWSAlgorithm.RS256, KEYS, builder -> builder.claim("aud", SERVICE_AUDIENCE)
+                        .claim("token_use", "service"));
     }
 
     static String token(UUID user, List<String> roles, List<String> permissions, Consumer<JWTClaimsSet.Builder> change) {

@@ -3,6 +3,7 @@ package com.alergoassist.patient.infrastructure.adapter.out.persistence;
 import com.alergoassist.patient.application.PatientQuery;
 import com.alergoassist.patient.application.port.out.AppointmentContextRepository;
 import com.alergoassist.patient.application.port.out.PatientRepository;
+import com.alergoassist.patient.application.port.out.NotificationContactRepository;
 import com.alergoassist.patient.domain.model.InvalidPatient;
 import com.alergoassist.patient.domain.model.Patient;
 import com.alergoassist.patient.domain.model.PatientStatus;
@@ -18,7 +19,7 @@ import java.util.UUID;
 import org.springframework.stereotype.Repository;
 
 @Repository
-class JpaPatientRepository implements PatientRepository, AppointmentContextRepository {
+class JpaPatientRepository implements PatientRepository, AppointmentContextRepository, NotificationContactRepository {
 
     private static final String JOIN = """
              from PatientEntity p left join PatientAssignmentEntity a
@@ -30,6 +31,13 @@ class JpaPatientRepository implements PatientRepository, AppointmentContextRepos
 
     JpaPatientRepository(EntityManager entities) {
         this.entities = entities;
+    }
+
+    @Override
+    public Optional<String> activeEmail(UUID patientId) {
+        return entities.createQuery("select p.email from PatientEntity p where p.id = :id and p.status = :status", String.class)
+                .setParameter("id", patientId).setParameter("status", PatientStatus.ACTIVE).getResultList().stream()
+                .filter(email -> email != null && !email.isBlank()).findFirst();
     }
 
     @Override

@@ -15,6 +15,10 @@ variable "vpc_id" { type = string }
 variable "subnet_ids" { type = list(string) }
 variable "app_security_group_ids" { type = map(string) }
 variable "ingress_ports" { type = map(number) }
+variable "listener_ports" {
+  type    = map(number)
+  default = {}
+}
 variable "enabled" { type = bool }
 variable "qa_pages" { type = bool }
 variable "academic_http_api" {
@@ -136,7 +140,7 @@ resource "aws_lb_listener" "qa_pages" {
 }
 
 resource "aws_lb_listener" "qa_discovery" {
-  for_each          = var.enabled && var.qa_pages && !var.academic_http_api ? var.ingress_ports : {}
+  for_each          = var.enabled && var.qa_pages && !var.academic_http_api ? merge(var.ingress_ports, var.listener_ports) : {}
   load_balancer_arn = aws_lb.app[0].arn
   port              = each.value
   protocol          = "HTTPS"
@@ -150,7 +154,7 @@ resource "aws_lb_listener" "qa_discovery" {
 }
 
 resource "aws_lb_listener" "internal_discovery" {
-  for_each          = var.enabled && var.internal_alb_discovery ? { for service, port in var.ingress_ports : service => port if contains(var.internal_discovery_services, service) } : {}
+  for_each          = var.enabled && var.internal_alb_discovery ? { for service, port in merge(var.ingress_ports, var.listener_ports) : service => port if contains(var.internal_discovery_services, service) } : {}
   load_balancer_arn = aws_lb.app[0].arn
   port              = each.value
   protocol          = "HTTPS"

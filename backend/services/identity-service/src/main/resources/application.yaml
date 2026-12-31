@@ -64,6 +64,17 @@ identity:
     rate-limit-clients: "${IDENTITY_RATE_LIMIT_CLIENTS:2048}"
     rate-limit-window: "${IDENTITY_RATE_LIMIT_WINDOW:1m}"
     swagger-enabled: false
+  service-client:
+    client-id: "${IDENTITY_SERVICE_CLIENT_ID:}"
+    client-secret: "${IDENTITY_SERVICE_CLIENT_SECRET:}"
+    principal-id: "${IDENTITY_SERVICE_PRINCIPAL_ID:}"
+    audience: "${IDENTITY_SERVICE_AUDIENCE:alergoassist-notifications-internal}"
+  notification-client:
+    client-id: "${IDENTITY_NOTIFICATION_CLIENT_ID:}"
+    client-secret: "${IDENTITY_NOTIFICATION_CLIENT_SECRET:}"
+    principal-id: "${IDENTITY_NOTIFICATION_PRINCIPAL_ID:}"
+    audience: "${IDENTITY_NOTIFICATION_AUDIENCE:alergoassist-patient-internal}"
+    staff-audience: "${IDENTITY_NOTIFICATION_STAFF_AUDIENCE:alergoassist-identity-notification-staff}"
   bootstrap:
     enabled: "${IDENTITY_BOOTSTRAP_ENABLED:false}"
     first-name: "${IDENTITY_BOOTSTRAP_FIRST_NAME:}"

@@ -5,7 +5,7 @@ module "database" {
   is_prod                 = var.name == "prod"
   vpc_id                  = module.network.vpc_id
   subnet_ids              = values(module.network.data_subnet_ids)
-  app_groups              = module.security.app_security_group_ids
+  app_groups              = { for service, group in module.security.app_security_group_ids : service => group if service != "notification" }
   bastion_ip              = local.settings.bastion_ip
   physical                = local.isolation == "physical"
   instance_class          = local.settings.database_class

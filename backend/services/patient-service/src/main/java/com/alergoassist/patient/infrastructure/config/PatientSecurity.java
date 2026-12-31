@@ -24,8 +24,11 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.core.annotation.Order;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.web.cors.CorsConfiguration;
@@ -40,7 +43,10 @@ class PatientSecurity {
     private static final String PATIENT = PATIENTS + "/{id}";
 
     @Bean
+    @Order(2)
     SecurityFilterChain patientFilterChain(HttpSecurity http, PatientJwtConfiguration.Settings settings,
+                                           @org.springframework.beans.factory.annotation.Qualifier("patientJwtDecoder")
+                                           org.springframework.security.oauth2.jwt.JwtDecoder decoder,
                                            Environment environment, PatientProblems problems) {
         AuthenticationEntryPoint unauthenticated = (request, response, failure) -> {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
@@ -61,7 +67,7 @@ class PatientSecurity {
                 .addFilterAt(corsFilter(settings, problems), CorsFilter.class)
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(unauthenticated).accessDeniedHandler(denied))
                 .oauth2ResourceServer(oauth -> oauth.authenticationEntryPoint(unauthenticated).accessDeniedHandler(denied)
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtConverter)))
+                        .jwt(jwt -> jwt.decoder(decoder).jwtAuthenticationConverter(jwtConverter)))
                 .authorizeHttpRequests(requests -> {
                     if (environment.getProperty("springdoc.api-docs.enabled", Boolean.class, false)) {
                         var swagger = requests.requestMatchers("/swagger-ui.html", "/swagger-ui/**",
@@ -93,6 +99,18 @@ class PatientSecurity {
                             .anyRequest().denyAll();
                 })
                 .build();
+    }
+
+    @Bean
+    @Order(1)
+    SecurityFilterChain notificationContactFilterChain(HttpSecurity http,
+            @org.springframework.beans.factory.annotation.Qualifier("patientServiceJwtDecoder") org.springframework.security.oauth2.jwt.JwtDecoder decoder) throws Exception {
+        var permissions = new JwtGrantedAuthoritiesConverter(); permissions.setAuthoritiesClaimName("permissions"); permissions.setAuthorityPrefix("");
+        var converter = new JwtAuthenticationConverter(); converter.setJwtGrantedAuthoritiesConverter(permissions);
+        return http.securityMatcher("/internal/v1/notifications/patients/**").csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .oauth2ResourceServer(o -> o.jwt(j -> j.decoder(decoder).jwtAuthenticationConverter(converter)))
+                .authorizeHttpRequests(a -> a.anyRequest().hasAuthority("PATIENT_NOTIFICATION_EMAIL_READ")).build();
     }
 
     private AuthorizationManager<RequestAuthorizationContext> allowed(Predicate<RequestActor> predicate) {

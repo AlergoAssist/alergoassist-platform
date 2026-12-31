@@ -160,6 +160,12 @@ class PostgresAppointments implements AppointmentStore {
     @Override
     public void recordChange(Appointment previous, Appointment current, Actor actor, String auditEvent, String outboxEvent,
                              Instant occurredAt) {
+        recordChangeWithDoctorName(previous, current, actor, auditEvent, outboxEvent, occurredAt, null);
+    }
+
+    @Override
+    public void recordChangeWithDoctorName(Appointment previous, Appointment current, Actor actor, String auditEvent,
+                                           String outboxEvent, Instant occurredAt, String doctorDisplayName) {
         var value = snapshot(current);
         jdbc.update("""
                 INSERT INTO appointment_audit_events
@@ -171,6 +177,8 @@ class PostgresAppointments implements AppointmentStore {
         payload.put("patientId", current.patientId());
         payload.put("doctorId", current.doctorId());
         payload.put("assignmentId", current.assignmentId());
+        if (doctorDisplayName != null && !doctorDisplayName.isBlank()) payload.put("doctorDisplayName", doctorDisplayName);
+        if ("AppointmentCancelled".equals(outboxEvent)) payload.put("cancellationNotice", true);
         appendEvent(current, actor, occurredAt, "KAFKA", outboxEvent, payload);
         if (!outboxEvent.equals("AppointmentStatusChanged")) {
             appendEvent(current, actor, occurredAt, "RABBITMQ", "AppointmentReminderRequested", Map.of(

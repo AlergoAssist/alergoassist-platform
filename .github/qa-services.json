@@ -57,6 +57,18 @@
       "functionalSuite": "none",
       "functionalPrerequisites": ["identity-service", "patient-service", "appointment-service"],
       "deployable": true
+    },
+    {
+      "key": "notification",
+      "module": "notification-service",
+      "sourcePaths": ["backend/services/notification-service"],
+      "dockerfile": "backend/services/notification-service/Dockerfile",
+      "repository": "alergoassist/notification-service",
+      "port": 8085,
+      "healthCheck": "/actuator/health/readiness",
+      "functionalSuite": "none",
+      "functionalPrerequisites": ["identity-service"],
+      "deployable": true
     }
   ]
 }

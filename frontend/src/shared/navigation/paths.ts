@@ -11,4 +11,5 @@ export const paths = {
   consultation: '/citas/:id/consulta',
   appointmentSchedules: '/citas/agendas',
   account: '/mi-cuenta',
+  notifications: '/notificaciones',
 } as const

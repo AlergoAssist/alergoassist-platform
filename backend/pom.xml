@@ -53,6 +53,7 @@
     <module>services/patient-service</module>
     <module>services/appointment-service</module>
     <module>services/consultation-service</module>
+    <module>services/notification-service</module>
   </modules>
 
 </project>

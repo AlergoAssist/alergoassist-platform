@@ -19,12 +19,13 @@ function base64Decode(value: string) {
   return bytes
 }
 
-function resolveBaseUrl(service: 'identity' | 'patient' | 'appointment' | 'consultation') {
+function resolveBaseUrl(service: 'identity' | 'patient' | 'appointment' | 'consultation' | 'notification') {
   const value = {
     identity: import.meta.env.VITE_NATIVE_IDENTITY_URL,
     patient: import.meta.env.VITE_NATIVE_PATIENT_URL,
     appointment: import.meta.env.VITE_NATIVE_APPOINTMENT_URL,
     consultation: import.meta.env.VITE_NATIVE_CONSULTATION_GRPC_WEB_URL,
+    notification: import.meta.env.VITE_NATIVE_NOTIFICATION_URL,
   }[service]
 
   if (!value) {

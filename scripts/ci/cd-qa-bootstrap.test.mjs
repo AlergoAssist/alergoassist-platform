@@ -41,9 +41,16 @@ test('QA deployment fails closed for catalogued services without deployment infr
 })
 
 test('Consultation cannot block the deployable services selected in the same change', () => {
-  assert.match(workflow, /options: \[none, baseline, both, identity, patient, appointment, consultation\]/)
+  assert.match(workflow, /options: \[none, baseline, both, identity, patient, appointment, consultation, notification\]/)
   assert.match(workflow, /consultation\) services='\["consultation"\]'/)
   assert.match(workflow, /functionalPrerequisites/)
+})
+
+test('Notification is catalogued but still requires both deployment flags', () => {
+  const notification = catalog.services.find((service) => service.key === 'notification')
+  assert.equal(notification?.deployable, true)
+  assert.match(workflow, /\.key != "notification" or \(\(\$deployment\.notification_enabled \/\/ false\) == true and \(\$deployment\.notification_deployable \/\/ false\) == true\)/)
+  assert.match(terraformWorkflow, /\.key != "notification" or \(\(\$deployment\.notification_enabled \/\/ false\) == true and \(\$deployment\.notification_deployable \/\/ false\) == true\)/)
 })
 
 test('prepare evaluates prerequisites on the bound service, not the catalog root', () => {
@@ -61,7 +68,7 @@ test('prepare treats deployable=false as a hard skip and never coalesces it to t
 })
 
 test('baseline recovery is explicit, read-only against ECS/ECR, and cannot deploy a component', () => {
-  assert.match(workflow, /options: \[none, baseline, both, identity, patient, appointment, consultation\]/)
+  assert.match(workflow, /options: \[none, baseline, both, identity, patient, appointment, consultation, notification\]/)
   assert.match(workflow, /inputs\.service == 'baseline'/)
   assert.match(workflow, /aws ecs describe-services --cluster "\$QA_CLUSTER_NAME" --services "\$\{active_services\[@\]\}"/)
   assert.match(workflow, /mapfile -t active_services/)
@@ -267,7 +274,7 @@ test('runtime configuration changes select Patient for ECS without rebuilding it
   const backendServices = [...new Set([...detected.services, ...detected.runtimeServices])].sort()
   const buildServices = detected.services.filter((service) =>
     catalog.services.some((entry) => entry.key === service && entry.deployable !== false))
-  assert.deepEqual(backendServices, ['appointment', 'consultation', 'identity', 'patient'])
+  assert.deepEqual(backendServices, ['appointment', 'consultation', 'identity', 'notification', 'patient'])
   assert.deepEqual(buildServices, ['appointment', 'identity'])
   assert.match(workflow, /SERVICES: \$\{\{ needs\.prepare\.outputs\.build_services \}\}/)
   assert.match(workflow, /PUBLISHED_IMAGES: \$\{\{ needs\.publish-ecr\.result == 'success'/)
@@ -588,8 +595,9 @@ test('application deployment is owned by CD and is blocked while QA is inactive'
   assert.match(workflow, /deploy-qa-ecs:/)
   assert.match(workflow, /ecs-task-definition-input\.mjs/)
   assert.match(deployJob, /terraform -chdir=infrastructure\/terraform\/environments\/qa output -json handoff/)
-  assert.match(deployJob, /\.ec2_workloads\[\$service\]\.env/)
-  assert.match(deployJob, /workload_env/)
+  assert.match(deployJob, /\.ec2_workloads\[\$service\]/)
+  assert.match(deployJob, /workload_contract/)
+  assert.doesNotMatch(deployJob, /workload_env/)
   assert.match(deployJob, /QA_TF_STATE_BUCKET/)
   assert.match(workflow, /aws ecs register-task-definition/)
   assert.match(workflow, /aws ecs update-service/)

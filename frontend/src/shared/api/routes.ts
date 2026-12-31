@@ -8,6 +8,7 @@ export const proxyContexts = {
   patient: '^/api/v1/patients(?=/|\\?|$)',
   appointment: '^/api/v1/appointments(?=/|\\?|$)',
   consultation: '^/grpc/consultation(?=/|\\?|$)',
+  notification: '^/api/v1/notifications(?=/|\\?|$)',
 } as const
 
 export function resolveApiRoute(method: string, requestTarget: string) {
@@ -41,4 +42,5 @@ export function resolveApiRoute(method: string, requestTarget: string) {
   if (method === 'POST' && path.startsWith('/grpc/consultation/')) {
     return { service: 'consultation', cookies: false, csrf: false } as const
   }
+  if (/^\/api\/v1\/notifications(?:\/|$)/.test(path)) return { service: 'notification', cookies: false, csrf: false } as const
 }

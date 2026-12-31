@@ -12,6 +12,7 @@ const imageMap = {
   patient: { repository: 'alergoassist/patient-service', digest: `sha256:${'b'.repeat(64)}` },
   appointment: { repository: 'alergoassist/appointment-service', digest: `sha256:${'c'.repeat(64)}` },
   consultation: { repository: 'alergoassist/consultation-service', digest: `sha256:${'d'.repeat(64)}` },
+  notification: { repository: 'alergoassist/notification-service', digest: `sha256:${'e'.repeat(64)}` },
 }
 const envoyImage = `763348635102.dkr.ecr.us-east-1.amazonaws.com/alergoassist/envoy@sha256:${'e'.repeat(64)}`
 const taskAddress = 'module.environment.aws_ecs_task_definition.app["identity"]'
@@ -79,7 +80,7 @@ function validPlan(service = 'identity') {
   }
 }
 
-for (const service of ['identity', 'patient', 'appointment', 'consultation']) {
+for (const service of ['identity', 'patient', 'appointment', 'consultation', 'notification']) {
   test(`accepts an image-only task definition and a known new service revision for ${service}`, () => {
     const result = runValidator(validPlan(service), [service])
     assert.equal(result.status, 0, result.stderr)
@@ -87,6 +88,33 @@ for (const service of ['identity', 'patient', 'appointment', 'consultation']) {
     assert.deepEqual(summary.map(({ service }) => service), [service, service])
   })
 }
+
+test('accepts Notification only as a future opt-in image-only ECS change', () => {
+  const result = runValidator(validPlan('notification'), ['notification'])
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('rejects a Notification change when its immutable digest is absent', () => {
+  const result = runValidator(validPlan('notification'), ['notification'], 'automatic')
+  const directory = mkdtempSync(join(tmpdir(), 'qa-plan-missing-notification-'))
+  try {
+    const planPath = join(directory, 'plan.json')
+    const imagesPath = join(directory, 'images.json')
+    const servicesPath = join(directory, 'services.json')
+    writeFileSync(planPath, JSON.stringify(validPlan('notification')))
+    writeFileSync(imagesPath, JSON.stringify({ identity: imageMap.identity, patient: imageMap.patient }))
+    writeFileSync(servicesPath, JSON.stringify(['notification']))
+    const missing = spawnSync(process.execPath, [script, planPath, imagesPath, servicesPath], {
+      encoding: 'utf8',
+      env: { ...process.env, SHARED_AWS_ACCOUNT_ID: '763348635102', CONSULTATION_ENVOY_IMAGE: envoyImage },
+    })
+    assert.notEqual(missing.status, 0)
+    assert.match(missing.stderr, /image map must contain|Missing or invalid immutable image digest/)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+  assert.equal(result.status, 0, result.stderr)
+})
 
 test('accepts the computed metadata and empty tags_all mask from an AWS provider replacement plan', () => {
   const plan = validPlan()

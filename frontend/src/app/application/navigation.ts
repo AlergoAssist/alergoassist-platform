@@ -1,10 +1,11 @@
-import { CalendarDays, CircleUserRound, ClipboardPlus, House, UsersRound } from 'lucide-react'
+import { Bell, CalendarDays, CircleUserRound, ClipboardPlus, House, UsersRound } from 'lucide-react'
 import { matchPath } from 'react-router'
 import type { Capabilities } from '@/features/auth/application/permissions'
 import { paths } from '@/shared/navigation/paths'
 
 export const workspaceLinks = [
   { to: paths.home, label: 'Inicio', icon: House },
+  { to: paths.notifications, label: 'Notificaciones', icon: Bell },
   { to: paths.users, label: 'Usuarios', icon: UsersRound, capability: 'users' as const },
   { to: paths.patients, label: 'Pacientes', icon: ClipboardPlus, capability: 'patients' as const },
   {

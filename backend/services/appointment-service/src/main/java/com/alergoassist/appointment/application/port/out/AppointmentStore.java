@@ -47,4 +47,9 @@ public interface AppointmentStore {
 
     void recordChange(Appointment previous, Appointment current, Actor actor, String auditEvent, String outboxEvent,
                       Instant occurredAt);
+
+    default void recordChangeWithDoctorName(Appointment previous, Appointment current, Actor actor, String auditEvent,
+                                            String outboxEvent, Instant occurredAt, String doctorDisplayName) {
+        recordChange(previous, current, actor, auditEvent, outboxEvent, occurredAt);
+    }
 }
