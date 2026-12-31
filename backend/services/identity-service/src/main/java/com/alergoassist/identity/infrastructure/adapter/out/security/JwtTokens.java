@@ -26,6 +26,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class JwtTokens implements TokenIssuer {
     private static final Duration ACCESS_DURATION = Duration.ofMinutes(15);
+    private static final Duration SERVICE_DURATION = Duration.ofMinutes(5);
     private final SecureRandom random = new SecureRandom();
     private final JwtEncoder encoder;
     private final IdentitySettings settings;
@@ -48,6 +49,21 @@ public class JwtTokens implements TokenIssuer {
                 .expiresAt(expiration).claim("roles", user.roles().stream().sorted().toList())
                 .claim("permissions", permissions.stream().sorted().toList())
                 .claim("sid", session.id().toString()).claim("token_use", "access").build();
+        JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).build();
+        return new AccessToken(encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue(), expiration);
+    }
+
+    public AccessToken issueServiceToken(String principalId, String audience, Instant now) {
+        return issueServiceToken(principalId, audience, "NOTIFICATION_EVENT_WRITE", now);
+    }
+
+    public AccessToken issueServiceToken(String principalId, String audience, String permission, Instant now) {
+        Instant issuedAt = now.truncatedTo(ChronoUnit.SECONDS);
+        Instant expiration = issuedAt.plus(SERVICE_DURATION);
+        JwtClaimsSet claims = JwtClaimsSet.builder().issuer(settings.issuer()).audience(List.of(audience))
+                .subject(principalId).id(UUID.randomUUID().toString()).issuedAt(issuedAt).expiresAt(expiration)
+                .claim("roles", List.of()).claim("permissions", List.of(permission))
+                .claim("sid", principalId).claim("token_use", "service").build();
         JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).build();
         return new AccessToken(encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue(), expiration);
     }

@@ -38,3 +38,8 @@ variable "internet_egress" {
   type    = bool
   default = false
 }
+
+variable "notification_mail_enabled" {
+  type    = bool
+  default = false
+}

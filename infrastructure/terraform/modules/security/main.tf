@@ -46,6 +46,16 @@ resource "aws_vpc_security_group_egress_rule" "internet_https" {
   to_port           = 443
 }
 
+resource "aws_vpc_security_group_egress_rule" "notification_smtp" {
+  count             = var.internet_egress && contains(var.services, "notification") && var.notification_mail_enabled ? 1 : 0
+  description       = "Notification opt-in SMTP submission through the approved NAT gateway"
+  security_group_id = aws_security_group.app["notification"].id
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "tcp"
+  from_port         = 587
+  to_port           = 587
+}
+
 resource "aws_vpc_security_group_ingress_rule" "identity_from_patient" {
   description                  = "Patient HTTPS requests to Identity"
   security_group_id            = aws_security_group.app["identity"].id
@@ -62,6 +72,34 @@ resource "aws_vpc_security_group_egress_rule" "patient_to_identity" {
   ip_protocol                  = "tcp"
   from_port                    = 8081
   to_port                      = 8081
+}
+
+resource "aws_vpc_security_group_ingress_rule" "notification_from_dependency" {
+  for_each = contains(var.services, "notification") ? {
+    identity = 8081
+    patient  = 8082
+  } : {}
+
+  description                  = "Notification HTTPS requests to ${each.key}"
+  security_group_id            = aws_security_group.app[each.key].id
+  referenced_security_group_id = aws_security_group.app["notification"].id
+  ip_protocol                  = "tcp"
+  from_port                    = each.value
+  to_port                      = each.value
+}
+
+resource "aws_vpc_security_group_egress_rule" "notification_to_dependency" {
+  for_each = contains(var.services, "notification") ? {
+    identity = 8081
+    patient  = 8082
+  } : {}
+
+  description                  = "Notification HTTPS egress to ${each.key}"
+  security_group_id            = aws_security_group.app["notification"].id
+  referenced_security_group_id = aws_security_group.app[each.key].id
+  ip_protocol                  = "tcp"
+  from_port                    = each.value
+  to_port                      = each.value
 }
 
 resource "aws_vpc_security_group_ingress_rule" "appointment_to_dependency" {

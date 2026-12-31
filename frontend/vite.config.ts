@@ -76,6 +76,7 @@ export default defineConfig(({ mode, command }) => {
     'PATIENT_DEV_PORT',
     'APPOINTMENT_DEV_PORT',
     'CONSULTATION_GRPC_WEB_PORT',
+    'NOTIFICATION_DEV_PORT',
     'QA_',
   ])
   const qa = mode === 'qa-tunnel' && command === 'serve' ? qaTunnel(env) : undefined
@@ -117,6 +118,10 @@ export default defineConfig(({ mode, command }) => {
             ...proxyOptions,
             target: loopbackTarget('CONSULTATION_GRPC_WEB_PORT', env.CONSULTATION_GRPC_WEB_PORT, 8085),
             changeOrigin: true,
+          },
+          [proxyContexts.notification]: {
+            ...proxyOptions,
+            target: loopbackTarget('NOTIFICATION_DEV_PORT', env.NOTIFICATION_DEV_PORT, 8086),
           },
         })
   const logger = createLogger()

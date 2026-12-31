@@ -34,6 +34,12 @@ describe('public API routes', () => {
     ['PATCH', `/api/v1/patients/${id}/status`, 'patient', false, false],
     ['PUT', `/api/v1/patients/${id}/assignment`, 'patient', false, false],
     ['GET', `/api/v1/patients/${id}/assignments`, 'patient', false, false],
+    ['GET', '/api/v1/notifications?size=20', 'notification', false, false],
+    ['GET', '/api/v1/notifications/unread-count', 'notification', false, false],
+    ['PATCH', `/api/v1/notifications/${id}/read`, 'notification', false, false],
+    ['PATCH', '/api/v1/notifications/read-all', 'notification', false, false],
+    ['GET', '/api/v1/notifications/admin/deliveries?status=RETRYABLE', 'notification', false, false],
+    ['POST', `/api/v1/notifications/admin/deliveries/${id}/retry`, 'notification', false, false],
   ])('allows %s %s with the expected transport', (method, target, service, cookies, csrf) => {
     expect(resolveApiRoute(method, target)).toEqual({ service, cookies, csrf })
   })

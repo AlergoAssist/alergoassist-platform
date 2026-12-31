@@ -117,8 +117,26 @@ public class UserController {
     DoctorVerification verification(@PathVariable UUID id) {
         User user = identity.user(id);
         List<String> roles = user.roles().contains("DOCTOR") ? List.of("DOCTOR") : List.of();
-        return new DoctorVerification(user.id(), user.status(), roles);
+        return new DoctorVerification(user.id(), user.status(), roles, user.firstName(), user.lastName());
     }
+
+    @GetMapping("/internal/v1/users/notification-staff")
+    @Operation(summary = "List active assistant and nurse identifiers for Notification fanout")
+    StaffRecipients notificationStaff() {
+        var ids = new java.util.LinkedHashSet<UUID>();
+        for (String role : List.of("ASSISTANT", "NURSE")) {
+            int page = 0;
+            UserManagementUseCase.UserPage result;
+            do {
+                result = identity.users(new UserFilter(UserStatus.ACTIVE, role, null, page, 100));
+                result.content().stream().map(User::id).forEach(ids::add);
+                page++;
+            } while (!result.content().isEmpty() && page * 100 < result.totalElements() && page < 10000);
+        }
+        return new StaffRecipients(List.copyOf(ids));
+    }
+
+    record StaffRecipients(List<UUID> recipientIds) { }
 
     @GetMapping("/internal/v1/appointments/doctors/{id}/verification")
     @Operation(summary = "Verify an active doctor for an appointment")

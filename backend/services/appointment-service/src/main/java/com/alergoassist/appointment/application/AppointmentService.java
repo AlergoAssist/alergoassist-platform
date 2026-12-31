@@ -120,7 +120,9 @@ public class AppointmentService {
             Appointment booked = Appointment.book(patientId, assignment.doctorId(), assignment.assignmentId(), start, now);
             requireSlot(schedule, booked, null, now);
             appointments.insert(booked);
-            appointments.recordChange(null, booked, actor, "CREATED", "AppointmentCreated", now);
+            var doctor = eligibility.doctorName(booked.doctorId(), actor);
+            appointments.recordChangeWithDoctorName(null, booked, actor, "CREATED", "AppointmentCreated", now,
+                    doctor.firstName() + " " + doctor.lastName());
             appointments.complete(actor.id(), key, booked);
             return booked;
         });
@@ -147,6 +149,7 @@ public class AppointmentService {
         observed.requireReschedulable(version, clock.instant());
         eligibility.requireActivePatient(observed.patientId(), actor);
         eligibility.requireActiveDoctor(observed.doctorId(), actor);
+        var doctor = eligibility.doctorName(observed.doctorId(), actor);
         return write.execute(transaction -> {
             Schedule schedule = lockSchedule(observed.doctorId(), start);
             Appointment previous = get(actor, id);
@@ -155,7 +158,8 @@ public class AppointmentService {
             Appointment changed = previous.reschedule(start);
             requireSlot(schedule, changed, id, now);
             appointments.update(changed);
-            appointments.recordChange(previous, changed, actor, "RESCHEDULED", "AppointmentRescheduled", now);
+            appointments.recordChangeWithDoctorName(previous, changed, actor, "RESCHEDULED", "AppointmentRescheduled", now,
+                    doctor.firstName() + " " + doctor.lastName());
             return changed;
         });
     }

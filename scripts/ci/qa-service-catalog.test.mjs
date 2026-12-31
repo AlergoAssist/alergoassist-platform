@@ -18,12 +18,12 @@ test('service source changes deploy only the affected backend service', () => {
 })
 
 test('shared Maven configuration rebuilds every backend service', () => {
-  assert.deepEqual(detectComponents(['backend/pom.xml'], catalog).services, ['appointment', 'consultation', 'identity', 'patient'])
+  assert.deepEqual(detectComponents(['backend/pom.xml'], catalog).services, ['appointment', 'consultation', 'identity', 'notification', 'patient'])
 })
 
 test('shared workspace configuration rebuilds every service and frontend', () => {
   assert.deepEqual(detectComponents(['package-lock.json'], catalog), {
-    services: ['appointment', 'consultation', 'identity', 'patient'], runtimeServices: [], frontend: true, infrastructure: false,
+    services: ['appointment', 'consultation', 'identity', 'notification', 'patient'], runtimeServices: [], frontend: true, infrastructure: false,
   })
 })
 
@@ -34,7 +34,7 @@ test('Appointment is selected for CI and QA deployment', () => {
     functionalSuite: 'none', functionalPrerequisites: ['identity-service', 'patient-service'],
   })
   assert.deepEqual(detectComponents(['backend/services/appointment-service/src/main/App.java'], catalog).services, ['appointment'])
-  assert.deepEqual(catalog.services.map((service) => service.key), ['identity', 'patient', 'appointment', 'consultation'])
+  assert.deepEqual(catalog.services.map((service) => service.key), ['identity', 'patient', 'appointment', 'consultation', 'notification'])
 })
 
 test('Consultation is selected for CI and is deployable when explicitly selected', () => {
@@ -75,7 +75,7 @@ test('catalog rejects an unknown functional prerequisite', () => {
 
 test('frontend and Terraform changes are detected independently', () => {
   assert.deepEqual(detectComponents(['frontend/src/main.tsx', 'infrastructure/terraform/environments/qa/main.tf'], catalog), {
-    services: [], runtimeServices: ['appointment', 'consultation', 'identity', 'patient'], frontend: true, infrastructure: true,
+    services: [], runtimeServices: ['appointment', 'consultation', 'identity', 'notification', 'patient'], frontend: true, infrastructure: true,
   })
 })
 
@@ -89,7 +89,7 @@ test('runtime Terraform changes deploy every active service while preserving the
   const buildServices = detected.services.filter((service) =>
     catalog.services.some((entry) => entry.key === service && entry.deployable !== false))
   assert.deepEqual(buildServices, ['appointment', 'identity'])
-  assert.deepEqual(deployServices, ['appointment', 'consultation', 'identity', 'patient'])
+  assert.deepEqual(deployServices, ['appointment', 'consultation', 'identity', 'notification', 'patient'])
 })
 
 test('documentation changes do not select an application', () => {

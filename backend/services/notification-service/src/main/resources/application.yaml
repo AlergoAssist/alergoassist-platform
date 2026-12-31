@@ -1,0 +1,67 @@
+spring:
+  application.name: notification-service
+  autoconfigure.exclude: org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      fail-on-trailing-tokens: true
+  mvc.problemdetails.enabled: true
+  web.error:
+    include-message: never
+    include-stacktrace: never
+server:
+  port: 8085
+  forward-headers-strategy: none
+management:
+  endpoints.web.exposure.include: health
+  endpoint.health.show-details: never
+  endpoint.health.probes.enabled: true
+springdoc:
+  paths-to-match: /api/v1/notifications/**,/internal/v1/notifications/**
+  api-docs.enabled: false
+  swagger-ui.enabled: false
+notification:
+  dynamodb:
+    endpoint: "${NOTIFICATION_DYNAMODB_ENDPOINT:}"
+    region: "${NOTIFICATION_DYNAMODB_REGION:us-east-1}"
+    table-name: "${NOTIFICATION_DYNAMODB_TABLE:notifications}"
+    auto-create-table: ${NOTIFICATION_DYNAMODB_AUTO_CREATE_TABLE:false}
+  security:
+    public-key-path: "${NOTIFICATION_JWT_PUBLIC_KEY_PATH:}"
+    issuer: "${NOTIFICATION_JWT_ISSUER:urn:alergoassist:identity}"
+    audience: "${NOTIFICATION_JWT_AUDIENCE:alergoassist-api}"
+    service-audience: "${NOTIFICATION_SERVICE_AUDIENCE:alergoassist-notifications-internal}"
+    service-principal-id: "${NOTIFICATION_SERVICE_PRINCIPAL_ID:}"
+    allowed-origins: "${NOTIFICATION_ALLOWED_ORIGINS:}"
+  messaging:
+    enabled: ${NOTIFICATION_MESSAGING_ENABLED:false}
+    kafka-bootstrap: "${NOTIFICATION_KAFKA_BOOTSTRAP:}"
+    kafka-protocol: "${NOTIFICATION_KAFKA_PROTOCOL:PLAINTEXT}"
+    allow-plaintext: ${NOTIFICATION_MESSAGING_ALLOW_PLAINTEXT:false}
+    kafka-topic: "${NOTIFICATION_KAFKA_TOPIC:appointment.events.v1}"
+    kafka-group: "${NOTIFICATION_KAFKA_GROUP:notification-service}"
+    rabbit-uri: "${NOTIFICATION_RABBIT_URI:}"
+    rabbit-exchange: "${NOTIFICATION_RABBIT_EXCHANGE:}"
+    rabbit-routing-key: "${NOTIFICATION_RABBIT_ROUTING_KEY:notification.appointment-reminders.v1}"
+    rabbit-queue: "${NOTIFICATION_RABBIT_QUEUE:notification.appointment-reminders.v1}"
+  contact:
+    enabled: ${NOTIFICATION_CONTACT_ENABLED:false}
+    patient-base-url: "${NOTIFICATION_PATIENT_BASE_URL:}"
+    identity-base-url: "${NOTIFICATION_IDENTITY_BASE_URL:}"
+    client-id: "${NOTIFICATION_PATIENT_CLIENT_ID:}"
+    client-secret: "${NOTIFICATION_PATIENT_CLIENT_SECRET:}"
+    connect-timeout: "${NOTIFICATION_CONTACT_CONNECT_TIMEOUT:1s}"
+    read-timeout: "${NOTIFICATION_CONTACT_READ_TIMEOUT:2s}"
+  mail:
+    enabled: ${NOTIFICATION_MAIL_ENABLED:false}
+    host: "${NOTIFICATION_SMTP_HOST:localhost}"
+    port: ${NOTIFICATION_SMTP_PORT:1025}
+    from: "${NOTIFICATION_MAIL_FROM:no-reply@example.test}"
+    max-attempts: ${NOTIFICATION_MAIL_MAX_ATTEMPTS:3}
+    username: "${NOTIFICATION_SMTP_USERNAME:}"
+    password: "${NOTIFICATION_SMTP_PASSWORD:}"
+    auth: ${NOTIFICATION_SMTP_AUTH:false}
+    starttls: ${NOTIFICATION_SMTP_STARTTLS:false}
+    connect-timeout: "${NOTIFICATION_SMTP_CONNECT_TIMEOUT:5s}"
+    read-timeout: "${NOTIFICATION_SMTP_READ_TIMEOUT:10s}"
+    allowed-recipient: "${NOTIFICATION_MAIL_ALLOWED_RECIPIENT:}"

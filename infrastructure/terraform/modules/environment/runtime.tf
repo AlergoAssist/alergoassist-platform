@@ -3,12 +3,14 @@ locals {
     identity     = 8081
     patient      = 8082
     appointment  = 8083
+    notification = 8085
     consultation = 8084
   }
   health_paths = {
     identity     = "/actuator/health"
     patient      = "/actuator/health/readiness"
     appointment  = "/actuator/health/readiness"
+    notification = "/actuator/health/readiness"
     consultation = "/actuator/health/readiness"
   }
   ingress_ports = {
@@ -93,16 +95,21 @@ locals {
       MANAGEMENT_SERVER_ADDRESS     = "127.0.0.1"
       MANAGEMENT_SERVER_PORT        = "9090"
       MANAGEMENT_SERVER_SSL_ENABLED = "false"
-      SPRING_DATASOURCE_USERNAME    = try(module.database[0].services[service].user, "")
-      DB_JDBC_URL                   = try("jdbc:postgresql://${module.database[0].services[service].host}:5432/${module.database[0].services[service].name}?sslmode=verify-full", "")
-      }, service == "identity" ? {
-      IDENTITY_JWT_ISSUER   = "urn:alergoassist:identity:${var.name}"
-      IDENTITY_JWT_AUDIENCE = "alergoassist-api-${var.name}"
+      }, service != "notification" ? {
+      SPRING_DATASOURCE_USERNAME = try(module.database[0].services[service].user, "")
+      DB_JDBC_URL                = try("jdbc:postgresql://${module.database[0].services[service].host}:5432/${module.database[0].services[service].name}?sslmode=verify-full", "")
+      } : {}, service == "identity" ? {
+      IDENTITY_JWT_ISSUER           = "urn:alergoassist:identity:${var.name}"
+      IDENTITY_JWT_AUDIENCE         = "alergoassist-api-${var.name}"
+      IDENTITY_SERVICE_PRINCIPAL_ID = local.settings.notification_service_principal_id
       } : service == "patient" ? {
       PATIENT_JWT_ISSUER                = "urn:alergoassist:identity:${var.name}"
       PATIENT_JWT_AUDIENCE              = "alergoassist-api-${var.name}"
+      PATIENT_SERVICE_ISSUER            = "urn:alergoassist:identity:${var.name}"
       PATIENT_IDENTITY_BASE_URL         = "https://identity.${local.namespace}:8081"
       PATIENT_IDENTITY_ALLOW_LOCAL_HTTP = "false"
+      PATIENT_N8N_WEBHOOK_URL           = local.notification_auxiliary_enabled ? "https://${local.settings.notification_auxiliary_host.private_dns_name}:5678/webhook/alergoassist/patient-assigned" : ""
+      PATIENT_OUTBOX_ENABLED            = tostring(local.notification_auxiliary_enabled && local.settings.notification_messaging_enabled)
       } : service == "appointment" ? {
       APPOINTMENT_JWT_ISSUER        = "urn:alergoassist:identity:${var.name}"
       APPOINTMENT_JWT_AUDIENCE      = "alergoassist-api-${var.name}"
@@ -110,6 +117,31 @@ locals {
       APPOINTMENT_PATIENT_BASE_URL  = "https://patient.${local.namespace}:8082"
       APPOINTMENT_ALLOW_LOCAL_HTTP  = "false"
       APPOINTMENT_SCHEDULE_ZONE     = "America/Guayaquil"
+      APPOINTMENT_KAFKA_PROTOCOL    = local.notification_auxiliary_enabled ? "SSL" : "PLAINTEXT"
+      APPOINTMENT_KAFKA_BOOTSTRAP   = local.notification_auxiliary_enabled ? "${local.settings.notification_auxiliary_host.private_dns_name}:9092" : ""
+      APPOINTMENT_RABBIT_URI        = local.notification_auxiliary_enabled ? "amqps://${local.settings.notification_auxiliary_host.private_dns_name}:5672" : ""
+      APPOINTMENT_MESSAGING_ENABLED = tostring(local.notification_auxiliary_enabled && local.settings.notification_messaging_enabled)
+      } : service == "notification" ? {
+      NOTIFICATION_DYNAMODB_REGION        = local.region
+      NOTIFICATION_DYNAMODB_TABLE         = "alergoassist-${var.name}-notifications"
+      NOTIFICATION_JWT_ISSUER             = "urn:alergoassist:identity:${var.name}"
+      NOTIFICATION_JWT_AUDIENCE           = "alergoassist-api-${var.name}"
+      NOTIFICATION_SERVICE_AUDIENCE       = "alergoassist-notifications-internal"
+      NOTIFICATION_SERVICE_PRINCIPAL_ID   = local.settings.notification_service_principal_id
+      NOTIFICATION_MESSAGING_ENABLED      = tostring(local.notification_auxiliary_enabled && local.settings.notification_messaging_enabled)
+      NOTIFICATION_CONTACT_ENABLED        = tostring(local.settings.notification_contact_enabled)
+      NOTIFICATION_MAIL_ENABLED           = tostring(local.settings.notification_mail_enabled)
+      NOTIFICATION_SMTP_HOST              = local.settings.notification_smtp_host
+      NOTIFICATION_SMTP_PORT              = tostring(local.settings.notification_smtp_port)
+      NOTIFICATION_SMTP_AUTH              = tostring(local.settings.notification_smtp_auth)
+      NOTIFICATION_SMTP_STARTTLS          = tostring(local.settings.notification_smtp_starttls)
+      NOTIFICATION_MAIL_ALLOWED_RECIPIENT = local.settings.notification_mail_allowed_recipient
+      NOTIFICATION_PATIENT_BASE_URL       = "https://patient.${local.namespace}:8082"
+      NOTIFICATION_IDENTITY_BASE_URL      = "https://identity.${local.namespace}:8081"
+      NOTIFICATION_ALLOWED_ORIGINS        = join(",", local.cors_origins)
+      NOTIFICATION_KAFKA_PROTOCOL         = local.notification_auxiliary_enabled ? "SSL" : "PLAINTEXT"
+      NOTIFICATION_KAFKA_BOOTSTRAP        = local.notification_auxiliary_enabled ? "${local.settings.notification_auxiliary_host.private_dns_name}:9092" : ""
+      NOTIFICATION_RABBIT_URI             = local.notification_auxiliary_enabled ? "amqps://${local.settings.notification_auxiliary_host.private_dns_name}:5672" : ""
       } : {
       CONSULTATION_JWT_ISSUER            = "urn:alergoassist:identity:${var.name}"
       CONSULTATION_JWT_AUDIENCE          = "alergoassist-api-${var.name}"
@@ -138,6 +170,43 @@ locals {
     SERVER_KEYSTORE_B64           = "server_keystore_b64"
     SERVER_SSL_KEY_STORE_PASSWORD = "server_keystore_password"
   }
+  notification_auxiliary_secret_arn    = trimspace(try(local.settings.notification_auxiliary_secret_arn, ""))
+  notification_auxiliary_ca_secret_arn = trimspace(try(local.settings.notification_auxiliary_ca_secret_arn, ""))
+  auxiliary_secret_refs = local.notification_auxiliary_secret_arn == "" ? {} : {
+    appointment  = { APPOINTMENT_RABBIT_URI = "${local.notification_auxiliary_secret_arn}:rabbit_uri::" }
+    notification = { NOTIFICATION_RABBIT_URI = "${local.notification_auxiliary_secret_arn}:rabbit_uri::" }
+    patient      = { PATIENT_N8N_WEBHOOK_SECRET = "${local.notification_auxiliary_secret_arn}:patient_webhook_secret::" }
+  }
+  notification_ca_secret_refs = local.notification_auxiliary_ca_secret_arn == "" ? {} : {
+    notification = { NOTIFICATION_QA_CA_PEM = "${local.notification_auxiliary_ca_secret_arn}:qa_ca_pem::" }
+  }
+  notification_n8n_secret_refs = local.notification_auxiliary_secret_arn == "" || !local.notification_auxiliary_enabled || !local.settings.notification_messaging_enabled ? {} : {
+    identity = {
+      IDENTITY_SERVICE_CLIENT_ID     = "${local.notification_auxiliary_secret_arn}:n8n_service_client_id::"
+      IDENTITY_SERVICE_CLIENT_SECRET = "${local.notification_auxiliary_secret_arn}:n8n_service_client_secret::"
+    }
+  }
+  notification_contact_secret_refs = local.notification_auxiliary_secret_arn == "" || !local.notification_auxiliary_enabled || !local.settings.notification_contact_enabled ? {} : {
+    identity = {
+      IDENTITY_NOTIFICATION_CLIENT_ID     = "${local.notification_auxiliary_secret_arn}:notification_patient_client_id::"
+      IDENTITY_NOTIFICATION_CLIENT_SECRET = "${local.notification_auxiliary_secret_arn}:notification_patient_client_secret::"
+      IDENTITY_NOTIFICATION_PRINCIPAL_ID  = "${local.notification_auxiliary_secret_arn}:notification_contact_principal_id::"
+    }
+    patient = {
+      PATIENT_SERVICE_PRINCIPAL_ID = "${local.notification_auxiliary_secret_arn}:notification_contact_principal_id::"
+    }
+    notification = {
+      NOTIFICATION_PATIENT_CLIENT_ID     = "${local.notification_auxiliary_secret_arn}:notification_patient_client_id::"
+      NOTIFICATION_PATIENT_CLIENT_SECRET = "${local.notification_auxiliary_secret_arn}:notification_patient_client_secret::"
+    }
+  }
+  notification_mail_secret_refs = local.settings.notification_mail_secret_arn == "" || !local.settings.notification_mail_enabled ? {} : {
+    notification = {
+      NOTIFICATION_MAIL_FROM     = "${local.settings.notification_mail_secret_arn}:username::"
+      NOTIFICATION_SMTP_USERNAME = "${local.settings.notification_mail_secret_arn}:username::"
+      NOTIFICATION_SMTP_PASSWORD = "${local.settings.notification_mail_secret_arn}:password::"
+    }
+  }
   ad_secret_fields = {
     AD_TRUSTSTORE_B64                = "ad_truststore_b64"
     IDENTITY_AD_TRUST_STORE_PASSWORD = "ad_truststore_password"
@@ -146,13 +215,21 @@ locals {
   }
   service_secret_fields = {
     for service in local.services : service => merge(
-      local.secret_fields,
+      service == "notification" ? {
+        JWT_PUBLIC_PEM                = "jwt_public_pem"
+        SERVER_KEYSTORE_B64           = "server_keystore_b64"
+        SERVER_SSL_KEY_STORE_PASSWORD = "server_keystore_password"
+      } : local.secret_fields,
       contains(keys(local.gateway_tls_server_names), service) ? {
         GATEWAY_KEYSTORE_B64      = "gateway_keystore_b64"
         GATEWAY_KEYSTORE_PASSWORD = "gateway_keystore_password"
       } : {},
       service == "identity" ? { JWT_PRIVATE_PEM = "jwt_private_pem" } : {},
       service == "patient" && local.settings.patient_identity_private_ca ? {
+        PATIENT_TLS_TRUSTSTORE_B64      = "identity_tls_truststore_b64"
+        PATIENT_TLS_TRUSTSTORE_PASSWORD = "identity_tls_truststore_password"
+      } : {},
+      service == "notification" && local.settings.patient_identity_private_ca ? {
         PATIENT_TLS_TRUSTSTORE_B64      = "identity_tls_truststore_b64"
         PATIENT_TLS_TRUSTSTORE_PASSWORD = "identity_tls_truststore_password"
       } : {},
@@ -164,6 +241,10 @@ locals {
         APPOINTMENT_TLS_TRUSTSTORE_B64 = "appointment_tls_truststore_b64"
         GRPC_CERTIFICATE_PEM           = "grpc_certificate_pem"
         GRPC_PRIVATE_KEY_PEM           = "grpc_private_key_pem"
+      } : {},
+      service == "notification" && local.notification_auxiliary_secret_arn == "" ? {
+        NOTIFICATION_PATIENT_CLIENT_ID     = "notification_patient_client_id"
+        NOTIFICATION_PATIENT_CLIENT_SECRET = "notification_patient_client_secret"
       } : {},
       service == "identity" && local.settings.ad != null ? local.ad_secret_fields : {},
       service == "identity" && local.settings.identity_bootstrap.enabled ? {
@@ -185,9 +266,31 @@ locals {
       envoy_enabled       = service == "consultation"
       envoy_image         = local.settings.consultation_envoy_image
       envoy_config        = local.consultation_envoy_configuration
-      env                 = env
-      secret_arn          = try(aws_secretsmanager_secret.application[service].arn, "")
-      secret_fields       = local.service_secret_fields[service]
+      env = {
+        for name, value in env : name => value
+        if !(local.notification_auxiliary_secret_arn != "" && contains([
+          "APPOINTMENT_RABBIT_URI",
+          "NOTIFICATION_RABBIT_URI",
+          "PATIENT_N8N_WEBHOOK_SECRET",
+          "IDENTITY_SERVICE_CLIENT_ID",
+          "IDENTITY_SERVICE_CLIENT_SECRET",
+          "IDENTITY_NOTIFICATION_CLIENT_ID",
+          "IDENTITY_NOTIFICATION_CLIENT_SECRET",
+          "IDENTITY_NOTIFICATION_PRINCIPAL_ID",
+          "PATIENT_SERVICE_PRINCIPAL_ID",
+          "NOTIFICATION_PATIENT_CLIENT_ID",
+          "NOTIFICATION_PATIENT_CLIENT_SECRET",
+        ], name))
+      }
+      secret_arn    = try(aws_secretsmanager_secret.application[service].arn, "")
+      secret_fields = local.service_secret_fields[service]
+      secret_refs = merge(
+        try(local.auxiliary_secret_refs[service], {}),
+        try(local.notification_ca_secret_refs[service], {}),
+        try(local.notification_n8n_secret_refs[service], {}),
+        try(local.notification_contact_secret_refs[service], {}),
+        try(local.notification_mail_secret_refs[service], {}),
+      )
       envoy_secret_fields = local.envoy_secret_fields[service]
       entrypoint          = ["/bin/sh", "-ec"]
       command = [replace(
@@ -197,6 +300,9 @@ locals {
           patient_identity_private_ca   = service == "patient" && local.settings.patient_identity_private_ca
           appointment                   = service == "appointment"
           consultation                  = service == "consultation"
+          notification                  = service == "notification"
+          notification_qa_ca            = service == "notification" && local.notification_auxiliary_ca_secret_arn != ""
+          database                      = service != "notification"
           gateway_tls                   = contains(keys(local.gateway_tls_server_names), service)
           identity_bootstrap            = service == "identity" && local.settings.identity_bootstrap.enabled
           identity_bootstrap_first_name = local.settings.identity_bootstrap.first_name
@@ -358,10 +464,10 @@ resource "aws_ecs_task_definition" "app" {
       systemControls = []
       volumesFrom    = []
       environment    = [for name, value in each.value.env : { name = name, value = value }]
-      secrets = [
-        for name, field in each.value.secret_fields :
-        { name = name, valueFrom = "${each.value.secret_arn}:${field}::" }
-      ]
+      secrets = concat(
+        [for name, field in each.value.secret_fields : { name = name, valueFrom = "${each.value.secret_arn}:${field}::" }],
+        [for name, value_from in try(each.value.secret_refs, {}) : { name = name, valueFrom = value_from }],
+      )
       healthCheck = {
         command     = ["CMD-SHELL", each.value.healthcheck]
         interval    = 10
@@ -460,34 +566,37 @@ resource "aws_ecs_service" "app" {
 
 output "handoff" {
   value = {
-    vpc_id                      = local.vpc_id
-    peering_id                  = module.network.peering_id
-    nat_gateway_id              = module.network.nat_gateway_id
-    vpc_cidr                    = var.cidr
-    application_subnets         = values(module.network.app_subnet_cidrs)
-    application_sg_ids          = module.security.app_security_group_ids
-    database_isolation          = local.isolation
-    databases                   = try(module.database[0].services, {})
-    logical_database_contract   = try(module.database[0].logical_database_contract, {})
-    database_admin_arns         = try(module.database[0].admin_secrets, {})
-    database_instances          = try(module.database[0].instance_ids, {})
-    runtime_secret_arns         = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
-    private_dns                 = local.active_runtime ? { for service in local.runtime_services : service => "${service}.${local.namespace}" } : {}
-    ec2_instance_ids            = {}
-    ec2_workloads               = local.ec2 ? local.runtime_workloads : {}
-    ecs_cluster                 = try(aws_ecs_cluster.app[0].name, module.app_cluster.cluster_name)
-    ecs_services                = merge({ for service, config in aws_ecs_service.app : service => config.name }, module.app_cluster.service_names)
-    ec2_capacity_provider       = module.app_cluster.capacity_provider_name
-    ec2_autoscaling_group       = module.app_cluster.autoscaling_group_name
-    interface_endpoints         = { for name, endpoint in aws_vpc_endpoint.interface : name => endpoint.id }
-    internal_alb_arn            = module.load_balancer.arn
-    target_group_arns           = module.load_balancer.target_group_arns
-    http_api_id                 = module.api_gateway.api_id
-    vpc_link_id                 = module.api_gateway.vpc_link_id
-    runtime_ecr_account_id      = local.runtime_account
-    runtime_ecr_repository_arns = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.runtime_account}:repository/${image.repository}"]
-    bastion                     = try(module.bastion[0], null)
-    log_groups                  = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
-    parameter_names             = module.parameters.parameter_names
+    vpc_id                             = local.vpc_id
+    peering_id                         = module.network.peering_id
+    nat_gateway_id                     = module.network.nat_gateway_id
+    vpc_cidr                           = var.cidr
+    application_subnets                = values(module.network.app_subnet_cidrs)
+    application_sg_ids                 = module.security.app_security_group_ids
+    database_isolation                 = local.isolation
+    databases                          = try(module.database[0].services, {})
+    logical_database_contract          = try(module.database[0].logical_database_contract, {})
+    database_admin_arns                = try(module.database[0].admin_secrets, {})
+    database_instances                 = try(module.database[0].instance_ids, {})
+    runtime_secret_arns                = { for service, secret in aws_secretsmanager_secret.application : service => secret.arn }
+    notification_table_arn             = try(aws_dynamodb_table.notification[0].arn, null)
+    notification_auxiliary_instance_id = try(aws_instance.notification_auxiliary[0].id, null)
+    notification_auxiliary_volume_id   = try(aws_ebs_volume.notification_auxiliary[0].id, null)
+    private_dns                        = local.active_runtime ? { for service in local.runtime_services : service => "${service}.${local.namespace}" } : {}
+    ec2_instance_ids                   = {}
+    ec2_workloads                      = local.ec2 ? local.runtime_workloads : {}
+    ecs_cluster                        = try(aws_ecs_cluster.app[0].name, module.app_cluster.cluster_name)
+    ecs_services                       = merge({ for service, config in aws_ecs_service.app : service => config.name }, module.app_cluster.service_names)
+    ec2_capacity_provider              = module.app_cluster.capacity_provider_name
+    ec2_autoscaling_group              = module.app_cluster.autoscaling_group_name
+    interface_endpoints                = { for name, endpoint in aws_vpc_endpoint.interface : name => endpoint.id }
+    internal_alb_arn                   = module.load_balancer.arn
+    target_group_arns                  = module.load_balancer.target_group_arns
+    http_api_id                        = module.api_gateway.api_id
+    vpc_link_id                        = module.api_gateway.vpc_link_id
+    runtime_ecr_account_id             = local.runtime_account
+    runtime_ecr_repository_arns        = [for image in values(local.images) : "arn:aws:ecr:${local.region}:${local.runtime_account}:repository/${image.repository}"]
+    bastion                            = try(module.bastion[0], null)
+    log_groups                         = { for service, group in aws_cloudwatch_log_group.app : service => group.name }
+    parameter_names                    = module.parameters.parameter_names
   }
 }

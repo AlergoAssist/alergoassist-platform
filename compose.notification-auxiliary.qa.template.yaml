@@ -1,0 +1,94 @@
+name: alergoassist-notification-auxiliary
+
+# Contract template only. Images are pinned to the approved Shared ECR digests;
+# credential files and TLS paths are required from the private runtime
+# environment. There are no Docker Hub fallbacks. Do not run this file until
+# the DNS, IAM and TLS decisions have been approved.
+# Required private file references: NOTIFICATION_AUX_KAFKA_ENV_FILE,
+# NOTIFICATION_AUX_RABBIT_ENV_FILE and NOTIFICATION_AUX_N8N_ENV_FILE.
+services:
+  kafka:
+    image: 763348635102.dkr.ecr.us-east-1.amazonaws.com/alergoassist/kafka@sha256:daa39dc85acd37b148fad74d6b22b60fa5f7fa05048a5c8aa3b654140c63dd58
+    profiles: [notification-auxiliary]
+    env_file:
+      - ${NOTIFICATION_AUX_KAFKA_ENV_FILE:?Set the private Kafka env file}
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: ${NOTIFICATION_AUX_KAFKA_LISTENERS:?Set TLS listeners}
+      KAFKA_ADVERTISED_LISTENERS: SSL://${NOTIFICATION_AUX_HOST_DNS:?Set the existing private host DNS}:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: ${NOTIFICATION_AUX_KAFKA_PROTOCOL_MAP:?Set TLS protocol mapping}
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9094"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_NUM_PARTITIONS: "3"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - type: bind
+        source: /srv/alergoassist/kafka
+        target: /var/lib/kafka/data
+      - type: bind
+        source: ${NOTIFICATION_AUX_TLS_DIR:?Set the private TLS directory}
+        target: /run/alergoassist/tls
+        read_only: true
+      - type: bind
+        source: ${NOTIFICATION_AUX_TLS_DIR:?Set the private TLS directory}/kafka
+        target: /etc/kafka/secrets
+        read_only: true
+    ports:
+      - "9092:9092"
+    networks: [notification-auxiliary]
+
+  rabbitmq:
+    image: 763348635102.dkr.ecr.us-east-1.amazonaws.com/alergoassist/rabbitmq@sha256:2bb10fc9dd91427c61979f544b0c0e34e648221fbd18af4d676aeacf5dbe0519
+    profiles: [notification-auxiliary]
+    env_file:
+      - ${NOTIFICATION_AUX_RABBIT_ENV_FILE:?Set the private RabbitMQ env file}
+    volumes:
+      - type: bind
+        source: /srv/alergoassist/rabbitmq
+        target: /var/lib/rabbitmq
+      - type: bind
+        source: ${NOTIFICATION_AUX_RABBIT_CONFIG:?Set the private RabbitMQ TLS config}
+        target: /etc/rabbitmq/rabbitmq.conf
+        read_only: true
+      - type: bind
+        source: ${NOTIFICATION_AUX_TLS_DIR:?Set the private TLS directory}
+        target: /run/alergoassist/tls
+        read_only: true
+    ports:
+      - "5672:5672"
+    networks: [notification-auxiliary]
+
+  n8n:
+    image: 763348635102.dkr.ecr.us-east-1.amazonaws.com/alergoassist/n8n@sha256:67ba99ebfde9225d42398cd4f328990d0ce1bd5fa3ea3f4e0caa35c04d0b76ab
+    profiles: [notification-auxiliary]
+    env_file:
+      - ${NOTIFICATION_AUX_N8N_ENV_FILE:?Set the private n8n env file}
+    environment:
+      DB_TYPE: sqlite
+      DB_SQLITE_DATABASE: /home/node/.n8n/database.sqlite
+      N8N_HOST: ${NOTIFICATION_AUX_N8N_HOST:?Set the private n8n DNS name}
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: https
+      N8N_SECURE_COOKIE: "true"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      N8N_RUNNERS_ENABLED: "true"
+      WEBHOOK_URL: ${NOTIFICATION_AUX_N8N_WEBHOOK_URL:?Set the private webhook URL}
+    volumes:
+      - type: bind
+        source: /srv/alergoassist/n8n
+        target: /home/node/.n8n
+      - type: bind
+        source: ${NOTIFICATION_AUX_TLS_DIR:?Set the private TLS directory}
+        target: /run/alergoassist/tls
+        read_only: true
+    ports:
+      - "5678:5678"
+    networks: [notification-auxiliary]
+
+networks:
+  notification-auxiliary:
+    name: alergoassist-notification-auxiliary

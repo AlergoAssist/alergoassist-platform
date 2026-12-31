@@ -26,7 +26,7 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(PatientJwtConfiguration.Settings.class)
+@EnableConfigurationProperties({PatientJwtConfiguration.Settings.class, PatientServiceClientSettings.class})
 class PatientJwtConfiguration {
 
     @ConfigurationProperties("patient.security")
@@ -50,6 +50,22 @@ class PatientJwtConfiguration {
         timestamps.setClock(clock);
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(timestamps,
                 new JwtIssuerValidator(settings.issuer()), jwt -> validateClaims(jwt, settings.audience(), clock)));
+        return decoder;
+    }
+
+    @Bean
+    JwtDecoder patientServiceJwtDecoder(Settings settings, PatientServiceClientSettings service, Clock clock) {
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(readPublicKey(settings.publicKeyPath()))
+                .signatureAlgorithm(SignatureAlgorithm.RS256).build();
+        var timestamps = new JwtTimestampValidator(Duration.ZERO); timestamps.setClock(clock);
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(timestamps, new JwtIssuerValidator(service.issuer()), jwt -> {
+            var permissions = jwt.getClaimAsStringList("permissions");
+            boolean valid = jwt.getAudience().contains(service.audience()) && "service".equals(jwt.getClaimAsString("token_use"))
+                    && service.principalId().equals(jwt.getSubject()) && permissions != null
+                    && permissions.contains("PATIENT_NOTIFICATION_EMAIL_READ");
+            return valid ? OAuth2TokenValidatorResult.success()
+                    : OAuth2TokenValidatorResult.failure(new OAuth2Error("invalid_token", "Invalid service token.", null));
+        }));
         return decoder;
     }
 

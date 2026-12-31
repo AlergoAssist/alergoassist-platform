@@ -38,6 +38,7 @@ test('automatic service selection allows catalogued QA services and filters disa
   assert.match(workflow, /\. == "identity" or \. == "patient" or \. == "appointment" or \. == "consultation"/)
   assert.match(workflow, /active catalog services/)
   assert.match(workflow, /\.key != "consultation" or \$deployment\.consultation_deployable == true/)
+  assert.match(workflow, /\.key != "notification" or \(\(\$deployment\.notification_enabled \/\/ false\) == true and \(\$deployment\.notification_deployable \/\/ false\) == true\)/)
 })
 
 test('automatic Consultation selection requires catalog deployment and explicit enablement', () => {

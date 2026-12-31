@@ -1,0 +1,11 @@
+{
+  "name":"AlergoAssist - reminder processing (local opt-in)",
+  "versionId":"6b5cc27e-0c9b-47c3-a3c0-2dc2fc11c902",
+  "active":false,
+  "nodes":[
+    {"parameters":{"rule":{"interval":[{"field":"minutes","minutesInterval":15}]}},"id":"cron","name":"Every 15 minutes","type":"n8n-nodes-base.scheduleTrigger","typeVersion":1.2,"position":[240,300]},
+    {"parameters":{"method":"POST","url":"={{$env.IDENTITY_INTERNAL_URL + '/internal/v1/auth/service-token'}}","sendHeaders":true,"headerParameters":{"parameters":[{"name":"X-Service-Client-Id","value":"={{$env.N8N_IDENTITY_CLIENT_ID}}"},{"name":"X-Service-Client-Secret","value":"={{$env.N8N_IDENTITY_CLIENT_SECRET}}"}]},"options":{}},"id":"service-token","name":"Issue short-lived token","type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[480,300]},
+    {"parameters":{"method":"POST","url":"={{$env.NOTIFICATION_INTERNAL_URL + '/internal/v1/notifications/reminders/process'}}","sendHeaders":true,"headerParameters":{"parameters":[{"name":"Authorization","value":"={{'Bearer ' + $json.accessToken}}"}]},"options":{}},"id":"process","name":"Process due reminders","type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[760,300]}
+  ],
+  "connections":{"Every 15 minutes":{"main":[[{"node":"Issue short-lived token","type":"main","index":0}]]},"Issue short-lived token":{"main":[[{"node":"Process due reminders","type":"main","index":0}]]}},"settings":{"executionOrder":"v1"},"pinData":{}
+}

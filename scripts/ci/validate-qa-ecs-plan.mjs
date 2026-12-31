@@ -20,18 +20,21 @@ const validConsultationEnvoyImage = consultationEnvoyImage === 'envoyproxy/envoy
   new RegExp(`^${sharedAwsAccountId}\\.dkr\\.ecr\\.us-east-1\\.amazonaws\\.com/[a-z0-9]+(?:[._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$`).test(consultationEnvoyImage)
 if (!validConsultationEnvoyImage) throw new Error('CONSULTATION_ENVOY_IMAGE must be the approved legacy image or an immutable Shared ECR image.')
 
-const supportedServices = ['appointment', 'consultation', 'identity', 'patient']
+const supportedServices = ['appointment', 'consultation', 'identity', 'notification', 'patient']
 const imageKeys = Object.keys(images).sort()
 const allowedImageKeys = [
   ['identity', 'patient'],
   ['appointment', 'identity', 'patient'],
+  ['identity', 'notification', 'patient'],
+  ['appointment', 'identity', 'notification', 'patient'],
   ['appointment', 'consultation', 'identity', 'patient'],
+  ['appointment', 'consultation', 'identity', 'notification', 'patient'],
 ]
 if (!allowedImageKeys.some((allowed) => JSON.stringify(imageKeys) === JSON.stringify(allowed))) {
-  throw new Error('The image map must contain Identity and Patient, with optional Appointment and Consultation.')
+  throw new Error('The image map must contain Identity and Patient, with optional Appointment, Consultation and Notification.')
 }
 if (!Array.isArray(services) || services.some((service) => !supportedServices.includes(service)) || new Set(services).size !== services.length) {
-  throw new Error('Changed services must be a unique subset of Identity, Patient, Appointment and Consultation.')
+  throw new Error('Changed services must be a unique subset of Identity, Patient, Appointment, Consultation and Notification.')
 }
 
 const allowedTaskActions = new Set(['["delete","create"]', '["create","delete"]'])
@@ -117,7 +120,7 @@ const operationalAddresses = [
   /^module\.environment\.module\.load_balancer\.aws_(?:security_group\.alb|vpc_security_group_(?:egress_rule\.alb_to_app|ingress_rule\.app_from_alb))\[?.*$/,
   /^module\.environment\.aws_vpc_security_group_(?:ingress_rule\.(?:alb_from_bastion|alb_from_patient|alb_from_service)|egress_rule\.(?:patient_to_alb|service_to_alb))\[?.*$/,
   /^module\.environment\.aws_route53_record\.discovery\["[^"]+"\]$/,
-  /^module\.environment\.module\.security\.aws_vpc_security_group_egress_rule\.internet_https\["(?:appointment|consultation|identity|patient)"\]$/,
+  /^module\.environment\.module\.security\.aws_vpc_security_group_egress_rule\.internet_https\["(?:appointment|consultation|identity|notification|patient)"\]$/,
   /^module\.environment\.module\.parameters\.aws_ssm_parameter\.contract\["(?:runtime\/qa_mode|ecs\/(?:cluster_name|capacity_provider_name|autoscaling_group_name)|alb\/(?:arn|dns_name|target_group_arns))"\]$/,
   /^module\.environment\.module\.network\.aws_(?:nat_gateway\.this|eip\.nat|route\.(?:nat|public_nat_default)|route_table\.(?:public_nat)|route_table_association\.(?:public_nat)|subnet\.public_nat|internet_gateway\.nat)\[0\]$/,
   /^module\.environment\.aws_(?:vpc_endpoint\.s3|vpc_security_group_(?:egress_rule\.app_to_s3))\[?.*$/,

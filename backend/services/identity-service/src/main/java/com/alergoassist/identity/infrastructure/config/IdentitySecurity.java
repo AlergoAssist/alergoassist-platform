@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -28,6 +29,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfFilter;
@@ -57,7 +59,8 @@ public class IdentitySecurity {
 
     @Bean
     SecurityFilterChain identityFilterChain(HttpSecurity http, IdentitySettings settings, Environment environment,
-                                            RefreshTransport transport, ApiProblems problems, Clock clock) throws Exception {
+                                            RefreshTransport transport, ApiProblems problems, Clock clock,
+                                            @Qualifier("identityJwtDecoder") JwtDecoder decoder) throws Exception {
         if (!localOnly(environment) && settings.allowedOrigins().stream().anyMatch(origin -> origin.startsWith("http:"))
                 && !settings.allowAcademicHttpOrigin()) {
             throw new IllegalArgumentException("CORS origins must use HTTPS outside the local profile unless the academic HTTP origin is explicitly enabled.");
@@ -149,7 +152,7 @@ public class IdentitySecurity {
                 .logout(config -> config.disable())
                 .exceptionHandling(config -> config.accessDeniedHandler(denied).authenticationEntryPoint(unauthenticated))
                 .oauth2ResourceServer(config -> config.authenticationEntryPoint(unauthenticated).accessDeniedHandler(denied)
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(authorities())))
+                        .jwt(jwt -> jwt.decoder(decoder).jwtAuthenticationConverter(authorities())))
                 .authorizeHttpRequests(auth -> {
                     if (localOnly(environment) && settings.swaggerEnabled()) {
                         auth.requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs", "/v3/api-docs/**")
@@ -160,6 +163,8 @@ public class IdentitySecurity {
                             .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
                             .requestMatchers("/actuator/**").hasRole("ADMIN")
                             .requestMatchers(HttpMethod.POST, AUTH + "/login", AUTH + "/refresh").permitAll()
+                            .requestMatchers(HttpMethod.POST, "/internal/v1/auth/service-token", "/internal/v1/auth/service-token/notification-contact",
+                                    "/internal/v1/auth/service-token/notification-staff").permitAll()
                             .requestMatchers(HttpMethod.POST, AUTH + "/logout", AUTH + "/logout-all").authenticated()
                             .requestMatchers(HttpMethod.GET, AUTH + "/me").authenticated()
                             .requestMatchers(HttpMethod.GET, "/internal/v1/appointments/doctors/{id}/verification")
@@ -171,6 +176,8 @@ public class IdentitySecurity {
                                             granted.contains(new SimpleGrantedAuthority("DOCTOR_VERIFY"))
                                             && granted.contains(new SimpleGrantedAuthority("PATIENT_ASSIGN")));
                                 })
+                            .requestMatchers(HttpMethod.GET, "/internal/v1/users/notification-staff")
+                                .hasAuthority("NOTIFICATION_STAFF_READ")
                             .requestMatchers(HttpMethod.GET, "/api/v1/users/doctors").hasAuthority("DOCTOR_LIST")
                             .requestMatchers(HttpMethod.POST, "/api/v1/users", "/api/v1/users/active-directory")
                                 .hasAuthority("USER_CREATE")
@@ -183,6 +190,25 @@ public class IdentitySecurity {
                             .requestMatchers(HttpMethod.GET, "/api/v1/permissions").hasAuthority("PERMISSION_READ")
                             .anyRequest().denyAll();
                 }).build();
+    }
+
+    @Bean
+    @org.springframework.core.annotation.Order(1)
+    SecurityFilterChain notificationStaffFilterChain(HttpSecurity http,
+                                                     @Qualifier("identityNotificationStaffJwtDecoder") JwtDecoder decoder)
+            throws Exception {
+        var permissions = new org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter();
+        permissions.setAuthoritiesClaimName("permissions");
+        permissions.setAuthorityPrefix("");
+        var converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(permissions);
+        return http.securityMatcher("/internal/v1/users/notification-staff")
+                .sessionManagement(config -> config.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .csrf(config -> config.disable()).requestCache(config -> config.disable())
+                .oauth2ResourceServer(config -> config.jwt(jwt -> jwt.decoder(decoder).jwtAuthenticationConverter(converter)))
+                .authorizeHttpRequests(auth -> auth.requestMatchers(HttpMethod.GET, "/internal/v1/users/notification-staff")
+                        .hasAuthority("NOTIFICATION_STAFF_READ"))
+                .build();
     }
 
     private JwtAuthenticationConverter authorities() {

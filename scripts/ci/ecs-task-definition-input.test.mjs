@@ -68,3 +68,35 @@ test('applies the non-sensitive Terraform workload environment only to the appli
   assert.deepEqual(output.containerDefinitions[0].secrets, [{ name: 'JWT_PRIVATE_PEM', valueFrom: 'arn:secret:jwt' }])
   assert.deepEqual(output.containerDefinitions[1].environment, [{ name: 'SIDECAR', value: 'keep' }])
 })
+
+test('applies the complete workload contract and rejects duplicate secret names', () => {
+  const { result, output } = run({ containerDefinitions: [
+    { name: 'notification', image: 'old', environment: [{ name: 'STALE', value: 'yes' }], secrets: [{ name: 'OLD', valueFrom: 'arn:old' }], healthCheck: { retries: 3 } },
+  ] }, 'notification', undefined, undefined, {
+    env: { NOTIFICATION_MESSAGING_ENABLED: 'true' },
+    secret_arn: 'arn:aws:secretsmanager:us-east-1:763348635102:secret:notification-runtime',
+    secret_fields: { JWT_PUBLIC_PEM: 'jwt_public_pem' },
+    secret_refs: { NOTIFICATION_RABBIT_URI: 'arn:aws:secretsmanager:us-east-1:763348635102:secret:aux:rabbit_uri::' },
+    entrypoint: ['/bin/sh', '-ec'],
+    command: ['echo', 'start'],
+    healthcheck: 'wget -q http://127.0.0.1:9090/health',
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const container = output.containerDefinitions[0]
+  assert.deepEqual(container.environment, [{ name: 'NOTIFICATION_MESSAGING_ENABLED', value: 'true' }])
+  assert.deepEqual(container.secrets, [
+    { name: 'JWT_PUBLIC_PEM', valueFrom: 'arn:aws:secretsmanager:us-east-1:763348635102:secret:notification-runtime:jwt_public_pem::' },
+    { name: 'NOTIFICATION_RABBIT_URI', valueFrom: 'arn:aws:secretsmanager:us-east-1:763348635102:secret:aux:rabbit_uri::' },
+  ])
+  assert.deepEqual(container.entryPoint, ['/bin/sh', '-ec'])
+  assert.deepEqual(container.command, ['echo', 'start'])
+  assert.deepEqual(container.healthCheck, { retries: 3, command: ['CMD-SHELL', 'wget -q http://127.0.0.1:9090/health'] })
+
+  const duplicate = run({ containerDefinitions: [{ name: 'notification', image: 'old' }] }, 'notification', undefined, undefined, {
+    env: {},
+    secret_arn: 'arn:aws:secretsmanager:us-east-1:763348635102:secret:notification-runtime',
+    secret_fields: { DUPLICATE: 'one' },
+    secret_refs: { DUPLICATE: 'arn:aws:secretsmanager:us-east-1:763348635102:secret:aux:two::' },
+  })
+  assert.notEqual(duplicate.result.status, 0)
+})

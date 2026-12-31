@@ -23,3 +23,7 @@
 !services/consultation-service/src/main/resources/db/migration/*.sql
 !services/consultation-service/src/main/proto/
 !services/consultation-service/src/main/proto/*.proto
+!services/notification-service/pom.xml
+!services/notification-service/src/main/java/**/*.java
+!services/notification-service/src/main/resources/application.yaml
+!services/notification-service/src/main/resources/application-local.yaml

@@ -267,6 +267,7 @@ resource "aws_ecs_task_definition" "app" {
   cpu                      = local.task_cpu[each.key]
   memory                   = local.task_memory[each.key]
   execution_role_arn       = var.task_execution_role_arns[each.key]
+  task_role_arn            = try(var.task_role_arns[each.key], null)
   enable_fault_injection   = var.environment_name == "qa" ? false : null
 
   runtime_platform {
@@ -357,7 +358,10 @@ resource "aws_ecs_task_definition" "app" {
       systemControls = []
       volumesFrom    = []
       environment    = [for name, value in each.value.env : { name = name, value = value }]
-      secrets        = [for name, field in each.value.secret_fields : { name = name, valueFrom = "${each.value.secret_arn}:${field}::" }]
+      secrets = concat(
+        [for name, field in each.value.secret_fields : { name = name, valueFrom = "${each.value.secret_arn}:${field}::" }],
+        [for name, value_from in try(each.value.secret_refs, {}) : { name = name, valueFrom = value_from }],
+      )
       healthCheck = {
         command     = ["CMD-SHELL", each.value.healthcheck]
         interval    = 10
@@ -395,16 +399,29 @@ resource "aws_ecs_service" "app" {
   deployment_maximum_percent         = 200
   health_check_grace_period_seconds  = contains(keys(var.target_group_arns), each.key) ? 120 : null
 
-  capacity_provider_strategy {
-    capacity_provider = aws_ecs_capacity_provider.this[0].name
-    weight            = 1
-    base              = 0
+  launch_type = each.key == "notification" && length(try(var.placement_constraints[each.key], [])) > 0 ? "EC2" : null
+
+  dynamic "capacity_provider_strategy" {
+    for_each = each.key == "notification" && length(try(var.placement_constraints[each.key], [])) > 0 ? [] : [true]
+    content {
+      capacity_provider = aws_ecs_capacity_provider.this[0].name
+      weight            = 1
+      base              = 0
+    }
   }
 
   network_configuration {
     subnets          = var.subnet_ids
     security_groups  = [var.security_group_ids[each.key]]
     assign_public_ip = false
+  }
+
+  dynamic "placement_constraints" {
+    for_each = try(var.placement_constraints[each.key], [])
+    content {
+      type       = "memberOf"
+      expression = placement_constraints.value
+    }
   }
 
   dynamic "load_balancer" {

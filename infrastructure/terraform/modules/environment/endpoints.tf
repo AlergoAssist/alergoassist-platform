@@ -39,7 +39,11 @@ locals {
         Effect    = "Allow"
         Principal = "*"
         Action    = "secretsmanager:GetSecretValue"
-        Resource  = [for secret in aws_secretsmanager_secret.application : secret.arn]
+        Resource = concat(
+          [for secret in aws_secretsmanager_secret.application : secret.arn],
+          local.notification_auxiliary_secret_arn == "" ? [] : [local.notification_auxiliary_secret_arn],
+          local.notification_auxiliary_ca_secret_arn == "" ? [] : [local.notification_auxiliary_ca_secret_arn],
+        )
         Condition = local.endpoint_account
       }]
     })
@@ -119,6 +123,33 @@ resource "aws_vpc_endpoint" "s3" {
       Resource  = "arn:aws:s3:::prod-${local.region}-starport-layer-bucket/*"
     }]
   })
+}
+
+resource "aws_vpc_endpoint" "dynamodb" {
+  count             = local.active_runtime && local.notification_runtime_enabled ? 1 : 0
+  vpc_id            = local.vpc_id
+  service_name      = "com.amazonaws.${local.region}.dynamodb"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [local.app_route_table_id]
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = ["dynamodb:DescribeTable", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"]
+      Resource  = [aws_dynamodb_table.notification[0].arn, "${aws_dynamodb_table.notification[0].arn}/index/*"]
+    }]
+  })
+}
+
+resource "aws_vpc_security_group_egress_rule" "notification_to_dynamodb" {
+  count             = local.active_runtime && local.notification_runtime_enabled ? 1 : 0
+  description       = "Notification HTTPS egress to the DynamoDB gateway endpoint"
+  security_group_id = local.app_security_group_ids["notification"]
+  prefix_list_id    = aws_vpc_endpoint.dynamodb[0].prefix_list_id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
 }
 
 resource "aws_vpc_security_group_egress_rule" "app_to_s3" {

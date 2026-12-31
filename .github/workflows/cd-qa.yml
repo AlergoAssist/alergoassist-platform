@@ -12,7 +12,7 @@ on:
       service:
         description: Application to build and deploy
         type: choice
-        options: [none, baseline, both, identity, patient, appointment, consultation]
+        options: [none, baseline, both, identity, patient, appointment, consultation, notification]
         default: none
       publish_web:
         description: Publish the QA frontend to its S3 Website
@@ -153,6 +153,7 @@ jobs:
               patient) services='["patient"]' ;;
               appointment) services='["appointment"]' ;;
               consultation) services='["consultation"]' ;;
+              notification) services='["notification"]' ;;
               *) exit 1 ;;
             esac
             build_services="$services"
@@ -626,7 +627,7 @@ jobs:
           account="$(aws sts get-caller-identity --query Account --output text)"
           [[ "$account" == "$QA_AWS_ACCOUNT_ID" ]]
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
-          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true)) | .key' .github/qa-services.json)
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_enabled == true) and (.key != "notification" or (($deployment.notification_enabled // false) == true and ($deployment.notification_deployable // false) == true))) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           expected_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           aws ecs wait services-stable --cluster "$QA_CLUSTER_NAME" --services "${active_services[@]}"
@@ -820,10 +821,10 @@ jobs:
             select(all($build[]; . as $key | ($published | has($key))))
             | select(all(($published | keys)[]; . as $key | ($services | index($key)) != null))
             | ($baseline * $published)
-            | select((keys == ["identity", "patient"] or keys == ["appointment", "identity", "patient"] or keys == ["appointment", "consultation", "identity", "patient"]) and all(.[];
+            | select((keys == ["identity", "patient"] or keys == ["appointment", "identity", "patient"] or keys == ["appointment", "consultation", "identity", "patient"] or keys == ["appointment", "consultation", "identity", "notification", "patient"]) and all(.[];
                 (.repository | test("^[a-z0-9]+([._/-][a-z0-9]+)*$")) and
                 (.digest | test("^sha256:[a-f0-9]{64}$"))))
-          ')" || { echo 'QA requires immutable image digests for Identity, Patient, Appointment and Consultation when selected.' >&2; exit 1; }
+          ')" || { echo 'QA requires immutable image digests for every selected service.' >&2; exit 1; }
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
   terraform-preflight-and-deploy:
@@ -969,11 +970,11 @@ jobs:
             previous_definitions["$service"]="$task_definition"
             source="$work/$service-source.json"
             input="$work/$service-input.json"
-            workload_env="$work/$service-env.json"
+            workload_contract="$work/$service-workload.json"
             aws ecs describe-task-definition --task-definition "$task_definition" --query 'taskDefinition' --output json > "$source"
-            jq -c --arg service "$service" '.ec2_workloads[$service].env' "$QA_HANDOFF_PATH" > "$workload_env"
-            jq -e 'type == "object" and all(.[]; type == "string")' "$workload_env" >/dev/null
-            node scripts/ci/ecs-task-definition-input.mjs "$source" "$input" "$service" "$repository" "$digest" "$SHARED_AWS_ACCOUNT_ID" "$workload_env"
+            jq -c --arg service "$service" '.ec2_workloads[$service]' "$QA_HANDOFF_PATH" > "$workload_contract"
+            jq -e 'type == "object" and (.env | type == "object") and all(.env[]; type == "string")' "$workload_contract" >/dev/null
+            node scripts/ci/ecs-task-definition-input.mjs "$source" "$input" "$service" "$repository" "$digest" "$SHARED_AWS_ACCOUNT_ID" "$workload_contract"
             new_task_definition="$(node scripts/ci/qa-release-freshness.mjs --capture -- aws ecs register-task-definition --cli-input-json "file://$input" --query 'taskDefinition.taskDefinitionArn' --output text)"
             [[ "$new_task_definition" =~ ^arn:aws:ecs:.*:task-definition/[^:]+:[0-9]+$ ]]
             updated_services+=("$service")

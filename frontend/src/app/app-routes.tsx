@@ -58,6 +58,7 @@ const AppointmentSchedulesPage = lazy(() =>
 const ConsultationPage = lazy(() =>
   import('@/features/consultations/presentation/consultation-page').then((route) => ({ default: route.ConsultationPage })),
 )
+const NotificationsPage = lazy(() => import('@/features/notifications/presentation/notifications-page').then(route => ({ default: route.NotificationsPage })))
 
 export function AppRoutes() {
   return (
@@ -73,6 +74,7 @@ export function AppRoutes() {
         >
           <Route index element={<HomePage />} />
           <Route path={paths.account} element={<AccountPage />} />
+          <Route path={paths.notifications} element={<NotificationsPage />} />
           <Route element={<RequireCapability capability="users" />}>
             <Route path={paths.users} element={<UsersPage />} />
             <Route path={paths.userDetail} element={<UserDetailPage />} />

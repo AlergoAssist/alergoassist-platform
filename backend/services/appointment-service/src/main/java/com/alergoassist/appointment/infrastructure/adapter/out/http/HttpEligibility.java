@@ -116,6 +116,14 @@ class HttpEligibility implements Eligibility {
         }
     }
 
+    @Override
+    public DoctorName doctorName(UUID doctorId, Actor actor) {
+        JsonNode data = read(identity, "/internal/v1/appointments/doctors/" + doctorId + "/verification", actor,
+                200, "The doctor is not active.");
+        if (!doctorId.equals(uuid(data, "id")) || !"ACTIVE".equals(data.path("status").asString())) throw invalidResponse();
+        return new DoctorName(doctorId, name(data, "firstName"), name(data, "lastName"));
+    }
+
     private JsonNode read(URI origin, String path, Actor actor, int expected, String ineligible) {
         return read(origin, path, actor, expected, ineligible, MAX_BODY);
     }

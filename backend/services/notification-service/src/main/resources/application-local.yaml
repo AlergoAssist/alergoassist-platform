@@ -1,0 +1,11 @@
+springdoc:
+  api-docs.enabled: true
+  swagger-ui.enabled: true
+notification:
+  messaging:
+    allow-plaintext: true
+  dynamodb:
+    endpoint: "${NOTIFICATION_DYNAMODB_ENDPOINT:http://127.0.0.1:8000}"
+    auto-create-table: true
+  security:
+    allowed-origins: "${NOTIFICATION_ALLOWED_ORIGINS:http://localhost:5173}"

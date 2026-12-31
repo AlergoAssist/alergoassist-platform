@@ -8,17 +8,20 @@ locals {
   qa_alb_discovery                = try(local.qa_pages_settings.use_alb_discovery, false)
   internal_alb_discovery_settings = try(local.settings.load_balancer.internal_alb_discovery, null)
   internal_alb_discovery          = var.name == "qa" && local.internal_alb_discovery_settings != null
+  listener_ports                  = local.internal_alb_discovery && contains(local.runtime_services, "notification") ? { notification = 8086 } : {}
 
   alb_probe_paths = {
     identity     = "/api/v1/permissions"
     patient      = "/api/v1/patients"
     appointment  = "/api/v1/appointments"
+    notification = "/api/v1/notifications"
     consultation = "/ready"
   }
   alb_probe_matchers = {
     identity     = "401"
     patient      = "401"
     appointment  = "401"
+    notification = "401"
     consultation = "200"
   }
 
@@ -59,6 +62,15 @@ locals {
     "/api/v1/appointments/schedules/{doctorId}/exceptions/{exceptionId}" = { service = "appointment", methods = ["PUT"] }
     } : {}, local.settings.consultation_deployable ? {
     "/grpc/consultation/{proxy+}" = { service = "consultation", methods = ["POST"] }
+    } : {}, local.notification_runtime_enabled ? {
+    "/api/v1/notifications"                             = { service = "notification", methods = ["GET"] }
+    "/api/v1/notifications/{id}"                        = { service = "notification", methods = ["GET"] }
+    "/api/v1/notifications/{id}/read"                   = { service = "notification", methods = ["PATCH"] }
+    "/api/v1/notifications/read-all"                    = { service = "notification", methods = ["PATCH"] }
+    "/api/v1/notifications/unread-count"                = { service = "notification", methods = ["GET"] }
+    "/api/v1/notifications/admin/deliveries"            = { service = "notification", methods = ["GET"] }
+    "/api/v1/notifications/admin/deliveries/{id}"       = { service = "notification", methods = ["GET"] }
+    "/api/v1/notifications/admin/deliveries/{id}/retry" = { service = "notification", methods = ["POST"] }
   } : {})
 
   api_regex_paths = {
@@ -97,6 +109,7 @@ module "load_balancer" {
   ingress_ports = local.internal_alb_discovery ? {
     for service, port in local.ingress_ports : service => port if contains(local.runtime_services, service)
   } : local.ingress_ports
+  listener_ports                      = local.listener_ports
   enabled                             = local.load_balancer
   qa_pages                            = local.http_ingress
   academic_http_api                   = local.academic_http_api

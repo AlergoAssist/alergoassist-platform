@@ -31,6 +31,17 @@ variable "task_execution_role_arns" {
   default = {}
 }
 
+variable "task_role_arns" {
+  type    = map(string)
+  default = {}
+}
+
+variable "placement_constraints" {
+  description = "Optional ECS memberOf expressions by workload."
+  type        = map(list(string))
+  default     = {}
+}
+
 variable "workloads" {
   type = any
 }

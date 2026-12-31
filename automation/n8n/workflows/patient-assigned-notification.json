@@ -1,0 +1,14 @@
+{
+  "name": "AlergoAssist - PatientAssigned notification (local opt-in)",
+  "versionId": "4f9d44d4-1c78-4d61-9f2c-9f4a2b6d1e01",
+  "active": false,
+  "nodes": [
+    {"parameters":{"httpMethod":"POST","path":"alergoassist/patient-assigned","responseMode":"responseNode","options":{}},"id":"patient-webhook","name":"PatientAssigned webhook","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[240,300]},
+    {"parameters":{"jsCode":"const body = $json.body || {}; const data = body.data || {}; const uuid = value => /^[0-9a-f-]{36}$/i.test(String(value || '')); if (body.eventVersion !== 1 || body.eventType !== 'PatientAssigned' || !uuid(body.eventId) || !uuid(data.doctorId) || (data.patientId != null && !uuid(data.patientId))) throw new Error('Invalid PatientAssigned v1 envelope'); return [{json:{eventId:body.eventId, doctorId:data.doctorId, patientId:data.patientId || null}}];"},"id":"validate-envelope","name":"Validate PatientAssigned v1","type":"n8n-nodes-base.code","typeVersion":2,"position":[480,300]},
+    {"parameters":{"method":"POST","url":"http://identity-service:8081/internal/v1/auth/service-token","sendHeaders":true,"headerParameters":{"parameters":[{"name":"X-Service-Client-Id","value":"={{$env.N8N_IDENTITY_CLIENT_ID}}"},{"name":"X-Service-Client-Secret","value":"={{$env.N8N_IDENTITY_CLIENT_SECRET}}"}]},"options":{}},"id":"service-token","name":"Issue short-lived token","type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[680,300]},
+    {"parameters":{"method":"POST","url":"http://notification-service:8085/internal/v1/notifications/events","sendHeaders":true,"headerParameters":{"parameters":[{"name":"Authorization","value":"={{'Bearer ' + $json.accessToken}}"},{"name":"Content-Type","value":"application/json"}]},"sendBody":true,"specifyBody":"json","jsonBody":"={{JSON.stringify({idempotencyKey:$node['Validate PatientAssigned v1'].json.eventId,recipientId:$node['Validate PatientAssigned v1'].json.doctorId,type:'PatientAssigned',channel:'IN_APP',title:'Nueva asignación',body:'Tienes una nueva asignación.',patientId:$node['Validate PatientAssigned v1'].json.patientId})}}","options":{}},"id":"notify-doctor","name":"Create doctor notification","type":"n8n-nodes-base.httpRequest","typeVersion":4,"position":[900,300]},
+    {"parameters":{"respondWith":"json","responseBody":"{\"accepted\":true}","options":{}},"id":"response","name":"Accepted","type":"n8n-nodes-base.respondToWebhook","typeVersion":1,"position":[960,300]}
+  ],
+  "connections":{"PatientAssigned webhook":{"main":[[{"node":"Validate PatientAssigned v1","type":"main","index":0}]]},"Validate PatientAssigned v1":{"main":[[{"node":"Issue short-lived token","type":"main","index":0}]]},"Issue short-lived token":{"main":[[{"node":"Create doctor notification","type":"main","index":0}]]},"Create doctor notification":{"main":[[{"node":"Accepted","type":"main","index":0}]]}},
+  "settings":{"executionOrder":"v1"},"pinData":{}
+}

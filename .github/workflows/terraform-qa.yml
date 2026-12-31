@@ -63,6 +63,10 @@ on:
         description: ECR manifest digest for Consultation
         type: string
         required: false
+      notification_digest:
+        description: ECR manifest digest for Notification (opt-in, currently non-deployable)
+        type: string
+        required: false
       plan_run_id:
         description: Successful plan run ID (apply only)
         type: string
@@ -194,9 +198,9 @@ jobs:
           QA_CLUSTER_NAME="$(aws ssm get-parameter --name /alergoassist/qa/ecs/cluster_name --query 'Parameter.Value' --output text 2>/dev/null)"
           [[ "$QA_CLUSTER_NAME" =~ ^[A-Za-z0-9_-]{1,255}$ ]]
           [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
-          jq -e 'type == "array" and all(.[]; . == "identity" or . == "patient" or . == "appointment" or . == "consultation") and (length == (unique | length))' <<< "$CHANGED_SERVICES" >/dev/null
+          jq -e 'type == "array" and all(.[]; . == "identity" or . == "patient" or . == "appointment" or . == "consultation" or . == "notification") and (length == (unique | length))' <<< "$CHANGED_SERVICES" >/dev/null
           jq -e 'type == "object"' <<< "$QA_DEPLOYMENT_JSON" >/dev/null
-            mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
+            mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true) and (.key != "notification" or (($deployment.notification_enabled // false) == true and ($deployment.notification_deployable // false) == true))) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           if jq -e 'index("consultation") != null' <<< "$active_keys" >/dev/null; then
@@ -306,6 +310,7 @@ jobs:
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
           CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
+          NOTIFICATION_DIGEST: ${{ inputs.notification_digest }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/qa-plan"
@@ -339,7 +344,7 @@ jobs:
           else
             secret_var_file=()
           fi
-          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true) and (.key != "notification" or (($deployment.notification_enabled // false) == true and ($deployment.notification_deployable // false) == true))) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           if jq -e 'index("consultation") != null' <<< "$active_keys" >/dev/null; then
@@ -347,8 +352,8 @@ jobs:
             [[ "$CONSULTATION_ENVOY_IMAGE" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$ ]]
             export CONSULTATION_ENVOY_IMAGE
           fi
-          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
-            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
+          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --arg notification "${NOTIFICATION_DIGEST:-}" --argjson active "$active_keys" '
+            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation},notification:{repository:"alergoassist/notification-service",digest:$notification}}
             | with_entries(select(.key as $key | ($active | index($key)) != null))
           ')"
           jq -e --argjson active "$active_keys" '(. | keys | sort) == $active and all(.[]; (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images_json" >/dev/null
@@ -411,6 +416,7 @@ jobs:
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
           CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
+          NOTIFICATION_DIGEST: ${{ inputs.notification_digest }}
         run: |
           set -euo pipefail
           [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]*$ && "$PLAN_SUMMARY_SHA256" =~ ^[a-f0-9]{64}$ ]]
@@ -432,10 +438,11 @@ jobs:
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
           CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
+          NOTIFICATION_DIGEST: ${{ inputs.notification_digest }}
         run: |
           set -euo pipefail
           test "$(sha256sum "$RUNNER_TEMP/qa-plan-review/qa-plan-summary.json" | cut -d ' ' -f 1)" = "$PLAN_SUMMARY_SHA256"
-          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true) and (.key != "notification" or (($deployment.notification_enabled // false) == true and ($deployment.notification_deployable // false) == true))) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           if jq -e 'index("consultation") != null' <<< "$active_keys" >/dev/null; then
@@ -443,8 +450,8 @@ jobs:
             [[ "$CONSULTATION_ENVOY_IMAGE" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$ ]]
             export CONSULTATION_ENVOY_IMAGE
           fi
-          expected_images="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
-            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
+          expected_images="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --arg notification "${NOTIFICATION_DIGEST:-}" --argjson active "$active_keys" '
+            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation},notification:{repository:"alergoassist/notification-service",digest:$notification}}
             | with_entries(select(.key as $key | ($active | index($key)) != null))
           ')"
           jq -e --arg summary "$PLAN_SUMMARY_SHA256" --arg sha "$GITHUB_SHA" --argjson expected "$expected_images" \
@@ -470,6 +477,7 @@ jobs:
           PATIENT_DIGEST: ${{ inputs.patient_digest }}
           APPOINTMENT_DIGEST: ${{ inputs.appointment_digest }}
           CONSULTATION_DIGEST: ${{ inputs.consultation_digest }}
+          NOTIFICATION_DIGEST: ${{ inputs.notification_digest }}
           PLAN_SUMMARY_SHA256: ${{ inputs.plan_summary_sha256 }}
           DELEGATED: ${{ inputs.delegated }}
           OPERATION_LOCK_TOKEN: ${{ inputs.operation_lock_token }}
@@ -525,7 +533,7 @@ jobs:
           else
             secret_var_file=()
           fi
-          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true)) | .key' .github/qa-services.json)
+          mapfile -t active_services < <(jq -r --argjson deployment "$QA_DEPLOYMENT_JSON" '.services[] | select(.deployable != false and (.key != "consultation" or $deployment.consultation_deployable == true) and (.key != "notification" or (($deployment.notification_enabled // false) == true and ($deployment.notification_deployable // false) == true))) | .key' .github/qa-services.json)
           ((${#active_services[@]} > 0))
           active_keys="$(printf '%s\n' "${active_services[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
           if jq -e 'index("consultation") != null' <<< "$active_keys" >/dev/null; then
@@ -533,8 +541,8 @@ jobs:
             [[ "$CONSULTATION_ENVOY_IMAGE" =~ ^${SHARED_AWS_ACCOUNT_ID}\.dkr\.ecr\.us-east-1\.amazonaws\.com/[a-z0-9]+([._/-][a-z0-9]+)*@sha256:[a-f0-9]{64}$ ]]
             export CONSULTATION_ENVOY_IMAGE
           fi
-          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --argjson active "$active_keys" '
-            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation}}
+          images_json="$(jq -cn --arg identity "$IDENTITY_DIGEST" --arg patient "$PATIENT_DIGEST" --arg appointment "$APPOINTMENT_DIGEST" --arg consultation "${CONSULTATION_DIGEST:-}" --arg notification "${NOTIFICATION_DIGEST:-}" --argjson active "$active_keys" '
+            {identity:{repository:"alergoassist/identity-service",digest:$identity},patient:{repository:"alergoassist/patient-service",digest:$patient},appointment:{repository:"alergoassist/appointment-service",digest:$appointment},consultation:{repository:"alergoassist/consultation-service",digest:$consultation},notification:{repository:"alergoassist/notification-service",digest:$notification}}
             | with_entries(select(.key as $key | ($active | index($key)) != null))
           ')"
           jq -e --argjson active "$active_keys" '(. | keys | sort) == $active and all(.[]; (.digest | test("^sha256:[a-f0-9]{64}$")))' <<< "$images_json" >/dev/null

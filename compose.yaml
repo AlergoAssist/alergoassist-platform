@@ -95,6 +95,21 @@ services:
       retries: 5
       start_period: 10s
 
+  notification-dynamodb:
+    image: amazon/dynamodb-local:2.6.1
+    profiles: [notification]
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+    ports:
+      - "127.0.0.1:${NOTIFICATION_DYNAMODB_PORT:-8000}:8000"
+    networks:
+      - alergoassist-network
+    healthcheck:
+      test: ["CMD-SHELL", "bash -lc 'cat < /dev/null > /dev/tcp/127.0.0.1/8000'"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 15s
+
 volumes:
   identity-db-data:
   patient-db-data:

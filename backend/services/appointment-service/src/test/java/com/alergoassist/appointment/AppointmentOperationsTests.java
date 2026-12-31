@@ -435,7 +435,8 @@ class AppointmentOperationsTests {
                 if (doctor && !caller.equals(subject)) {
                     request.sendResponseHeaders(403, -1);
                 } else if (ACTIVE_DOCTORS.contains(subject)) {
-                    send(request, Map.of("id", subject, "status", "ACTIVE", "roles", List.of("DOCTOR")));
+                    send(request, Map.of("id", subject, "status", "ACTIVE", "roles", List.of("DOCTOR"),
+                            "firstName", "Synthetic", "lastName", "Doctor"));
                 } else {
                     request.sendResponseHeaders(404, -1);
                 }

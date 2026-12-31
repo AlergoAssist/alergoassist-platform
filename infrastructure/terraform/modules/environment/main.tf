@@ -10,18 +10,23 @@ terraform {
 }
 
 locals {
-  settings             = var.deployment
-  region               = "us-east-1"
-  name                 = "alergoassist-${var.name}"
-  shared_account       = "763348635102"
-  runtime_account      = coalesce(var.runtime_account_id, var.name == "prod" ? var.account_id : local.shared_account)
-  shared_vpc           = "vpc-08123a133190500c0"
-  shared_cidr          = "172.31.0.0/16"
-  appointment_enabled  = local.settings.appointment_enabled || contains(keys(local.settings.images), "appointment")
-  consultation_enabled = var.name == "qa" && local.settings.consultation_enabled
+  settings                            = var.deployment
+  region                              = "us-east-1"
+  name                                = "alergoassist-${var.name}"
+  shared_account                      = "763348635102"
+  runtime_account                     = coalesce(var.runtime_account_id, var.name == "prod" ? var.account_id : local.shared_account)
+  shared_vpc                          = "vpc-08123a133190500c0"
+  shared_cidr                         = "172.31.0.0/16"
+  appointment_enabled                 = local.settings.appointment_enabled || contains(keys(local.settings.images), "appointment")
+  consultation_enabled                = var.name == "qa" && local.settings.consultation_enabled
+  notification_runtime_enabled        = local.settings.notification_enabled && local.settings.notification_deployable
+  notification_uses_shared_lab_role   = var.name == "qa" && local.settings.allow_shared_execution_role && try(local.settings.task_role_arns.notification, "") == "arn:aws:iam::${var.account_id}:role/LabRole"
+  notification_auxiliary_host_enabled = local.ec2 && try(local.settings.notification_auxiliary_host.enabled, false)
+  notification_auxiliary_enabled      = local.notification_runtime_enabled && local.runtime_active && local.notification_auxiliary_host_enabled
   services = toset(concat(
     ["identity", "patient"],
     local.appointment_enabled ? ["appointment"] : [],
+    local.notification_runtime_enabled ? ["notification"] : [],
     local.consultation_enabled ? ["consultation"] : [],
   ))
   runtime_services = toset([
@@ -229,6 +234,53 @@ resource "terraform_data" "guardrails" {
       error_message = "Consultation gRPC-Web routing requires the ALB ingress; the existing private NLB gateway exposes native service ports only."
     }
     precondition {
+      condition = !local.notification_runtime_enabled || (
+        local.settings.databases && trimspace(local.settings.notification_service_principal_id) != "" &&
+        contains(keys(local.settings.task_role_arns), "notification")
+      )
+      error_message = "Notification requires the opt-in DynamoDB table, technical principal and task role."
+    }
+    precondition {
+      condition     = (!local.settings.notification_messaging_enabled && !local.settings.notification_contact_enabled && !local.settings.notification_mail_enabled) || local.notification_runtime_enabled
+      error_message = "Notification messaging, contact and mail flags require notification_deployable=true."
+    }
+    precondition {
+      condition = !local.settings.notification_mail_enabled || (
+        can(regex("^arn:aws:secretsmanager:${local.region}:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$", trimspace(local.settings.notification_mail_secret_arn))) &&
+        trimspace(local.settings.notification_mail_allowed_recipient) != "" &&
+        local.settings.notification_smtp_auth && local.settings.notification_smtp_starttls
+      )
+      error_message = "Enabling Notification mail requires a dedicated SMTP secret ARN, a single allowed recipient, authentication and STARTTLS."
+    }
+    precondition {
+      condition     = !local.settings.notification_deployable || local.settings.notification_enabled
+      error_message = "notification_deployable requires notification_enabled=true."
+    }
+    precondition {
+      condition = !try(local.settings.notification_auxiliary_host.enabled, false) || (
+        local.notification_auxiliary_host_enabled &&
+        can(regex("^ami-[a-f0-9]{17}$", local.settings.notification_auxiliary_host.ami_id)) &&
+        trimspace(local.settings.notification_auxiliary_host.instance_profile_name) != "" &&
+        can(regex("^Z[A-Z0-9]+$", local.settings.notification_auxiliary_host.private_dns_zone_id)) &&
+        trimspace(local.settings.notification_auxiliary_host.private_dns_name) != ""
+      )
+      error_message = "Notification auxiliary host requires EC2 mode, an approved AMI/profile and an explicit existing private DNS zone/name."
+    }
+    precondition {
+      condition = !local.notification_auxiliary_host_enabled || can(regex(
+        "^arn:aws:secretsmanager:${local.region}:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$",
+        local.settings.notification_auxiliary_secret_arn,
+      ))
+      error_message = "The auxiliary runtime secret ARN is required when the host is enabled; secret values must remain outside Terraform."
+    }
+    precondition {
+      condition = !local.notification_auxiliary_enabled || !local.settings.notification_messaging_enabled || can(regex(
+        "^arn:aws:secretsmanager:${local.region}:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$",
+        trimspace(try(local.settings.notification_auxiliary_ca_secret_arn, "")),
+      ))
+      error_message = "Enabling Notification messaging on the auxiliary host requires a dedicated secret ARN containing qa_ca_pem; the secret value remains outside Terraform."
+    }
+    precondition {
       condition = (var.name == "qa" || length(local.cors_origins) == 0) && alltrue([
         for origin in local.cors_origins :
         can(regex("^https://${local.public_dns_name}$", origin)) ||
@@ -353,14 +405,15 @@ module "network" {
 module "security" {
   source = "../security"
 
-  name            = local.name
-  vpc_id          = module.network.vpc_id
-  vpc_cidr        = var.cidr
-  services        = local.services
-  ports           = local.ports
-  bastion_ip      = local.settings.bastion_ip
-  ad              = local.settings.ad
-  internet_egress = local.nat_active
+  name                      = local.name
+  vpc_id                    = module.network.vpc_id
+  vpc_cidr                  = var.cidr
+  services                  = local.services
+  ports                     = local.ports
+  bastion_ip                = local.settings.bastion_ip
+  ad                        = local.settings.ad
+  internet_egress           = local.nat_active
+  notification_mail_enabled = local.settings.notification_mail_enabled
 
   depends_on = [terraform_data.guardrails, module.network]
 }
@@ -397,6 +450,8 @@ module "app_cluster" {
   subnet_ids               = [for subnet in local.app_subnets : subnet.id]
   security_group_ids       = local.app_security_group_ids
   task_execution_role_arns = local.settings.execution_role_arns
+  task_role_arns           = local.settings.task_role_arns
+  placement_constraints    = local.notification_auxiliary_enabled ? { notification = ["attribute:alergoassist.capacity == notification-auxiliary"] } : {}
   workloads                = local.runtime_workloads
   target_group_arns        = module.load_balancer.target_group_arns
   discovery_service_arns   = local.cloud_map ? { for service, discovery in aws_service_discovery_service.app : service => discovery.arn } : {}

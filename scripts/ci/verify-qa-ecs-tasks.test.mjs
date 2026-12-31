@@ -125,7 +125,7 @@ test('rejects a scratch initializer that has not stopped successfully', () => {
 })
 
 test('passes every replica ARN as a separate argument for all supported services', () => {
-  const services = [fixture('identity'), fixture('patient'), fixture('appointment'), fixture('consultation')]
+  const services = [fixture('identity'), fixture('patient'), fixture('appointment'), fixture('consultation'), fixture('notification')]
   const responses = services.flatMap(({ service, revision, arns, definitions, response }) => [
     `    describe-services+${service}) printf '%s\\n' $'ACTIVE\\t2\\t2\\t0\\t${revision}' ;;`,
     `    describe-task-definition+${revision}) printf '%s\\n' '${JSON.stringify(definitions)}' ;;`,
@@ -160,4 +160,5 @@ test('passes every replica ARN as a separate argument for all supported services
   assert.match(result.stdout, /patient: ACTIVE, 2\/2 healthy tasks/)
   assert.match(result.stdout, /appointment: ACTIVE, 2\/2 healthy tasks/)
   assert.match(result.stdout, /consultation: ACTIVE, 2\/2 healthy tasks/)
+  assert.match(result.stdout, /notification: ACTIVE, 2\/2 healthy tasks/)
 })
