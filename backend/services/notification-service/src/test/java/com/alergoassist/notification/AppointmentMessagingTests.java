@@ -79,6 +79,9 @@ class AppointmentMessagingTests {
         var deliveries = Mockito.mock(DynamoDeliveryRepository.class);
         var delivery = Mockito.mock(DeliveryApplicationService.class);
         when(deliveries.saveIfAbsent(any())).thenReturn(true);
+        when(reminders.find(APPOINTMENT.toString(), "1H", "EMAIL"))
+                .thenReturn(ReminderItem.of(APPOINTMENT, PATIENT, DOCTOR, null, "EMAIL", "1H", "UPSERT", 0,
+                        EVENT, Instant.parse("2027-01-01T12:00:00Z")));
         var handler = new AppointmentReminderHandler(reminders, deliveries, delivery, new ObjectMapper());
         handler.handle(envelope("AppointmentCreated", "{\"patientId\":\"" + PATIENT
                 + "\",\"doctorId\":\"" + DOCTOR + "\",\"startAt\":\"2027-01-01T12:00:00Z\",\"version\":0,\"status\":\"SCHEDULED\",\"doctorDisplayName\":\"Ana Ruiz\"}"));

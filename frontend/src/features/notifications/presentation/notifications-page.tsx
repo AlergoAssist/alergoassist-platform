@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useSession } from '@/features/auth/application/session-context'
 import { appointmentsApi } from '@/features/appointments/data-access/appointments-api'
 import { patientsApi } from '@/features/patients/data-access/patients-api'
@@ -15,7 +15,7 @@ export function NotificationsPage() {
   const [error, setError] = useState(false)
   const [patientNames, setPatientNames] = useState<Record<string, string>>({})
   const [deliveries, setDeliveries] = useState<Array<{ id: string; status: string; attempts: number }>>([])
-  async function load(next?: string | null) {
+  const load = useCallback(async (next?: string | null) => {
     setLoading(true); setError(false)
     try {
       const suffix = next ? `&cursor=${encodeURIComponent(next)}` : ''
@@ -43,9 +43,9 @@ export function NotificationsPage() {
         ...Object.fromEntries(assignedNames.filter(([, name]) => name)),
       }))
     } catch { setError(true) } finally { setLoading(false) }
-  }
-  useEffect(() => { void load() }, [])
-  useEffect(() => { const timer = window.setInterval(() => void load(), 30_000); return () => window.clearInterval(timer) }, [])
+  }, [request])
+  useEffect(() => { const timer = window.setTimeout(() => { void load() }, 0); return () => window.clearTimeout(timer) }, [load])
+  useEffect(() => { const timer = window.setInterval(() => void load(), 30_000); return () => window.clearInterval(timer) }, [load])
   async function mark(id?: string) { const response = await request(id ? `/api/v1/notifications/${id}/read` : '/api/v1/notifications/read-all', { method: 'PATCH' }); if (response.ok) void load() }
   if (state.status !== 'authenticated') return null
   const isAdmin = state.roles.includes('ADMIN')

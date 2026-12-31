@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
@@ -77,7 +78,7 @@ class IdentityApiTests {
     @Autowired IdentitySettings settings;
     @Autowired MeterRegistry metrics;
     @Autowired JwtEncoder encoder;
-    @Autowired JwtDecoder decoder;
+    @Autowired @Qualifier("identityJwtDecoder") JwtDecoder decoder;
     @MockitoBean DirectoryAuthentication directory;
 
     private final AtomicInteger client = new AtomicInteger();
